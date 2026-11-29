@@ -45,7 +45,7 @@ button{font:inherit;cursor:pointer}
 
 /* Bottom sheet — 3 detents */
 .sheet{position:fixed;left:0;right:0;bottom:0;z-index:20;max-width:640px;margin:0 auto;background:var(--card);border:1px solid var(--card-border);border-bottom:0;border-radius:20px 20px 0 0;box-shadow:var(--shadow);transform:translateY(calc(100% - 132px));transition:transform .25s ease;max-height:88vh;display:flex;flex-direction:column}
-.sheet[data-detent="half"]{transform:translateY(38vh)}
+.sheet[data-detent="half"]{transform:translateY(calc(100% - 50vh));min-height:50vh}
 .sheet[data-detent="full"]{transform:translateY(0)}
 .grab{padding:10px 0 4px;cursor:grab;touch-action:none;text-align:center}
 .grab::before{content:"";display:inline-block;width:44px;height:5px;border-radius:99px;background:var(--muted);opacity:.6}

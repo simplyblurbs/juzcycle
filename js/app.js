@@ -210,7 +210,6 @@ function planRoute(dest) {
       <button class="cta secondary" id="export-gpx">Export GPX</button>
     </div>`;
   setDetent('full');
-  drawRoutes();
   document.querySelectorAll('.route-card').forEach((c) => c.addEventListener('click', () => {
     state.selectedRoute = c.dataset.route; drawRoutes();
     document.querySelectorAll('.route-card').forEach((x) => x.classList.toggle('selected', x === c));
@@ -220,9 +219,16 @@ function planRoute(dest) {
     const r = routes[state.selectedRoute];
     if (r) download(`route-${dest.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.gpx`, routeToGpx(r.coords, `Route to ${dest.name}`));
   };
+  drawRoutes();
 }
 function drawRoutes() {
   if (!map || !state.routes) return;
+  // MapLibre throws if sources/layers are added before the style finishes
+  // loading (e.g. a slow basemap). Defer the route line until it has.
+  if (typeof map.isStyleLoaded === 'function' && !map.isStyleLoaded()) {
+    map.once('style.load', () => drawRoutes());
+    return;
+  }
   for (const [keyName, r] of Object.entries(state.routes)) {
     const id = `route-${keyName}`;
     const geo = { type: 'FeatureCollection', features: r ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: r.coords }, properties: {} }] : [] };
