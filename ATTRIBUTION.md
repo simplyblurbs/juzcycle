@@ -3,23 +3,6 @@
 Cycling App v0.1 is free, open-source software (MIT). It stands on the
 following work — please keep these credits in any fork or redistribution.
 
-## Reference project
-
-- **JiaenLin/cycling-buddy-sg** — https://github.com/JiaenLin/cycling-buddy-sg
-  - The routing concept (offline A* over a Singapore cycling graph),
-    the NEA weather integration approach, the GPX-recording approach,
-    and the idea of colour-coded PCN loops / Rail Corridor / LTA paths /
-    bike-parking and bridge-underpass data were adapted from this project.
-  - **Important, v0.1 honesty note:** the reference repository was cloned
-    locally for inspection, but its files and code were **not copied** into
-    this repository in v0.1. The datasets in `regions/sg/data/` are a
-    small, original, curated starter dataset authored for this app
-    (approximate centrelines / points), and the routing, weather and UI
-    code in `js/` is original. A full, verified import of the reference
-    project's official datasets is planned as a v0.1.1 step, with the
-    reference project's licence terms honoured at that time. See the
-    README "Known limitations" section.
-
 ## Map & geospatial data
 
 - **OpenStreetMap contributors** — © OpenStreetMap contributors, licensed
