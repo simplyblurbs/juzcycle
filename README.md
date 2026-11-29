@@ -92,16 +92,11 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop
    enough to prove the map, search, routing and planner end-to-end,
    but it is **not** the complete LTA/NParks network. A full, verified
    import is the v0.1.1 step.
-2. **Reference repo not copied.** The reference project
-   `JiaenLin/cycling-buddy-sg` was cloned locally for inspection, but
-   its files/code were not copied into this repo in v0.1 (see
-   `ATTRIBUTION.md`). The routing/weather/GPX approach was adapted
-   from it in original code.
-3. **Rain overlay is island-wide in v0.1**, not per NEA forecast area.
+2. **Rain overlay is island-wide in v0.1**, not per NEA forecast area.
    Per-area rain zones are a v0.1.1 item.
-4. **Ride distance without GPS** stays at 0.00 km (desktop/headless);
+3. **Ride distance without GPS** stays at 0.00 km (desktop/headless);
    on a phone it accrues from live geolocation.
-5. **Map tiles / NEA need internet on first load**; offline after
+4. **Map tiles / NEA need internet on first load**; offline after
    the service worker caches the shell.
 
 ## Attribution
