@@ -106,7 +106,7 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop
 
 ## Attribution
 
-See `ATTRIBUTION.md` — JiaenLin/cycling-buddy-sg, OpenStreetMap
+See `ATTRIBUTION.md` — OpenStreetMap
 contributors (ODbL), Singapore Open Data (NParks, LTA, NEA via
 data.gov.sg), CARTO basemaps.
 
