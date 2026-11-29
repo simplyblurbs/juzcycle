@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en" data-theme="daylight">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b6e4f">
+<meta name="description" content="Cycling App v0.1 — free, open-source, mobile-first cycling for Singapore. PCN loops, Rail Corridor, sheltered bike parking, offline A* routing, NEA weather, GPX recording.">
+<title>Cycling App — Singapore</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="map" role="application" aria-label="Singapore cycling map"></div>
+
+<header class="topbar">
+  <div class="search-row">
+    <label class="search-pill" for="search-input">🔍
+      <input id="search-input" type="search" placeholder="Search park, PCN, bike rack, or MRT..." autocomplete="off" aria-label="Search park, PCN, bike rack, or MRT">
+    </label>
+    <button class="icon-btn" id="theme-toggle" aria-label="Toggle Daylight / Night Ride basemap" title="Daylight / Night Ride">🌙 Night Ride</button>
+  </div>
+  <ul class="suggestions" id="suggestions" hidden></ul>
+  <button class="weather-pill" id="weather-pill" aria-expanded="false">Loading weather…</button>
+  <div class="weather-detail" id="weather-detail" hidden></div>
+</header>
+
+<nav class="chips" aria-label="Quick filters">
+  <button class="chip" data-filter="all" aria-pressed="true">All Paths</button>
+  <button class="chip" data-filter="pcn" aria-pressed="false">PCN Loops</button>
+  <button class="chip" data-filter="rail" aria-pressed="false">Rail Corridor</button>
+  <button class="chip" data-filter="parking" aria-pressed="false">Sheltered Parking</button>
+  <button class="chip" data-filter="parks" aria-pressed="false">Parks</button>
+  <button class="chip" data-filter="rain" aria-pressed="false">Rain Radar</button>
+</nav>
+
+<div class="legend" id="legend">
+  <div><span style="color:#0072B2">━━</span> PCN loop</div>
+  <div><span style="color:#009E73">━━</span> Rail Corridor</div>
+  <div><span style="color:#0072B2">━━</span> LTA cycling path</div>
+  <div><span style="color:#E69F00">┅┅</span> On-road</div>
+</div>
+
+<section class="sheet" id="sheet" data-detent="peek" aria-label="Nearby, inspector and route planner">
+  <div class="grab" id="grab" role="button" tabindex="0" aria-label="Drag bottom sheet up or down"></div>
+  <div class="sheet-body" id="sheet-content"></div>
+</section>
+
+<section class="hud" id="hud" hidden aria-label="Active ride tracker">
+  <h2 id="hud-title" style="margin:0 0 8px;font-size:16px">Recording ride</h2>
+  <div class="hud-stats">
+    <div><b id="hud-speed">0.0 km/h</b><span>Speed</span></div>
+    <div><b id="hud-dist">0.00 km</b><span>Distance</span></div>
+    <div><b id="hud-time">00:00:00</b><span>Elapsed</span></div>
+  </div>
+  <div class="cta-row">
+    <button class="cta secondary" id="pause-ride">Pause</button>
+    <button class="cta" id="finish-ride">Finish &amp; download GPX</button>
+  </div>
+</section>
+
+<footer class="app-footer">Cycling App v0.1 · Singapore · Data: OpenStreetMap contributors (ODbL), Singapore Open Data (NParks, LTA, NEA via data.gov.sg) · Routing concept adapted from <a href="ATTRIBUTION.md">JiaenLin/cycling-buddy-sg</a></footer>
+
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script type="module" src="js/app.js"></script>
+<script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  }
+</script>
+</body>
+</html>
