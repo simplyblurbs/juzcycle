@@ -1,13 +1,13 @@
 # Attribution
 
-Cycling App v0.1 is free, open-source software (MIT). It stands on the
+Cycling App v0.2 is free, open-source software (MIT). It stands on the
 following work — please keep these credits in any fork or redistribution.
 
 ## Map & geospatial data
 
 - **OpenStreetMap contributors** — © OpenStreetMap contributors, licensed
   under the Open Database License (ODbL). Map tiles in the default view
-  are CARTO basemaps built from OpenStreetMap data.
+  are OpenFreeMap styles built from OpenStreetMap data.
 - **Singapore Open Data (data.gov.sg)** — NParks (Park Connector Network,
   parks & nature reserves, Rail Corridor), LTA (cycling paths, bike
   parking), NEA (2-hour weather forecast, air temperature, PM2.5,
@@ -15,8 +15,10 @@ following work — please keep these credits in any fork or redistribution.
 
 ## Basemap
 
-- CARTO basemaps (Positron / Dark Matter), © OpenStreetMap contributors,
-  © CARTO — free for this use, no key required.
+- OpenFreeMap (Positron / dark styles), © OpenStreetMap contributors —
+  free, no key required. CARTO basemaps (Positron / Dark Matter) are the
+  fallback if an OpenFreeMap style fails to load. MapLibre GL JS is
+  vendored locally (BSD-3-Clause, see `vendor/maplibre/`).
 
 ## Licence
 

@@ -1,39 +1,65 @@
-# Cycling App — Singapore (v0.1.1)
+# Cycling App — Singapore (v0.2.0)
 
 Free, open-source, mobile-first cycling for Singapore. Zero backend,
-offline-capable PWA, MapLibre GL JS + vanilla JS.
+offline-capable PWA, MapLibre GL JS (vendored locally) + vanilla JS.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.1.1-blue)
+![Version](https://img.shields.io/badge/version-v0.2.0-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
 
-- **Full-bleed map** (85%+ unobstructed) with colour-blind-safe,
-  high-contrast styling: 7 PCN loops in luminous loop colours, Rail
-  Corridor in emerald, LTA cycling paths in cobalt blue, on-road
-  segments dashed amber.
-- **Daylight / Night Ride basemap toggle** (CARTO Positron / Dark Matter),
-  WCAG 2.2 AA contrast.
-- **Unified search pill** — instant autocomplete across parks, PCNs,
-  bike racks and MRT stations (185 stations).
-- **Weather & Air pill** — live NEA data via data.gov.sg
-  (`30°C · Dry · UV 6 · PM2.5 14` style), tap to expand details and
-  toggle the rain-zone overlay. Works offline with a labelled fallback.
-- **Quick-filter chips** — All Paths, PCN Loops, Rail Corridor,
-  Sheltered Parking, Parks, Rain Radar.
-- **3-detent bottom sheet** (Peek / Half / Full, draggable):
-  nearest PCN entry + nearest sheltered rack in Peek; tap any path,
-  park, rack or MRT station for an Inspector card with sheltered/open-air
-  badge and a **Cycle Here** CTA.
-- **Route Planner** — 3 swipeable cards: **Safest (PCN Priority)**,
-  **Balanced**, **Fastest**. Each shows estimated time, distance, a
-  segmented Path-Mix bar (% off-road PCN/cycleway vs % on-road), a
-  helmet notice when on-road segments exist, and a rain-along-route
-  alert. Bridge & underpass markers render on the route line.
-  Sticky **Start Ride** and **Export GPX** buttons.
-- **Active Ride HUD** — live speed, distance, elapsed time,
-  pause/resume, finish & download GPX.
+- **Whole-island map on first paint** — the initial view fits all of
+  Singapore (fitBounds with padding for the top bar and bottom dock),
+  with zoom-interpolated, cased lines: 7 PCN loops in colour-blind-safe
+  loop colours, Rail Corridor dashed brown, LTA cycling paths in muted
+  sage, parks as pale green fills (area-scaled from the parks data;
+  only parks ≥ 50 ha show at island zoom, so the map reads as clean
+  lines, not a field of dots). Point markers (MRT from zoom 12, racks
+  13, crossings 14) only appear when zoomed in.
+- **Daylight / Night Ride basemap toggle** (OpenFreeMap Positron /
+  dark, CARTO fallback, local minimal style as last resort),
+  WCAG 2.2 AA contrast. The toggle is icon-only (moon/sun) — no text.
+- **Top bar** — brand + icon-only buttons: theme, share, install,
+  feedback, about. No text overflow anywhere. No credits on the map:
+  the only attribution is MapLibre's small built-in control; the full
+  credits (OpenStreetMap contributors, Singapore Open Data, basemap)
+  live one tap away in the About sheet.
+- **Search + ride cluster in the bottom dock** — the search pill sits
+  in the dock together with the full-width **Plan a ride** button and
+  the **Record a ride** link (suggestions open upward, over the map),
+  so a first-time user sees one search-and-ride cluster instead of
+  controls scattered across top, bottom and sheet. Search covers parks
+  / PCN / racks / MRT only (185 MRT stations); address search is
+  deferred (OneMap now requires token authentication and this app has
+  no backend to hold one — see Known limitations).
+- **Map Layers panel** (left) — collapsible card with a master
+  **All Paths** switch that genuinely turns every path layer off and
+  back on, per-loop toggles with live km, Rail Corridor, cycling
+  paths, parks, bike parking, MRT, rain zones, and a **Fun rides**
+  group of curated routes built from the app's own official data
+  (full PCN loops, Rail Corridor end-to-end). Every row frames its
+  layer on the map.
+- **Weather card** (first card in the bottom sheet) — temperature,
+  condition, go/no-go verdict, severity rail, UV and PM2.5 with
+  plain-language words. **Honest labels:** a value is shown as live
+  only if its own NEA fetch succeeded; cached values are labelled
+  with their time, and when every fetch fails the card says
+  "Weather unavailable" instead of showing invented values.
+- **Rain zones FAB + caption pill** — toggles the real NEA 47-zone
+  overlay (severity-coloured fills under the lines) with a severity
+  ramp and validity time. **Locate-me FAB** follows your position
+  (GPS watch + heading arrow); during a ride, Compass and Record
+  FABs appear. Long-press (or right-click) drops a pin, with an
+  offscreen arrow pointing back at it.
+- **Bottom sheet** (Peek / Half / Full; floating card on desktop):
+  weather card → nearest PCN → nearest rack → **Plan a ride**
+  primary button → **Record a ride** link. Plan view has From/To
+  with swap, 3 route cards (Safest / Balanced / Fastest) with
+  Path-Mix bars, helmet notice, route weather, **turn-by-turn**
+  directions, bridge/underpass markers, and sticky Start Ride +
+  Export GPX. Recording lives in the sheet (big timer, stats,
+  pause, finish & download GPX) with a saved-ride summary.
 - **Offline A\* routing** — `js/router.js` runs A\* over a contracted
   OpenStreetMap routing graph (209,868 nodes, 301,082 edges) with a
   binary-heap open set, entirely on-device; all 3 profiles plan in
@@ -54,19 +80,21 @@ offline-capable PWA, MapLibre GL JS + vanilla JS.
 ## Architecture
 
 ```
-index.html            full-bleed map shell, top pills, chips, sheet, HUD
+index.html            full-bleed map shell, top bar, search, Layers panel, FABs, sheet
 css/style.css         Daylight / Night Ride themes, AA contrast
-js/app.js             map, search, sheet, planner, HUD (region-agnostic)
-js/router.js          offline A* graph + 3 profiles + path-mix analysis
-js/weather.js         NEA adapter (data.gov.sg), offline fallback + cache
+js/app.js             map, search, Layers panel, planner, recorder (region-agnostic)
+js/router.js          offline A* graph + 3 profiles + path-mix + turn-by-turn
+js/weather.js         NEA adapter (data.gov.sg), per-feed live/cached labels
 js/gpx.js             GPX recording / export
-config/regions.js     region registry: centre, bounds, data, weather, routing
-regions/sg/           Singapore region module + GeoJSON data
+config/regions.js     region registry: centre, bounds, basemaps, data, weather, routing
+regions/sg/           Singapore region module + GeoJSON data + layer stats
   data/               pcn.loops, rail.corridor, lta.paths, parks,
                       racks, crossings, routing.graph (contracted
                       OSM graph), mrt, wx.zones (NEA rain zones)
 scripts/              data builders (convert-v011.py, build-wx-zones.py,
-                      build-osm-graph.mjs) + static server
+                      build-osm-graph.mjs) + static server + freshness check
+vendor/maplibre/      MapLibre GL JS 4.7.1 vendored locally (BSD-3-Clause)
+styles/minimal.json   local minimal basemap style (last-resort fallback)
 sw.js                 PWA service worker (app-shell cache-first)
 manifest.webmanifest  PWA manifest
 ```
@@ -80,17 +108,65 @@ python3 -m http.server 8000 --directory .
 # then open http://localhost:8000
 ```
 
-Requires internet on first load for MapLibre + CARTO tiles and live
-NEA weather; the app shell, data and routing work offline after that
-(service worker), and weather degrades to a labelled offline fallback.
+Requires internet on first load for basemap tiles and live
+NEA weather; the app shell, MapLibre, data and routing work offline
+after that (service worker), and weather degrades to a labelled
+offline state — never to invented values.
 
 ## Verify
 
 ```bash
 node tests/verify.mjs          # static checks: syntax, GeoJSON, UI hooks
-# headless browser check (needs Playwright Chromium, see tests/verify-browser.mjs):
-node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop
+# headless browser check (needs Playwright Chromium: npm i -D playwright-core,
+# then npx playwright install chromium; exits 2/SKIP if not installed):
+node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offline
+                               # and basemap-fallback runs; screenshots in tests/shots-v02/
+                               # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.2.0 release notes
+
+- **Super-improved layout.** Whole-island initial view (fitBounds
+  with padding for the top bar and bottom dock — the old fixed zoom
+  cropped the island on phones; minZoom is 9 so a 390px phone can fit
+  it, and maxBounds is generous so it never forces a zoom-in); brand +
+  icon-only top bar (theme, share, install, feedback, about); Map
+  Layers panel on the left with a master **All Paths** switch that
+  genuinely turns every path layer off, per-loop toggles with live km,
+  and a **Fun rides** group of curated routes built from the app's own
+  official data; rain zones + locate-me FABs bottom-right (compass +
+  record appear while riding); bottom dock with the search pill, a
+  full-width **Plan a ride** button and a **Record a ride** link in one
+  cluster, weather card below them, and turn-by-turn directions plus a
+  saved-ride summary in the full views.
+- **Map restyle.** Zoom-interpolated line widths with casing under
+  every line; parks as pale green fills (area-scaled — the shipped
+  parks data are points with an area in ha, not polygons; only parks
+  ≥ 50 ha render at island zoom, so the map is clean lines, not dots);
+  point markers (MRT from zoom 12, racks 13, crossings 14) only when
+  zoomed in.
+- **No credits on the map.** The only attribution on the map is
+  MapLibre's small built-in control; the full credits (OpenStreetMap
+  contributors, Singapore Open Data, basemap) live one tap away in the
+  About sheet.
+- **MapLibre vendored locally** (`vendor/maplibre/`, 4.7.1) with a
+  CDN fallback if the local file fails; basemap is OpenFreeMap
+  Positron/dark with a CARTO fallback and a local minimal style as
+  last resort. The fallback now triggers only on a genuine style-load
+  failure — layer/tile/glyph errors can no longer trip it and wipe
+  the app's layers.
+- **Honest weather.** Per-feed live/cached labels; when every NEA
+  fetch fails the card says "Weather unavailable" — the v0.1 bug
+  that showed `30°C · Dry · UV 6 · PM2.5 14` as live with no live
+  data is fixed.
+- **Follow-my-location, long-press pin** (with offscreen arrow),
+  wide tap hit-areas on thin lines, and a weekly data-freshness
+  check (`.github/workflows/weekly-data-check.yml` +
+  `scripts/check-data-freshness.mjs`).
+- **Search is unchanged** (parks / PCN / racks / MRT only): OneMap
+  address search is deferred — OneMap's search API now requires
+  token authentication and this zero-backend app has nowhere safe
+  to hold a token. It may be revisited later as an upgraded view.
 
 ## v0.1.1 release notes
 
@@ -122,11 +198,19 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop
    on a phone it accrues from live geolocation.
 2. **Map tiles / NEA need internet on first load**; offline after
    the service worker caches the shell.
-3. **Weather pill can report "live" when all NEA fetches fail**
-   (it falls back to default values with `offline: false`); the
-   offline label only appears when a cached copy exists. Fix pending.
-4. **The app needs the MapLibre CDN on first load** — no local
-   fallback if unpkg is unreachable. Fix pending.
+3. **Parks are points, not polygons** in the shipped dataset (NParks
+   data as converted in v0.1.1), so park "fills" are area-scaled
+   circles, not true park boundaries.
+4. **No Diversions row** in the Layers panel — no closure/diversion
+   dataset is shipped; the row appears only when closures exist.
+5. **Address search is not included.** OneMap's search API now
+   requires token authentication (the old no-auth endpoint is dead),
+   and a token cannot go in client-side code or be held by a
+   zero-backend static site. Options for later: a backend proxy, a
+   bundled offline address dataset, or a per-user token.
+6. **The v0.1 starter `onroad.connectors.geojson`** remains on
+   GitHub unreferenced (snapshot push cannot delete files); it is
+   retired locally — the OSM graph carries every on-road connection.
 
 ## Attribution
 

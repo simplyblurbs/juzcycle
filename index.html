@@ -4,65 +4,87 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b6e4f">
-<meta name="description" content="Cycling App v0.1.1 — free, open-source, mobile-first cycling for Singapore. PCN loops, Rail Corridor, sheltered bike parking, offline A* routing, NEA weather, GPX recording.">
+<meta name="description" content="Cycling App v0.2 — free, open-source, mobile-first cycling for Singapore. PCN loops, Rail Corridor, sheltered bike parking, offline A* routing, NEA weather, GPX recording.">
 <title>Cycling App — Singapore</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
-<link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
+<!-- MapLibre is vendored locally (v0.2) so the app boots even when the
+     CDN is unreachable; the CDN is only a fallback if the local file fails. -->
+<link href="vendor/maplibre/maplibre-gl.css" rel="stylesheet" onerror="var l=document.createElement('link');l.rel='stylesheet';l.href='https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css';document.head.appendChild(l)">
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
 <div id="map" role="application" aria-label="Singapore cycling map"></div>
 
 <header class="topbar">
-  <div class="search-row">
-    <label class="search-pill" for="search-input">🔍
-      <input id="search-input" type="search" placeholder="Search park, PCN, bike rack, or MRT..." autocomplete="off" aria-label="Search park, PCN, bike rack, or MRT">
-    </label>
-    <button class="icon-btn" id="theme-toggle" aria-label="Toggle Daylight / Night Ride basemap" title="Daylight / Night Ride">🌙 Night Ride</button>
+  <div class="brand" aria-label="Cycling App">
+    <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="17.5" r="3.5"/><circle cx="18.5" cy="17.5" r="3.5"/><path d="M5.5 17.5 9 9h5.5l4 8.5"/><path d="M9 9 7.5 5.5H5"/></svg></span>
+    <span class="brand-name">Cycling App</span>
   </div>
-  <ul class="suggestions" id="suggestions" hidden></ul>
-  <button class="weather-pill" id="weather-pill" aria-expanded="false">Loading weather…</button>
-  <div class="weather-detail" id="weather-detail" hidden></div>
+  <nav class="icon-row" aria-label="App actions">
+    <button class="icon-btn" id="theme-toggle" aria-label="Switch theme"></button>
+    <button class="icon-btn" id="share-btn" aria-label="Share this app" title="Share">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>
+    </button>
+    <button class="icon-btn" id="install-btn" aria-label="Install app" title="Install" hidden>
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M6 11l6 6 6-6"/><path d="M4 21h16"/></svg>
+    </button>
+    <button class="icon-btn" id="feedback-btn" aria-label="Send feedback" title="Feedback">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z"/></svg>
+    </button>
+    <button class="icon-btn" id="about-btn" aria-label="About this app" title="About">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>
+    </button>
+  </nav>
 </header>
 
-<nav class="chips" aria-label="Quick filters">
-  <button class="chip" data-filter="all" aria-pressed="true">All Paths</button>
-  <button class="chip" data-filter="pcn" aria-pressed="false">PCN Loops</button>
-  <button class="chip" data-filter="rail" aria-pressed="false">Rail Corridor</button>
-  <button class="chip" data-filter="parking" aria-pressed="false">Sheltered Parking</button>
-  <button class="chip" data-filter="parks" aria-pressed="false">Parks</button>
-  <button class="chip" data-filter="rain" aria-pressed="false">Rain Radar</button>
-</nav>
+<aside id="layers-panel" class="layers" aria-label="Map layers">
+  <button class="layers-head" id="layers-head" aria-expanded="false" aria-controls="layers-body">
+    <span>Map Layers</span>
+    <span class="layers-count" id="layers-count"></span>
+    <span class="layers-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="layers-body" id="layers-body"></div>
+</aside>
 
-<div class="legend" id="legend">
-  <div><span style="color:#0072B2">━━</span> PCN loop</div>
-  <div><span style="color:#009E73">━━</span> Rail Corridor</div>
-  <div><span style="color:#0072B2">━━</span> LTA cycling path</div>
-  <div><span style="color:#E69F00">┅┅</span> On-road</div>
+<div class="fabs" id="fabs" role="group" aria-label="Map controls">
+  <button class="fab" id="fab-rain" aria-pressed="false" aria-label="Rain zones" title="Rain zones">
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 15a4.5 4.5 0 0 0 .4-8.98 6 6 0 0 0-11.7 1.4A4 4 0 0 0 7 15h10.5z"/><path d="M8 18l-1 2M12 18l-1 2M16 18l-1 2"/></svg>
+  </button>
+  <button class="fab" id="fab-locate" aria-label="Locate me" title="Locate me">
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>
+  </button>
+  <button class="fab fab-go" id="fab-compass" hidden aria-label="Face heading" title="Face heading">
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path id="compass-needle" d="M15.5 8.5l-2 5-5 2 2-5z" fill="currentColor" stroke="none"/></svg>
+  </button>
+  <button class="fab fab-go" id="fab-record" hidden aria-label="Record ride" title="Record ride">
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><circle id="record-dot" cx="12" cy="12" r="6" fill="#c62828" stroke="none"/></svg>
+  </button>
+</div>
+
+<div id="rain-caption" class="rain-caption" hidden></div>
+<div id="pin-arrow" class="pin-arrow" hidden aria-hidden="true">
+  <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true"><path d="M12 3l7 16-7-4-7 4z"/></svg>
 </div>
 
 <section class="sheet" id="sheet" data-detent="peek" aria-label="Nearby, inspector and route planner">
   <div class="grab" id="grab" role="button" tabindex="0" aria-label="Drag bottom sheet up or down"></div>
+  <!-- Search lives in the bottom dock, grouped with Plan a ride and
+       Record a ride in one cluster (Juz, 2026-11-30) — not scattered
+       across the top bar. Suggestions open upward, over the map. -->
+  <div class="search-wrap">
+    <label class="search-pill" for="search-input">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+      <input id="search-input" type="search" placeholder="Search park, PCN, bike rack, or MRT..." autocomplete="off" aria-label="Search park, PCN, bike rack, or MRT">
+    </label>
+    <ul class="suggestions" id="suggestions" hidden></ul>
+  </div>
   <div class="sheet-body" id="sheet-content"></div>
 </section>
 
-<section class="hud" id="hud" hidden aria-label="Active ride tracker">
-  <h2 id="hud-title" style="margin:0 0 8px;font-size:16px">Recording ride</h2>
-  <div class="hud-stats">
-    <div><b id="hud-speed">0.0 km/h</b><span>Speed</span></div>
-    <div><b id="hud-dist">0.00 km</b><span>Distance</span></div>
-    <div><b id="hud-time">00:00:00</b><span>Elapsed</span></div>
-  </div>
-  <div class="cta-row">
-    <button class="cta secondary" id="pause-ride">Pause</button>
-    <button class="cta" id="finish-ride">Finish &amp; download GPX</button>
-  </div>
-</section>
+<div id="toast" class="toast" role="status" hidden></div>
 
-<footer class="app-footer">Cycling App v0.1.1 · Singapore · Data: OpenStreetMap contributors (ODbL), Singapore Open Data (NParks, LTA, NEA via data.gov.sg)</footer>
-
-<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="vendor/maplibre/maplibre-gl.js" onerror="var s=document.createElement('script');s.src='https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js';document.head.appendChild(s)"></script>
 <script type="module" src="js/app.js"></script>
 <script>
   if ('serviceWorker' in navigator) {
