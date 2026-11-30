@@ -8,6 +8,7 @@
 <title>Cycling App — Singapore</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
 <!-- MapLibre is vendored locally (v0.2) so the app boots even when the
      CDN is unreachable; the CDN is only a fallback if the local file fails. -->
 <link href="vendor/maplibre/maplibre-gl.css" rel="stylesheet" onerror="var l=document.createElement('link');l.rel='stylesheet';l.href='https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css';document.head.appendChild(l)">
@@ -18,7 +19,7 @@
 
 <header class="topbar">
   <div class="brand" aria-label="Cycling App">
-    <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="17.5" r="3.5"/><circle cx="18.5" cy="17.5" r="3.5"/><path d="M5.5 17.5 9 9h5.5l4 8.5"/><path d="M9 9 7.5 5.5H5"/></svg></span>
+    <span class="brand-mark" aria-hidden="true"><img src="icons/icon-192.png" alt="" width="28" height="28"></span>
     <span class="brand-name">Cycling App</span>
   </div>
   <nav class="icon-row" aria-label="App actions">
