@@ -1,0 +1,21 @@
+# Weekly data freshness check (v0.2): runs the static verification suite
+# and the data-age check every Monday. If the shipped dataset goes stale
+# (older than 90 days) the job fails — a maintainer then re-runs the
+# official-data converters (scripts/convert-v011.py, build-osm-graph.mjs,
+# build-wx-zones.py) and reviews the result before any push. This workflow
+# never downloads, converts or pushes data by itself.
+name: Weekly data check
+on:
+  schedule:
+    - cron: '0 1 * * 1' # Mondays 09:00 SGT
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node tests/verify.mjs
+      - run: node scripts/check-data-freshness.mjs --max-days=90
