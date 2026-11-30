@@ -10,7 +10,8 @@ import { loadRegionData, searchIndex, layerStats, curatedRoutes, lineLengthKm, b
 import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm, turnByTurn } from './router.js';
 import { getWeather, weatherPillText, rainAlertForRoute, uvWord, pm25Word, severityOf, SEVERITY_LABEL, cachedLabel } from './weather.js';
 import { trackToGpx, routeToGpx, download } from './gpx.js';
-import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking } from './voice.js';
+import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking, speak } from './voice.js';
+import { createRerouteTracker, isAutoRerouteOn, setAutoRerouteOn } from './reroute.js';
 
 const region = getRegion('sg');
 const $ = (s) => document.querySelector(s);
@@ -701,7 +702,7 @@ function planRoute(dest, fromCoords) {
   const html = `
     <div class="route-cards" id="route-cards">${cards || '<p>No route found on the network.</p>'}</div>
     <p class="hint">${esc(routeWeather)} Bridge &amp; underpass markers are shown on the route line. Tap a card to switch routes.</p>
-    <div class="voice-row"><button class="voice-toggle" id="voice-toggle" aria-pressed="true">Voice guidance</button></div>
+    <div class="voice-row"><button class="voice-toggle" id="voice-toggle" aria-pressed="true">Voice guidance</button><button class="voice-toggle" id="reroute-toggle" aria-pressed="true">Auto-reroute</button></div>
     ${turnsHtml}
     <div class="sticky-actions">
       <button class="cta" id="start-ride">Start Ride</button>
@@ -733,6 +734,7 @@ function planRoute(dest, fromCoords) {
   };
   bindCards();
   bindVoiceToggle($('#voice-toggle'));
+  bindRerouteToggle($('#reroute-toggle'));
   $('#start-ride').onclick = () => startRide(routes[state.selectedRoute]);
   $('#export-gpx').onclick = () => {
     const r = routes[state.selectedRoute];
@@ -849,10 +851,37 @@ function bindVoiceToggle(btn) {
   sync();
   btn.onclick = () => { setVoiceOn(!isVoiceOn()); sync(); toast(isVoiceOn() ? 'Voice guidance on — spoken turn-by-turn while riding' : 'Voice guidance off'); };
 }
+// Automatic-reroute toggle (v0.3.0, Plan view + ride HUD share one
+// persisted choice, default ON). When off, the app only warns about
+// going off-route and never reroutes on its own.
+function rerouteToggleLabel() { return isAutoRerouteOn() ? '🔄 Auto-reroute on' : 'Auto-reroute off'; }
+function bindRerouteToggle(btn) {
+  if (!btn) return;
+  const sync = () => { btn.textContent = rerouteToggleLabel(); btn.setAttribute('aria-pressed', String(isAutoRerouteOn())); };
+  sync();
+  btn.onclick = () => {
+    setAutoRerouteOn(!isAutoRerouteOn());
+    // Clear any stale off-route state so turning it back on later does
+    // not fire a reroute for an excursion that ended while it was off.
+    state.ride?.reroute?.reset();
+    sync();
+    toast(isAutoRerouteOn() ? 'Auto-reroute on — going off-route re-plans your ride' : 'Auto-reroute off — the app will only warn you off-route');
+  };
+}
 // Next-turn banner in the ride HUD — the visual companion to voice.
 function updateTurnBanner(v) {
   const b = $('#turn-banner');
   if (!b) return;
+  // Transient reroute states outrank the normal banner for a few
+  // seconds, so the rider sees what just happened before the next
+  // turn-by-turn update takes over.
+  const now = Date.now();
+  if (state.ride?.reroutedAt && now - state.ride.reroutedAt < 3000) {
+    b.innerHTML = '<b>Rerouting…</b> — finding a new route from your position'; b.hidden = false; return;
+  }
+  if (state.ride?.rerouteFailedAt && now - state.ride.rerouteFailedAt < 5000) {
+    b.innerHTML = '<b>Off route</b> — no new route found from here, rejoin the highlighted line'; b.hidden = false; return;
+  }
   if (!v) { b.hidden = true; return; }
   if (v.arrived) { b.innerHTML = '<b>You have arrived</b>'; b.hidden = false; return; }
   if (v.offRoute) { b.innerHTML = '<b>Off route</b> — rejoin the highlighted line to resume voice guidance'; b.hidden = false; return; }
@@ -883,6 +912,9 @@ function startRide(route) {
     const crossings = (state.routeCrossings || routeCrossings(route.coords))
       .map((f) => ({ coord: f.geometry.coordinates, kind: f.properties.kind }));
     state.ride.voice = createVoiceGuide(route.coords, turns, crossings);
+    // Automatic rerouting (v0.3.0): the tracker decides when a
+    // sustained off-route excursion should re-plan the ride.
+    state.ride.reroute = createRerouteTracker();
   }
   if (navigator.geolocation) {
     state.ride.watchId = navigator.geolocation.watchPosition((p) => {
@@ -892,10 +924,61 @@ function startRide(route) {
       state.ride.lastPos = pos;
       state.ride.track.push({ lat: pos[1], lng: pos[0], time: new Date().toISOString(), ele: p.coords.altitude });
       if (state.follow && map) map.panTo(pos, { animate: false });
-      if (state.ride.voice && !state.ride.paused) updateTurnBanner(state.ride.voice.update(pos));
+      if (state.ride.voice && !state.ride.paused) updateTurnBanner(maybeReroute(pos, state.ride.voice.update(pos)));
     }, () => {}, { enableHighAccuracy: true });
   }
   tickRide();
+}
+// Automatic rerouting (v0.3.0): called with the voice guide's status
+// for every GPS fix while riding a planned route. Returns the status
+// the HUD banner should show (the new guide's status after a reroute,
+// otherwise the status it was given).
+function maybeReroute(pos, v) {
+  const ride = state.ride;
+  if (!ride?.reroute || !v) return v;
+  const distToDestM = state.destination ? haversineKm(pos, state.destination.coords) * 1000 : null;
+  const rr = ride.reroute.update({ offRoute: v.offRoute, distToDestM }, Date.now());
+  // Wrong-turn alert the moment the rider leaves the route (AllTrails
+  // pattern): vibrate where the device supports it, plus the off-route
+  // banner the HUD already shows. iPhone Safari has no Vibration API,
+  // so the banner is the alert there.
+  if (rr.alert && typeof navigator.vibrate === 'function') {
+    try { navigator.vibrate(200); } catch { /* unsupported */ }
+  }
+  if (rr.reroute && isAutoRerouteOn()) {
+    if (doReroute(pos) && ride.voice) return ride.voice.update(pos);
+  }
+  return v;
+}
+// Re-plan the ride from the rider's live GPS position to the original
+// destination, using the SAME profile they selected (Safest/Balanced/
+// Fastest). Rebuilds the route, turn-by-turn list and voice guide,
+// redraws the selected route and fits it — the rider's prompts then
+// continue from the new route. Returns false when no route can be
+// found from the new position: the old route stays visible and the
+// banner says so (the tracker already recorded this attempt, so the
+// next retry waits out the cooldown).
+function doReroute(pos) {
+  if (!state.ride || !state.destination || !state.graph) return false;
+  const routes = routeAllProfiles(state.graph, pos, state.destination.coords, region.routing.profiles, region.routing.cyclingSpeedKmh);
+  const r = routes[state.selectedRoute];
+  if (!r) {
+    state.ride.rerouteFailedAt = Date.now();
+    return false;
+  }
+  if (state.ride.voice) state.ride.voice.stop();
+  state.routes = routes;
+  state.ride.route = r;
+  const turns = turnByTurn(r.coords, loopNameAt);
+  const crossings = routeCrossings(r.coords)
+    .map((f) => ({ coord: f.geometry.coordinates, kind: f.properties.kind }));
+  state.ride.voice = createVoiceGuide(r.coords, turns, crossings);
+  state.ride.reroutedAt = Date.now();
+  drawRoutes();
+  fitRoute();
+  speak('Rerouting');
+  toast('Rerouted — new route from your position');
+  return true;
 }
 function renderRecordView() {
   const r = state.ride;
@@ -910,13 +993,14 @@ function renderRecordView() {
       <div><b id="ride-speed">0.0 km/h</b><span>Speed</span></div>
       <div><b id="ride-avg">0.0 km/h</b><span>Average</span></div>
     </div>
-    <div class="voice-row"><button class="voice-toggle" id="voice-toggle-ride" aria-pressed="true">Voice guidance</button></div>
+    <div class="voice-row"><button class="voice-toggle" id="voice-toggle-ride" aria-pressed="true">Voice guidance</button><button class="voice-toggle" id="reroute-toggle-ride" aria-pressed="true">Auto-reroute</button></div>
     <p class="hint">Voice guidance works best with the screen on — if the screen locks or the browser goes to the background, speech and GPS can pause.</p>
     <div class="cta-row">
       <button class="cta secondary" id="pause-ride">Pause</button>
       <button class="cta" id="finish-ride">Finish &amp; download GPX</button>
     </div>`;
   bindVoiceToggle($('#voice-toggle-ride'));
+  bindRerouteToggle($('#reroute-toggle-ride'));
   $('#pause-ride').onclick = () => {
     if (!state.ride) return;
     state.ride.paused = !state.ride.paused;
@@ -1067,8 +1151,8 @@ function aboutHtml() {
   const s = state.stats;
   const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
   return `<dl class="sheet-list">
-    <dt>Cycling App v0.2.1 — Singapore</dt>
-    <dd>Free, open-source, mobile-first cycling. Offline routing, NEA weather, GPX recording. No accounts, no tracking, no backend.</dd>
+    <dt>Cycling App v0.3.0 — Singapore</dt>
+    <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording. No accounts, no tracking, no backend.</dd>
     <dt>Data (live counts)</dt>
     <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
     <dd>Sources: NParks, LTA and NEA via data.gov.sg (Singapore Open Data Licence); OpenStreetMap contributors (ODbL); basemap © OpenFreeMap (CARTO basemap as fallback).</dd>
@@ -1216,6 +1300,6 @@ async function boot() {
   }
   window.addEventListener('resize', () => { if (window.innerWidth > 560) setLayersOpen(true); });
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.2.1', map };
+  window.__cyclingApp = { state, region, version: '0.3.0', map };
 }
 document.addEventListener('DOMContentLoaded', boot);
