@@ -31,6 +31,7 @@ button{font:inherit;cursor:pointer}
 .topbar::before{content:"";position:absolute;inset:0;background:linear-gradient(to bottom,var(--bg) 0%,transparent 100%);opacity:.55;z-index:-1}
 .brand{display:flex;align-items:center;gap:8px;pointer-events:auto;background:var(--card);border:1px solid var(--card-border);border-radius:999px;box-shadow:var(--shadow);padding:0 14px 0 10px;height:44px;color:var(--ink)}
 .brand-mark{display:flex;color:var(--accent)}
+.brand-mark img{width:28px;height:28px;border-radius:8px;display:block}
 .brand-name{font-size:17px;font-weight:800;white-space:nowrap}
 .icon-row{display:flex;gap:8px;pointer-events:auto}
 .icon-btn{width:44px;height:44px;flex:0 0 auto;border-radius:12px;border:1px solid var(--card-border);background:var(--card);box-shadow:var(--shadow);color:var(--ink);display:flex;align-items:center;justify-content:center;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);transition:transform .12s ease}
