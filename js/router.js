@@ -1,6 +1,17 @@
 // Offline A* routing over the region's line network.
-// Graph: every polyline vertex is a node; consecutive vertices are edges
-// weighted by length x profile cost for that surface type. No server needed.
+// Two graph shapes, one node shape: {coords, edges: [{to, km, surface, geom}]}
+//   * buildGraph(data) — display layers (PCN/rail/paths/roads GeoJSON).
+//     Vertices are joined by a spatial grid hash (<120 m), not the old
+//     O(n^2) pairwise loop: the v0.1.1 display layers have ~34,000 vertices.
+//     Kept as the fallback for regions without a contracted graph.
+//   * buildContractedGraph(graphJson) — the OSM routing graph produced by
+//     scripts/build-osm-graph.mjs: {"nodes": [[lng,lat],...],
+//     "edges": [[a, b, cls, pcn, [[lng,lat],...]], ...]}. cls is the OSM
+//     way class (0 cycleway, 1 path, 2 footway, 3 pedestrian, 4 living
+//     street, 5 residential, 6 tertiary, 7 secondary, 8 primary, 9 track,
+//     10 service, 11 unclassified); pcn is 1 when the edge runs along a
+//     Park Connector. Interior points are kept on the edge so the drawn
+//     route follows the real path, not a straight junction-to-junction line.
 export function haversineKm(a, b) {
   const R = 6371, toRad = (d) => (d * Math.PI) / 180;
   const dLat = toRad(b[1] - a[1]), dLng = toRad(b[0] - a[0]);
@@ -8,6 +19,39 @@ export function haversineKm(a, b) {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 const key = (c) => `${c[0].toFixed(5)},${c[1].toFixed(5)}`;
+
+// OSM way class -> juzcycle surface. PCN-flagged edges are offroad first.
+const SURFACE_BY_CLS = [
+  'cycleway', // 0 cycleway
+  'cycleway', // 1 path
+  'cycleway', // 2 footway
+  'cycleway', // 3 pedestrian
+  'onroad',   // 4 living_street
+  'onroad',   // 5 residential
+  'onroad',   // 6 tertiary
+  'onroad',   // 7 secondary
+  'onroad',   // 8 primary
+  'cycleway', // 9 track
+  'onroad',   // 10 service
+  'onroad',   // 11 unclassified
+];
+const surfaceForEdge = (cls, pcn) => (pcn === 1 ? 'offroad' : (SURFACE_BY_CLS[cls] ?? 'onroad'));
+
+export function buildContractedGraph(g) {
+  const nodes = new Map(); // index -> {coords, edges}
+  g.nodes.forEach((c, i) => nodes.set(i, { coords: c, edges: [] }));
+  for (const [a, b, cls, pcn, interior] of g.edges) {
+    const na = nodes.get(a), nb = nodes.get(b);
+    if (!na || !nb) continue;
+    const surface = surfaceForEdge(cls, pcn);
+    const pts = [na.coords, ...(interior || []), nb.coords];
+    let km = 0;
+    for (let i = 0; i < pts.length - 1; i++) km += haversineKm(pts[i], pts[i + 1]);
+    na.edges.push({ to: b, km, surface, geom: pts });
+    nb.edges.push({ to: a, km, surface, geom: [...pts].reverse() });
+  }
+  return nodes;
+}
 
 export function buildGraph(data) {
   // nodes: Map key -> {coords, edges: [{to, km, surface}]}
@@ -30,13 +74,25 @@ export function buildGraph(data) {
   for (const f of data.paths?.features || []) addLine(f.geometry.coordinates, 'cycleway');
   for (const f of data.roads?.features || []) addLine(f.geometry.coordinates, 'onroad');
   // Connect near-coincident vertices (<120 m) so loops / paths / roads join.
-  const list = [...nodes.values()];
-  for (let i = 0; i < list.length; i++) {
-    for (let j = i + 1; j < list.length; j++) {
-      const km = haversineKm(list[i].coords, list[j].coords);
-      if (km > 0 && km < 0.12) {
-        list[i].edges.push({ to: key(list[j].coords), km, surface: 'cycleway' });
-        list[j].edges.push({ to: key(list[i].coords), km, surface: 'cycleway' });
+  // Grid-hash join: cell ~0.0012 deg (~130 m); only neighbouring cells are
+  // checked, so this stays fast on ~34,000 vertices where the old O(n^2)
+  // pairwise loop needed ~578M haversine calls.
+  const CELL = 0.0012, cellKey = (c) => `${Math.floor(c[0] / CELL)}|${Math.floor(c[1] / CELL)}`;
+  const grid = new Map();
+  for (const n of nodes.values()) {
+    const k = cellKey(n.coords);
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push(n);
+  }
+  for (const n of nodes.values()) {
+    const cx = Math.floor(n.coords[0] / CELL), cy = Math.floor(n.coords[1] / CELL);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      for (const m of grid.get(`${cx + dx}|${cy + dy}`) || []) {
+        if (m === n) continue;
+        const km = haversineKm(n.coords, m.coords);
+        if (km > 0 && km < 0.12) {
+          n.edges.push({ to: key(m.coords), km, surface: 'cycleway' });
+        }
       }
     }
   }
@@ -44,36 +100,87 @@ export function buildGraph(data) {
 }
 
 export function nearestNode(nodes, coords) {
+  // Linear scan with cheap squared-degree distance; one haversine at the end.
+  // ~210k nodes is a few ms — no spatial index needed.
   let best = null, bestD = Infinity;
   for (const [k, n] of nodes) {
-    const d = haversineKm(coords, n.coords);
+    const dx = coords[0] - n.coords[0], dy = coords[1] - n.coords[1];
+    const d = dx * dx + dy * dy;
     if (d < bestD) { bestD = d; best = k; }
   }
-  return { key: best, distKm: bestD };
+  return { key: best, distKm: best === null ? Infinity : haversineKm(coords, nodes.get(best).coords) };
+}
+
+// Binary-heap priority queue (min-heap on f score). Lazy deletion: stale
+// entries are skipped when popped because their f no longer matches open.
+class Heap {
+  constructor() { this.a = []; }
+  get size() { return this.a.length; }
+  push(f, k) {
+    const a = this.a; a.push([f, k]);
+    let i = a.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (a[p][0] <= a[i][0]) break;
+      [a[p], a[i]] = [a[i], a[p]]; i = p;
+    }
+  }
+  pop() {
+    const a = this.a, top = a[0], last = a.pop();
+    if (a.length) {
+      a[0] = last;
+      let i = 0;
+      for (;;) {
+        const l = 2 * i + 1, r = l + 1; let m = i;
+        if (l < a.length && a[l][0] < a[m][0]) m = l;
+        if (r < a.length && a[r][0] < a[m][0]) m = r;
+        if (m === i) break;
+        [a[m], a[i]] = [a[i], a[m]]; i = m;
+      }
+    }
+    return top;
+  }
 }
 
 export function astar(nodes, startKey, goalKey, profile) {
   // profile: {offroad, cycleway, onroad} cost multipliers.
-  const open = new Map([[startKey, 0]]); // key -> f score
+  // Returns {coords, surfaces} — surfaces[i] is the surface of the leg
+  // coords[i] -> coords[i+1] — or null when no path exists.
+  const goal = nodes.get(goalKey);
+  if (!goal) return null;
+  const h = (k) => haversineKm(nodes.get(k).coords, goal.coords);
+  const open = new Map([[startKey, h(startKey)]]); // key -> f score (must match the heap entry)
   const g = new Map([[startKey, 0]]);
-  const came = new Map();
-  const h = (k) => haversineKm(nodes.get(k).coords, nodes.get(goalKey).coords);
-  while (open.size) {
-    let current = null, bestF = Infinity;
-    for (const [k, f] of open) if (f < bestF) { bestF = f; current = k; }
+  const came = new Map(); // key -> {from, edge}
+  const heap = new Heap();
+  heap.push(h(startKey), startKey);
+  while (heap.size) {
+    const [f, current] = heap.pop();
+    if (open.get(current) !== f) continue; // stale heap entry
     if (current === goalKey) {
-      const path = [current];
+      const coords = [nodes.get(current).coords], surfaces = [];
       let c = current;
-      while (came.has(c)) { c = came.get(c); path.unshift(c); }
-      return path.map((k) => nodes.get(k).coords);
+      while (came.has(c)) {
+        const { from, edge } = came.get(c);
+        // Edge geometry from `from` to `c`, excluding the shared start point.
+        // Display-graph edges carry no geom — the leg is just its end point.
+        const geom = edge.geom ? edge.geom.slice(1) : [nodes.get(c).coords];
+        coords.unshift(...geom);
+        for (let i = 0; i < geom.length; i++) surfaces.unshift(edge.surface);
+        c = from;
+      }
+      return { coords, surfaces };
     }
     open.delete(current);
+    const curG = g.get(current);
     for (const e of nodes.get(current).edges) {
       const cost = e.km * (profile[e.surface] ?? 2);
-      const ng = (g.get(current) ?? Infinity) + cost;
+      const ng = curG + cost;
       if (ng < (g.get(e.to) ?? Infinity)) {
-        g.set(e.to, ng); came.set(e.to, current);
-        open.set(e.to, ng + h(e.to));
+        g.set(e.to, ng); came.set(e.to, { from: current, edge: e });
+        const nf = ng + h(e.to);
+        open.set(e.to, nf);
+        heap.push(nf, e.to);
       }
     }
   }
@@ -81,22 +188,37 @@ export function astar(nodes, startKey, goalKey, profile) {
 }
 
 // Analyse a route polyline against the graph: distance + surface mix.
-export function analyseRoute(nodes, coords) {
+// When `surfaces` (one per leg, as returned by astar) is given, it is used
+// directly; otherwise the surface is looked up from the start vertex.
+export function analyseRoute(nodes, coords, surfaces) {
   let total = 0; const mix = { offroad: 0, cycleway: 0, onroad: 0 };
   for (let i = 0; i < coords.length - 1; i++) {
     const km = haversineKm(coords[i], coords[i + 1]);
     total += km;
-    // Surface of the nearest graph edge: look up the start vertex.
-    const n = nodes.get(key(coords[i]));
-    let surface = 'onroad';
-    if (n) {
-      const e = n.edges.find((x) => key(nodes.get(x.to).coords) === key(coords[i + 1]));
-      if (e) surface = e.surface;
+    let surface = surfaces?.[i];
+    if (!surface) {
+      surface = 'onroad';
+      const n = nodes.get(key(coords[i]));
+      if (n) {
+        const e = n.edges.find((x) => key(nodes.get(x.to).coords) === key(coords[i + 1]));
+        if (e) surface = e.surface;
+      }
     }
     mix[surface] = (mix[surface] || 0) + km;
   }
+  // Percentages use largest-remainder rounding so they always sum to
+  // exactly 100 (independent Math.round calls could give 99 or 101).
   const pct = {};
-  for (const s of Object.keys(mix)) pct[s] = total ? Math.round((mix[s] / total) * 100) : 0;
+  const keys = Object.keys(mix);
+  if (!total) { for (const s of keys) pct[s] = 0; }
+  else {
+    const raw = keys.map((s) => (mix[s] / total) * 100);
+    const floors = raw.map(Math.floor);
+    let left = 100 - floors.reduce((a, b) => a + b, 0);
+    const order = keys.map((_, i) => i).sort((a, b) => (raw[b] - floors[b]) - (raw[a] - floors[a]));
+    for (let i = 0; i < left; i++) floors[order[i % order.length]]++;
+    keys.forEach((s, i) => { pct[s] = floors[i]; });
+  }
   return { distanceKm: total, mixKm: mix, mixPct: pct };
 }
 
@@ -104,11 +226,15 @@ export function routeAllProfiles(nodes, from, to, profiles, speedsKmh) {
   const s = nearestNode(nodes, from), g = nearestNode(nodes, to);
   const out = {};
   for (const [name, profile] of Object.entries(profiles)) {
-    const coords = astar(nodes, s.key, g.key, profile);
-    if (!coords) { out[name] = null; continue; }
-    // Include the exact start/end points for a clean line.
+    const found = astar(nodes, s.key, g.key, profile);
+    if (!found) { out[name] = null; continue; }
+    // Include the exact start/end points for a clean line. `full` has the
+    // same number of legs as the found route, so its surfaces are the
+    // astar surfaces unchanged (the end legs just start/end a few metres
+    // off the nearest graph node, on the same edge).
+    const coords = found.coords;
     const full = [from, ...coords.slice(1, -1), to];
-    const a = analyseRoute(nodes, full);
+    const a = analyseRoute(nodes, full, found.surfaces);
     const offroadKm = a.mixKm.offroad + a.mixKm.cycleway;
     const speed = (offroadKm / a.distanceKm) * (speedsKmh.offroad || 16)
       + ((a.mixKm.onroad || 0) / a.distanceKm) * (speedsKmh.onroad || 22);

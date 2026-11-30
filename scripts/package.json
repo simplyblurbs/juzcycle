@@ -1,0 +1,9 @@
+{
+  "name": "cycling-app-scripts",
+  "private": true,
+  "description": "Build scripts for the cycling app data import (v0.1.1). Run: npm install, then node scripts/build-osm-graph.mjs --pbf <file> --pcn <pcn.loops.geojson> --out <dir>.",
+  "type": "module",
+  "dependencies": {
+    "pbf": "^5.2.1"
+  }
+}

@@ -35,10 +35,15 @@ export const REGIONS = {
         pcn: 'pcn.loops.geojson',
         rail: 'rail.corridor.geojson',
         paths: 'lta.paths.geojson',
-        roads: 'onroad.connectors.geojson',
         parks: 'parks.geojson',
         racks: 'racks.geojson',
         crossings: 'crossings.geojson',
+        // v0.1.1: contracted OSM routing graph, MRT stations, NEA rain zones.
+        // `roads` (v0.1 starter on-road connectors) is retired — the OSM
+        // graph now carries every on-road connection.
+        graph: 'routing.graph.json',
+        mrt: 'mrt.geojson',
+        zones: 'wx.zones.geojson',
       },
     },
     weather: {

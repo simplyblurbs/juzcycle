@@ -1,12 +1,14 @@
-/* Cycling App v0.1 service worker — cache-first for app shell + data, network-first for tiles/weather. */
-const CACHE = 'cycling-app-v0.1.0';
+/* Cycling App v0.1.1 service worker — cache-first for app shell + data, network-first for tiles/weather. */
+const CACHE = 'cycling-app-v0.1.1';
 const SHELL = [
   './', './index.html', './css/style.css', './js/app.js', './js/router.js',
   './js/weather.js', './js/gpx.js', './config/regions.js', './regions/sg/index.js',
   './regions/sg/data/pcn.loops.geojson', './regions/sg/data/rail.corridor.geojson',
-  './regions/sg/data/lta.paths.geojson', './regions/sg/data/onroad.connectors.geojson',
+  './regions/sg/data/lta.paths.geojson',
   './regions/sg/data/parks.geojson', './regions/sg/data/racks.geojson',
-  './regions/sg/data/crossings.geojson', './manifest.webmanifest',
+  './regions/sg/data/crossings.geojson', './regions/sg/data/routing.graph.json',
+  './regions/sg/data/mrt.geojson', './regions/sg/data/wx.zones.geojson',
+  './manifest.webmanifest',
 ];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

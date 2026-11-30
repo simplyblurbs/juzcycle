@@ -1,13 +1,13 @@
-# Cycling App — Singapore (v0.1)
+# Cycling App — Singapore (v0.1.1)
 
 Free, open-source, mobile-first cycling for Singapore. Zero backend,
 offline-capable PWA, MapLibre GL JS + vanilla JS.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.1.0-blue)
+![Version](https://img.shields.io/badge/version-v0.1.1-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
-## What v0.1 does
+## What it does
 
 - **Full-bleed map** (85%+ unobstructed) with colour-blind-safe,
   high-contrast styling: 7 PCN loops in luminous loop colours, Rail
@@ -16,7 +16,7 @@ offline-capable PWA, MapLibre GL JS + vanilla JS.
 - **Daylight / Night Ride basemap toggle** (CARTO Positron / Dark Matter),
   WCAG 2.2 AA contrast.
 - **Unified search pill** — instant autocomplete across parks, PCNs,
-  bike racks and MRT stations.
+  bike racks and MRT stations (185 stations).
 - **Weather & Air pill** — live NEA data via data.gov.sg
   (`30°C · Dry · UV 6 · PM2.5 14` style), tap to expand details and
   toggle the rain-zone overlay. Works offline with a labelled fallback.
@@ -24,8 +24,8 @@ offline-capable PWA, MapLibre GL JS + vanilla JS.
   Sheltered Parking, Parks, Rain Radar.
 - **3-detent bottom sheet** (Peek / Half / Full, draggable):
   nearest PCN entry + nearest sheltered rack in Peek; tap any path,
-  park or rack for an Inspector card with sheltered/open-air badge and
-  a **Cycle Here** CTA.
+  park, rack or MRT station for an Inspector card with sheltered/open-air
+  badge and a **Cycle Here** CTA.
 - **Route Planner** — 3 swipeable cards: **Safest (PCN Priority)**,
   **Balanced**, **Fastest**. Each shows estimated time, distance, a
   segmented Path-Mix bar (% off-road PCN/cycleway vs % on-road), a
@@ -34,8 +34,19 @@ offline-capable PWA, MapLibre GL JS + vanilla JS.
   Sticky **Start Ride** and **Export GPX** buttons.
 - **Active Ride HUD** — live speed, distance, elapsed time,
   pause/resume, finish & download GPX.
-- **Offline A\* routing** — `js/router.js` builds a graph from the
-  region's line network and runs A\* per profile, entirely on-device.
+- **Offline A\* routing** — `js/router.js` runs A\* over a contracted
+  OpenStreetMap routing graph (209,868 nodes, 301,082 edges) with a
+  binary-heap open set, entirely on-device; all 3 profiles plan in
+  ~0.5 s. A display-layer graph remains as the fallback for regions
+  without a contracted graph.
+- **Full official dataset (v0.1.1)** — NParks Park Connector loops
+  (1,177 segments, 336 km, 7 loops), LTA Cycling Path Network
+  (8,527 segments, 434 km), 291 parks & nature reserves, 396 bike
+  racks (19,329 spaces, 178 sheltered), 185 MRT stations, Rail
+  Corridor (109 ways), 3,807 bridge/underpass markers, and 47 NEA
+  rain zones for the per-area rain overlay. All converted from
+  official data.gov.sg / OpenStreetMap sources by the original
+  scripts in `scripts/` — no third-party code or data was copied.
 - **Multi-country architecture** — Singapore is the default region
   (`regions/sg`), driven by `config/regions.js`. Adding a country is
   a new `regions/<code>/` folder + one config entry; no UI rewrites.
@@ -51,8 +62,11 @@ js/weather.js         NEA adapter (data.gov.sg), offline fallback + cache
 js/gpx.js             GPX recording / export
 config/regions.js     region registry: centre, bounds, data, weather, routing
 regions/sg/           Singapore region module + GeoJSON data
-  data/               pcn.loops, rail.corridor, lta.paths,
-                      onroad.connectors, parks, racks, crossings
+  data/               pcn.loops, rail.corridor, lta.paths, parks,
+                      racks, crossings, routing.graph (contracted
+                      OSM graph), mrt, wx.zones (NEA rain zones)
+scripts/              data builders (convert-v011.py, build-wx-zones.py,
+                      build-osm-graph.mjs) + static server
 sw.js                 PWA service worker (app-shell cache-first)
 manifest.webmanifest  PWA manifest
 ```
@@ -78,6 +92,24 @@ node tests/verify.mjs          # static checks: syntax, GeoJSON, UI hooks
 node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop
 ```
 
+## v0.1.1 release notes
+
+- **Full dataset import.** Replaced the v0.1 starter set with the
+  complete official network (see above): PCN 1,177 segments / 336 km,
+  LTA paths 8,527 / 434 km, parks 291, racks 396, MRT 185, Rail
+  Corridor, 3,807 crossings, 47 NEA rain zones.
+- **Contracted OSM routing graph** (`routing.graph.json`, 13 MB /
+  ~3.5 MB gzipped): 209,868 nodes, 301,082 edges, 16,505 PCN-flagged,
+  built from the Geofabrik Malaysia–Singapore–Brunei extract with an
+  original Node/PBF builder (`scripts/build-osm-graph.mjs`). Router
+  rewritten: binary-heap A\*, grid-hash vertex join (the old O(n²)
+  join is gone), per-edge surfaces for exact path-mix bars.
+- **Per-area rain overlay** using the 47 NEA zones (was island-wide).
+- **MRT stations** as a first-class search index and map layer
+  (was: searchable only via racks at stations).
+- The v0.1 starter `onroad.connectors.geojson` is retired — the OSM
+  graph now carries every on-road connection.
+
 ## v0.1 release notes
 
 - First working release: map, search, filters, weather pill, bottom
@@ -86,18 +118,15 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop
 
 ## Known limitations (honest)
 
-1. **Starter dataset, not the full official dump.** The v0.1 GeoJSON
-   in `regions/sg/data/` is a small, original, curated starter set
-   (approximate PCN centrelines, parks, racks, crossings). It is
-   enough to prove the map, search, routing and planner end-to-end,
-   but it is **not** the complete LTA/NParks network. A full, verified
-   import is the v0.1.1 step.
-2. **Rain overlay is island-wide in v0.1**, not per NEA forecast area.
-   Per-area rain zones are a v0.1.1 item.
-3. **Ride distance without GPS** stays at 0.00 km (desktop/headless);
+1. **Ride distance without GPS** stays at 0.00 km (desktop/headless);
    on a phone it accrues from live geolocation.
-4. **Map tiles / NEA need internet on first load**; offline after
+2. **Map tiles / NEA need internet on first load**; offline after
    the service worker caches the shell.
+3. **Weather pill can report "live" when all NEA fetches fail**
+   (it falls back to default values with `offline: false`); the
+   offline label only appears when a cached copy exists. Fix pending.
+4. **The app needs the MapLibre CDN on first load** — no local
+   fallback if unpkg is unreachable. Fix pending.
 
 ## Attribution
 

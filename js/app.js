@@ -1,9 +1,9 @@
-// Cycling App v0.1 — region-agnostic UI, Singapore default.
+// Cycling App v0.1.1 — region-agnostic UI, Singapore default.
 // Modules: config/regions.js (registry), regions/sg (data), js/router.js (A*),
 // js/weather.js (NEA adapter), js/gpx.js (GPX export).
 import { getRegion } from '../config/regions.js';
 import { loadRegionData, searchIndex } from '../regions/sg/index.js';
-import { buildGraph, routeAllProfiles, haversineKm } from './router.js';
+import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm } from './router.js';
 import { getWeather, weatherPillText, rainAlertForRoute } from './weather.js';
 import { trackToGpx, routeToGpx, download } from './gpx.js';
 
@@ -44,7 +44,6 @@ function addLayers() {
   addLine('pcn', d.pcn, { 'line-color': ['get', 'color'], 'line-width': 5, 'line-opacity': 0.95 });
   addLine('rail', d.rail, { 'line-color': '#009E73', 'line-width': 6, 'line-opacity': 0.95 });
   addLine('paths', d.paths, { 'line-color': '#0072B2', 'line-width': 4 });
-  addLine('roads', d.roads, { 'line-color': '#E69F00', 'line-width': 3, 'line-dasharray': [2, 1.6] });
   // Points
   const addPoints = (id, geojson, color) => {
     if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: geojson });
@@ -53,13 +52,15 @@ function addLayers() {
   addPoints('parks', d.parks, '#2e7d32');
   addPoints('racks', d.racks, '#6a1b9a');
   addPoints('crossings', d.crossings, '#111111');
-  // Rain overlay placeholder (NEA zones are area-based; v0.1 shows a
-  // translucent overlay when rain is forecast, toggled by the weather pill).
+  if (d.mrt) addPoints('mrt', d.mrt, '#c62828'); // v0.1.1: MRT stations
+  // Rain overlay: shaded per NEA forecast area (v0.1.1 zones), toggled by
+  // the weather pill / Rain Radar chip.
   if (!map.getSource('rain')) map.addSource('rain', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   if (!map.getLayer('rain')) map.addLayer({ id: 'rain', type: 'fill', source: 'rain', paint: { 'fill-color': '#0072B2', 'fill-opacity': 0.25 } });
   applyFilters();
   map.on('click', 'racks', (e) => showInspector({ ...e.features[0].properties, coords: e.features[0].geometry.coordinates, kind: 'rack' }));
   map.on('click', 'parks', (e) => showInspector({ ...e.features[0].properties, coords: e.features[0].geometry.coordinates, kind: 'park' }));
+  if (d.mrt) map.on('click', 'mrt', (e) => showInspector({ ...e.features[0].properties, coords: e.features[0].geometry.coordinates, kind: 'mrt' }));
   map.on('click', 'pcn', (e) => showInspector({ ...e.features[0].properties, coords: e.lngLat ? [e.lngLat.lng, e.lngLat.lat] : state.userPos, kind: 'pcn' }));
   map.on('click', 'rail', (e) => showInspector({ ...e.features[0].properties, coords: [e.lngLat.lng, e.lngLat.lat], kind: 'pcn' }));
   map.on('click', 'paths', (e) => showInspector({ ...e.features[0].properties, coords: [e.lngLat.lng, e.lngLat.lat], kind: 'path' }));
@@ -71,9 +72,9 @@ function applyFilters() {
   map.setLayoutProperty('pcn', 'visibility', vis(f.all || f.pcn));
   map.setLayoutProperty('rail', 'visibility', vis(f.all || f.rail));
   map.setLayoutProperty('paths', 'visibility', vis(f.all || f.pcn));
-  map.setLayoutProperty('roads', 'visibility', vis(f.all));
   map.setLayoutProperty('parks', 'visibility', vis(f.all || f.parks));
   map.setLayoutProperty('racks', 'visibility', vis(f.all || f.parking));
+  if (map.getLayer('mrt')) map.setLayoutProperty('mrt', 'visibility', vis(f.all));
   map.setLayoutProperty('rain', 'visibility', vis(f.rain));
 }
 
@@ -92,8 +93,18 @@ async function initWeather() {
 function setRainOverlay(on) {
   state.rainOn = on;
   if (!map || !map.getSource('rain')) return;
-  // v0.1: island-wide translucent overlay when rain is forecast.
-  map.getSource('rain').setData(on ? { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Polygon', coordinates: [[[103.6, 1.22], [104.05, 1.22], [104.05, 1.48], [103.6, 1.48], [103.6, 1.22]]] }, properties: {} }] } : { type: 'FeatureCollection', features: [] });
+  // v0.1.1: shade only the NEA forecast areas with rain, using the 47
+  // Voronoi rain zones (data.zones). Falls back to the island-wide polygon
+  // when zones are missing or no zone name matches the forecast.
+  let features = [];
+  if (on) {
+    const raining = new Set((state.weather?.rainAreas || []).map((a) => a.toLowerCase()));
+    features = (state.data?.zones?.features || []).filter((f) => raining.has(String(f.properties.area).toLowerCase()));
+    if (!features.length) {
+      features = [{ type: 'Feature', geometry: { type: 'Polygon', coordinates: [[[103.6, 1.22], [104.05, 1.22], [104.05, 1.48], [103.6, 1.48], [103.6, 1.22]]] }, properties: {} }];
+    }
+  }
+  map.getSource('rain').setData({ type: 'FeatureCollection', features });
   applyFilters();
 }
 
@@ -203,7 +214,7 @@ function planRoute(dest) {
   }).join('');
   $('#sheet-content').innerHTML = `
     <h2>Route to ${dest.name}</h2>
-    <div class="route-cards" id="route-cards">${cards || '<p>No route found on the v0.1 network.</p>'}</div>
+    <div class="route-cards" id="route-cards">${cards || '<p>No route found on the network.</p>'}</div>
     <p style="font-size:13px;color:var(--muted)">Bridge &amp; underpass markers are shown on the route line. Tap a card to switch routes.</p>
     <div class="sticky-actions">
       <button class="cta" id="start-ride">Start Ride</button>
@@ -308,7 +319,9 @@ async function boot() {
     $('#sheet-content').innerHTML = `<h2>Could not load Singapore data</h2><p>${e.message}</p>`;
     return;
   }
-  state.graph = buildGraph(state.data);
+  // v0.1.1: route on the contracted OSM graph when present; fall back to
+  // building a graph from the display layers (tiny-data regions).
+  state.graph = state.data.graph ? buildContractedGraph(state.data.graph) : buildGraph(state.data);
   state.index = searchIndex(state.data);
   initMap();
   initSearch();
@@ -342,6 +355,6 @@ async function boot() {
     }, () => {}, { timeout: 5000 });
   }
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.1.0' };
+  window.__cyclingApp = { state, region, version: '0.1.1' };
 }
 document.addEventListener('DOMContentLoaded', boot);

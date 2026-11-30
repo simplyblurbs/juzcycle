@@ -31,9 +31,10 @@ export function searchIndex(data) {
     push(f.properties.name, 'Bike rack', f.geometry.coordinates, {
       sheltered: f.properties.sheltered, capacity: f.properties.capacity,
     });
-  // MRT is searchable via the racks that sit at MRT stations.
-  for (const f of data.racks?.features || [])
-    if (f.properties.mrt)
-      push(`${f.properties.mrt} MRT`, 'MRT', f.geometry.coordinates);
+  // MRT stations (v0.1.1: from the LTA MRT Station Exit dataset, grouped
+  // by station — 185 stations). Previously MRT was only searchable via the
+  // racks that sit at stations, which duplicated entries.
+  for (const f of data.mrt?.features || [])
+    push(`${f.properties.name} MRT`, 'MRT', f.geometry.coordinates, { exits: f.properties.exits });
   return items;
 }
