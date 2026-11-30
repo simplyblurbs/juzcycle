@@ -1,4 +1,4 @@
-// v0.2.1 headless browser check — mobile 390x844 + desktop 1280x800.
+// v0.3.0 headless browser check — mobile 390x844 + desktop 1280x800.
 // Requires Playwright Chromium (playwright-core):  npm i -D playwright-core
 // Run: node tests/verify-browser.mjs   (serves the app on :8123 first)
 // Exits 2 if Playwright is not installed (check not run, not passed).
@@ -73,6 +73,14 @@ async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock' } = {})
         cancel: () => { window.__speechCalls.push('[cancel]'); },
         getVoices: () => [],
       },
+      configurable: true,
+    });
+    // Wrong-turn alert test hook (harness only): record Vibration API
+    // calls. iPhone Safari has no Vibration API, so the app guards it
+    // and the banner is the alert there; headless Chromium records it.
+    window.__vibrateCalls = [];
+    Object.defineProperty(navigator, 'vibrate', {
+      value: (pattern) => { window.__vibrateCalls.push(pattern); return true; },
       configurable: true,
     });
   });
@@ -177,7 +185,7 @@ try {
       };
     });
     console.log(`\n[${label} ${w}x${h}]`, JSON.stringify(state, null, 2));
-    ok(label, 'app booted v0.2.1', state?.version === '0.2.1');
+    ok(label, 'app booted v0.3.0', state?.version === '0.3.0');
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);
@@ -355,6 +363,7 @@ try {
     await page.waitForTimeout(500);
 
     ok(label, 'voice toggle present in Plan view', await page.evaluate(() => !!document.querySelector('#voice-toggle')));
+    ok(label, 'reroute toggle present in Plan view', await page.evaluate(() => !!document.querySelector('#reroute-toggle')));
     await page.screenshot({ path: path.join(shotsDir, `${label}-routes.png`) });
     await page.click('#start-ride');
     await page.waitForTimeout(1500);
@@ -447,6 +456,113 @@ try {
       await moveTo(voicePlan.p3_150);
       sc = await speechCalls();
       ok(label, 'unmuted voice speaks again', sc.length > beforeMute && sc.some((t) => t.includes('In 200 metres')), JSON.stringify(sc.slice(-3)));
+      // v0.3.0 automatic rerouting: wrong-turn alert at once (vibrate +
+      // banner), reroute after sustained off-route, voice resumes on the
+      // new route, and the toggle suppresses rerouting when off.
+      const reroutePlan = await page.evaluate(() => {
+        const st = window.__cyclingApp.state;
+        const route = st.routes[st.selectedRoute];
+        const mid = route.coords[Math.floor(route.coords.length * 0.4)];
+        // ~550 m north of the route line: safely beyond the 80 m
+        // off-route threshold even with GPS jitter in the harness.
+        return { offPt: [mid[0], mid[1] + 0.005], onPt: mid };
+      });
+      // Wrong-turn alert: first off-route fix vibrates + shows the banner.
+      await moveTo(reroutePlan.offPt);
+      const alertState = await page.evaluate(() => ({
+        banner: document.querySelector('#turn-banner')?.textContent || '',
+        hidden: document.querySelector('#turn-banner')?.hidden,
+        vibrates: window.__vibrateCalls.length,
+      }));
+      ok(label, 'wrong-turn alert: off-route banner shows at once', alertState.hidden === false && alertState.banner.includes('Off route'), JSON.stringify(alertState));
+      ok(label, 'wrong-turn alert vibrates', alertState.vibrates > 0, JSON.stringify(alertState));
+      // Brief blip: back on the route at once — no reroute.
+      await moveTo(reroutePlan.onPt);
+      sc = await speechCalls();
+      ok(label, 'brief off-route blip does not reroute', !sc.some((t) => t.includes('Rerouting')), JSON.stringify(sc.slice(-3)));
+      // Sustained off-route: keep sending fixes off the line for ~5 s.
+      // Six 900 ms fixes span ~4.5 s, past the 4 s sustain threshold.
+      for (let i = 0; i < 6; i++) await moveTo([reroutePlan.offPt[0] + i * 0.00005, reroutePlan.offPt[1]]);
+      sc = await speechCalls();
+      ok(label, 'sustained off-route speaks "Rerouting"', sc.some((t) => t.includes('Rerouting')), JSON.stringify(sc.slice(-5)));
+      const rerouteBanner = await page.evaluate(() => document.querySelector('#turn-banner')?.textContent || '');
+      ok(label, '"Rerouting…" banner shows while re-planning', rerouteBanner.includes('Rerouting'), rerouteBanner);
+      const newRoute = await page.evaluate(() => {
+        const st = window.__cyclingApp.state;
+        const r = st.routes[st.selectedRoute];
+        const hav = (a, b) => {
+          const R = 6371, dLa = (b[1] - a[1]) * Math.PI / 180, dLo = (b[0] - a[0]) * Math.PI / 180;
+          const la1 = a[1] * Math.PI / 180, la2 = b[1] * Math.PI / 180;
+          const h = Math.sin(dLa / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLo / 2) ** 2;
+          return 2 * R * Math.asin(Math.sqrt(h));
+        };
+        return {
+          startKmFromOffPt: hav(r.coords[0], st.ride.lastPos),
+          distKm: r.distanceKm,
+          color: window.__cyclingApp.map.getPaintProperty('route-safest', 'line-color'),
+          hasVoice: !!st.ride.voice,
+          reroutes: st.ride.reroute ? st.ride.reroute.rerouteCount : -1,
+        };
+      });
+      console.log(`[${label}] rerouted route:`, JSON.stringify(newRoute));
+      ok(label, 'rerouted route starts at the rider’s live position', newRoute.startKmFromOffPt < 0.2, JSON.stringify(newRoute));
+      ok(label, 'rerouted route keeps the violet highlight', newRoute.color === '#7c3aed', JSON.stringify(newRoute));
+      ok(label, 'voice guide rebuilt for the rerouted route', newRoute.hasVoice, JSON.stringify(newRoute));
+      ok(label, 'tracker recorded exactly one reroute', newRoute.reroutes === 1, JSON.stringify(newRoute));
+      await page.screenshot({ path: path.join(shotsDir, `${label}-ride-reroute.png`) });
+      // Voice prompts resume on the new route: 150 m before a turn.
+      const resumePlan = await page.evaluate(() => {
+        const st = window.__cyclingApp.state;
+        const route = st.routes[st.selectedRoute];
+        const guide = st.ride.voice;
+        const hav = (a, b) => {
+          const R = 6371, dLa = (b[1] - a[1]) * Math.PI / 180, dLo = (b[0] - a[0]) * Math.PI / 180;
+          const la1 = a[1] * Math.PI / 180, la2 = b[1] * Math.PI / 180;
+          const h = Math.sin(dLa / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLo / 2) ** 2;
+          return 2 * R * Math.asin(Math.sqrt(h));
+        };
+        const cum = [0];
+        for (let i = 1; i < route.coords.length; i++) cum.push(cum[i - 1] + hav(route.coords[i - 1], route.coords[i]));
+        const atKm = (km) => {
+          let i = 0;
+          while (i < cum.length - 1 && cum[i + 1] < km) i++;
+          const seg = Math.max(1e-9, cum[Math.min(i + 1, cum.length - 1)] - cum[i]);
+          const f = Math.max(0, Math.min(1, (km - cum[i]) / seg));
+          const a = route.coords[i], b = route.coords[Math.min(i + 1, route.coords.length - 1)];
+          return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+        };
+        const turns = guide.turns;
+        let j = turns.findIndex((t) => t.km > 0.5);
+        if (j < 0) j = 0;
+        return { p150: atKm(turns[j].km - 0.15), nTurns: turns.length };
+      });
+      const beforeResume = (await speechCalls()).length;
+      await moveTo(resumePlan.p150);
+      sc = await speechCalls();
+      ok(label, 'voice prompts resume on the rerouted route', sc.length > beforeResume && sc.some((t) => t.includes('In 200 metres')), JSON.stringify(sc.slice(-3)));
+      // Toggle off: sustained off-route now only warns, never reroutes.
+      // The rerouted route starts at the old off-route point, so that
+      // point is ON the new route now — pick a fresh off-route point
+      // relative to the new route for this test.
+      const offPt2 = await page.evaluate(() => {
+        const route = window.__cyclingApp.state.routes[window.__cyclingApp.state.selectedRoute];
+        const mid = route.coords[Math.floor(route.coords.length * 0.4)];
+        return [mid[0], mid[1] + 0.005];
+      });
+      const rerouteLabel = await page.evaluate(() => document.querySelector('#reroute-toggle-ride')?.textContent || '');
+      ok(label, 'reroute toggle present in ride HUD', /on/i.test(rerouteLabel), rerouteLabel);
+      await page.click('#reroute-toggle-ride');
+      await page.waitForTimeout(300);
+      const offLabel = await page.evaluate(() => document.querySelector('#reroute-toggle-ride')?.textContent || '');
+      ok(label, 'reroute toggle shows off state', /off/i.test(offLabel), offLabel);
+      const beforeOff = (await speechCalls()).length;
+      for (let i = 0; i < 6; i++) await moveTo([offPt2[0] + i * 0.00005, offPt2[1]]);
+      sc = await speechCalls();
+      ok(label, 'reroute toggle off suppresses rerouting', !sc.slice(beforeOff).some((t) => t.includes('Rerouting')), JSON.stringify(sc.slice(-3)));
+      const offBanner = await page.evaluate(() => document.querySelector('#turn-banner')?.textContent || '');
+      ok(label, 'toggle off still warns off-route', offBanner.includes('Off route'), offBanner);
+      await page.click('#reroute-toggle-ride');
+      await page.waitForTimeout(300);
       // Arrival.
       await moveTo(voicePlan.dest);
       sc = await speechCalls();
@@ -470,7 +586,7 @@ try {
     await page.waitForTimeout(600);
     const about = await page.evaluate(() => {
       const t = document.querySelector('#sheet-content')?.textContent || '';
-      return { version: t.includes('v0.2.1'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
+      return { version: t.includes('v0.3.0'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
     });
     ok(label, 'About sheet opens with version', about.version);
     ok(label, 'About sheet carries the full credits', about.osm && about.ofm && about.sgd, JSON.stringify(about));
@@ -518,7 +634,7 @@ try {
       bounds: window.__cyclingApp?.map?.getBounds?.()?.toArray?.(),
     }));
     console.log('\n[basemap-fallback]', JSON.stringify(st));
-    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.2.1' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
+    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.3.0' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
     ok('basemap-fallback', 'fallback style is CARTO', (st.styleName || '').includes('Protomaps'), `style=${st.styleName}`);
     ok('basemap-fallback', 'app layers re-added after fallback', st.hasPcn);
     ok('basemap-fallback', 'island still fits after fallback', (st.zoom || 0) >= 8.5 && (st.zoom || 0) <= 10.5, `zoom=${st.zoom}`);

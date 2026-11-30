@@ -1,4 +1,4 @@
-// Static verification for Cycling App v0.2.1 — no browser needed.
+// Static verification for Cycling App v0.3.0 — no browser needed.
 // Checks: JS syntax, GeoJSON validity + feature counts, UI hooks present
 // in index.html, A* routing (contracted OSM graph + display-layer fallback)
 // produces 3 profiles with path-mix bars, turn-by-turn, GPX export shape,
@@ -19,7 +19,7 @@ const check = (name, ok, detail = '') => {
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 
 // 1. JS syntax (node --check, no execution of app code)
-for (const f of ['js/app.js','js/router.js','js/weather.js','js/gpx.js','js/voice.js','config/regions.js','regions/sg/index.js','scripts/serve.mjs','scripts/build-osm-graph.mjs','scripts/check-data-freshness.mjs']) {
+for (const f of ['js/app.js','js/router.js','js/weather.js','js/gpx.js','js/voice.js','js/reroute.js','config/regions.js','regions/sg/index.js','scripts/serve.mjs','scripts/build-osm-graph.mjs','scripts/check-data-freshness.mjs']) {
   try { execSync(`node --check ${path.join(root, f)}`, { stdio: 'pipe' }); check(`syntax ${f}`, true); }
   catch (e) { check(`syntax ${f}`, false, e.message); }
 }
@@ -150,6 +150,59 @@ check('HUD says voice works best with the screen on', app.includes('works best w
 check('no claim voice works with the screen locked / in background', !/works with the screen locked|keeps speaking|continues in the background|works in the background/i.test(app + voice));
 check('voice module cached offline by the service worker', read('sw.js').includes('./js/voice.js'));
 check('turn steps carry their route position for voice triggers', read('js/router.js').includes('coord: coords[i]'));
+// Automatic rerouting (v0.3.0, Juz 2026-11-30): when the rider goes
+// off-route, warn at once (vibrate + banner), then after a sustained
+// excursion re-run the offline A* from live GPS to the same
+// destination on the same profile. Guard rails: brief GPS blips never
+// reroute, 30 s cooldown between reroutes, no reroute near the
+// destination, and a failed A* keeps the old route visible.
+const reroute = read('js/reroute.js');
+check('reroute module exists with sustained/cooldown/near-dest rules', reroute.includes('REROUTE_SUSTAIN_MS = 4000') && reroute.includes('REROUTE_COOLDOWN_MS = 30000') && reroute.includes('REROUTE_NEAR_DEST_M = 100'));
+check('reroute threshold matches voice off-route threshold (80 m)', reroute.includes('REROUTE_OFF_M = 80'));
+check('reroute choice is persisted, default on', reroute.includes("PREF_KEY = 'juzcycle-reroute'") && reroute.includes("getItem(PREF_KEY) !== 'off'"));
+check('reroute toggle in Plan view + ride HUD', app.includes('id="reroute-toggle"') && app.includes('id="reroute-toggle-ride"'));
+check('wrong-turn alert vibrates where supported', app.includes('navigator.vibrate(200)'));
+check('reroute re-plans from live GPS on the same selected profile', app.includes('routeAllProfiles(state.graph, pos, state.destination.coords') && app.includes('routes[state.selectedRoute]'));
+check('reroute speaks "Rerouting" and rebuilds the voice guide', app.includes("speak('Rerouting')") && app.includes('createVoiceGuide(r.coords, turns, crossings)'));
+check('rerouted route is redrawn + fitted in the visible map', app.includes('drawRoutes();\n  fitRoute();') || (app.includes('doReroute') && app.includes('fitRoute()')));
+check('reroute module cached offline by the service worker', read('sw.js').includes('./js/reroute.js'));
+// Tracker unit tests (pure module, fake clock — no browser needed).
+const { createRerouteTracker } = await import('../js/reroute.js');
+{
+  const t = createRerouteTracker();
+  const off = (ms, dest = 5000) => t.update({ offRoute: true, distToDestM: dest }, ms);
+  const on = (ms) => t.update({ offRoute: false, distToDestM: 5000 }, ms);
+  let r = off(0);
+  check('reroute tracker alerts on the first off-route fix', r.alert === true && r.reroute === false, JSON.stringify(r));
+  r = off(1000);
+  check('reroute tracker does not alert twice per excursion', r.alert === false && r.reroute === false, JSON.stringify(r));
+  r = off(3900);
+  check('reroute tracker does not fire before 4 s sustained', r.reroute === false, JSON.stringify(r));
+  r = off(4000);
+  check('reroute tracker fires after 4 s sustained off-route', r.reroute === true, JSON.stringify(r));
+  check('reroute tracker counts the reroute', t.rerouteCount === 1);
+  // Brief blip: off-route for 1 s, back on — no reroute, state resets.
+  const t2 = createRerouteTracker();
+  t2.update({ offRoute: true, distToDestM: 5000 }, 0);
+  t2.update({ offRoute: true, distToDestM: 5000 }, 1000);
+  const blip = t2.update({ offRoute: false, distToDestM: 5000 }, 1500);
+  check('reroute tracker ignores a brief off-route blip', blip.reroute === false && t2.rerouteCount === 0, JSON.stringify(blip));
+  // Cooldown: a second sustained excursion inside 30 s is held back.
+  const t3 = createRerouteTracker();
+  t3.update({ offRoute: true, distToDestM: 5000 }, 0);
+  t3.update({ offRoute: true, distToDestM: 5000 }, 4000);
+  t3.update({ offRoute: false, distToDestM: 5000 }, 5000);
+  t3.update({ offRoute: true, distToDestM: 5000 }, 6000);
+  const cool = t3.update({ offRoute: true, distToDestM: 5000 }, 10000);
+  check('reroute tracker holds a second reroute inside the 30 s cooldown', cool.reroute === false && cool.reason === 'cooldown', JSON.stringify(cool));
+  const after = t3.update({ offRoute: true, distToDestM: 5000 }, 40000);
+  check('reroute tracker fires again after the cooldown', after.reroute === true, JSON.stringify(after));
+  // Near destination: never reroute, even sustained.
+  const t4 = createRerouteTracker();
+  t4.update({ offRoute: true, distToDestM: 50 }, 0);
+  const near = t4.update({ offRoute: true, distToDestM: 50 }, 5000);
+  check('reroute tracker never reroutes within 100 m of the destination', near.reroute === false && near.reason === 'near-destination', JSON.stringify(near));
+}
 check('small parks hidden below zoom 12 (ha < 50)', app.includes("['step', ['zoom']") && app.includes("['>=', ['coalesce', ['get', 'ha'], 0], 50]"));
 check('small parks hidden below zoom 15 (ha < 5)', app.includes("['>=', ['coalesce', ['get', 'ha'], 0], 5]"));
 check('no rain auto-enable at load', !app.includes('if (state.weather.rain && !state.rainOn) setRainOverlay(true)'));
@@ -221,9 +274,9 @@ check('gpx valid shape', gpx.includes('<gpx') && gpx.includes('<trkpt') && gpx.i
 // 7. Required files
 for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','sw.js','icons/icon-192.png','icons/icon-512.png','config/regions.js','regions/sg/index.js','regions/sg/data/routing.graph.json','regions/sg/data/mrt.geojson','regions/sg/data/wx.zones.geojson','vendor/maplibre/maplibre-gl.js','vendor/maplibre/maplibre-gl.css','styles/minimal.json','scripts/check-data-freshness.mjs','.github/workflows/weekly-data-check.yml'])
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
-// Service worker cache is v0.2.1 and covers the vendored library.
+// Service worker cache is v0.3.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.2.1', sw.includes('cycling-app-v0.2.1'));
+check('sw cache v0.3.0', sw.includes('cycling-app-v0.3.0'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
