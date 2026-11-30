@@ -3,12 +3,14 @@
 // FAB stack bottom-right, 3-detent bottom sheet (floating card on desktop).
 // Modules: config/regions.js (registry), regions/sg (data + layer stats),
 // js/router.js (A* + turn-by-turn), js/weather.js (NEA adapter, honest
-// live/cached labels), js/gpx.js (GPX export).
+// live/cached labels), js/gpx.js (GPX export), js/voice.js (spoken
+// turn-by-turn via the phone's built-in speech).
 import { getRegion } from '../config/regions.js';
 import { loadRegionData, searchIndex, layerStats, curatedRoutes, lineLengthKm, boundsOf } from '../regions/sg/index.js';
 import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm, turnByTurn } from './router.js';
 import { getWeather, weatherPillText, rainAlertForRoute, uvWord, pm25Word, severityOf, SEVERITY_LABEL, cachedLabel } from './weather.js';
 import { trackToGpx, routeToGpx, download } from './gpx.js';
+import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking } from './voice.js';
 
 const region = getRegion('sg');
 const $ = (s) => document.querySelector(s);
@@ -699,6 +701,7 @@ function planRoute(dest, fromCoords) {
   const html = `
     <div class="route-cards" id="route-cards">${cards || '<p>No route found on the network.</p>'}</div>
     <p class="hint">${esc(routeWeather)} Bridge &amp; underpass markers are shown on the route line. Tap a card to switch routes.</p>
+    <div class="voice-row"><button class="voice-toggle" id="voice-toggle" aria-pressed="true">Voice guidance</button></div>
     ${turnsHtml}
     <div class="sticky-actions">
       <button class="cta" id="start-ride">Start Ride</button>
@@ -711,11 +714,16 @@ function planRoute(dest, fromCoords) {
       ${html}`;
     $('#plan-close').onclick = () => renderPeek();
   }
-  setDetent('full');
+  setDetent('half');
+  // On phones an open Layers panel would cover the fitted route, so
+  // collapse it here — the app already does this on map taps, and the
+  // panel is one tap away. Desktop keeps it open (fitRoute pads for it).
+  if (window.innerWidth <= 560) setLayersOpen(false);
   const bindCards = () => {
     document.querySelectorAll('.route-card').forEach((c) => c.addEventListener('click', () => {
       state.selectedRoute = c.dataset.route;
       drawRoutes();
+      fitRoute();
       const r = state.routes[state.selectedRoute];
       const t = r ? turnByTurn(r.coords, loopNameAt) : [];
       const host = document.querySelector('.turns');
@@ -724,12 +732,53 @@ function planRoute(dest, fromCoords) {
     }));
   };
   bindCards();
+  bindVoiceToggle($('#voice-toggle'));
   $('#start-ride').onclick = () => startRide(routes[state.selectedRoute]);
   $('#export-gpx').onclick = () => {
     const r = routes[state.selectedRoute];
     if (r) download(`route-${dest.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.gpx`, routeToGpx(r.coords, `Route to ${dest.name}`));
   };
   drawRoutes();
+  fitRoute();
+}
+// Bridges/underpasses on a route — only those actually ON the line
+// (within 50 m). The old 500 m radius pulled in 132 crossings for a
+// 17.5 km route, and their 18px amber dots merged into a solid band
+// that buried the violet route line itself (found 2026-11-30 on the
+// mobile screenshot). 50 m keeps the ~29 that sit on the path, so the
+// line reads through — and the voice heads-ups only fire for crossings
+// the rider will actually meet. Shared by the route markers and the
+// voice guide, so it is computed once per route and reused.
+function routeCrossings(coords) {
+  if (!coords) return [];
+  return (state.data.crossings?.features || []).filter((f) => {
+    const d = Math.min(...coords.map((c) => haversineKm(f.geometry.coordinates, c)));
+    return d < 0.05;
+  });
+}
+// the bottom sheet (Juz, 2026-11-30: the route was drawn but the
+// full-detent sheet covered the whole map, so it was invisible). Uses the
+// same synchronous cameraForBounds + jumpTo as fitIsland — fitBounds'
+// flyTo animation can be cancelled by a later style reload.
+function fitRoute() {
+  if (!map || !state.routes) return;
+  const r = state.routes[state.selectedRoute];
+  if (!r || !r.coords?.length) return;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const [x, y] of r.coords) {
+    if (x < minX) minX = x; if (y < minY) minY = y;
+    if (x > maxX) maxX = x; if (y > maxY) maxY = y;
+  }
+  const desktop = window.innerWidth > 700;
+  // Half detent covers the bottom 50vh on phones; on desktop the sheet is
+  // a 520px floating card bottom-right and the Layers panel sits open on
+  // the left. Pad the fit so the route stays in the uncovered part of
+  // the map — clear of the sheet, the panel and the top bar.
+  const pad = desktop
+    ? { top: 90, bottom: 40, left: 300, right: 560 }
+    : { top: 90, bottom: Math.round(window.innerHeight * 0.5) + 24, left: 16, right: 16 };
+  const cam = map.cameraForBounds([[minX, minY], [maxX, maxY]], { padding: pad, maxZoom: 15 });
+  if (cam) map.jumpTo(cam);
 }
 function drawRoutes() {
   if (!map || !state.routes) return;
@@ -737,27 +786,32 @@ function drawRoutes() {
     map.once('style.load', () => drawRoutes());
     return;
   }
-  const zoomW = (a, b) => ['interpolate', ['linear'], ['zoom'], 11, a, 16, b];
+  // Selected route: vivid violet core + white casing, thick — it must read
+  // at a glance at island zoom on a phone, and be clearly distinct from
+  // the PCN loop colours (blue/green/orange/pink), LTA sage and Rail
+  // brown. The old dark-green 3.5px line vanished into the PCN (Juz,
+  // 2026-11-30). Unselected routes are thin, dim grey.
+  const coreW = (a, b, c) => ['interpolate', ['linear'], ['zoom'], 10, a, 13, b, 16, c];
   for (const [keyName, r] of Object.entries(state.routes)) {
     const id = `route-${keyName}`;
     const geo = { type: 'FeatureCollection', features: r ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: r.coords }, properties: {} }] : [] };
     if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: geo });
     else map.getSource(id).setData(geo);
     const sel = keyName === state.selectedRoute;
-    if (!map.getLayer(`${id}-casing`)) map.addLayer({ id: `${id}-casing`, type: 'line', source: id, paint: { 'line-color': casingColor(), 'line-width': zoomW(6, 12), 'line-opacity': sel ? 0.95 : 0.4 } });
-    else { map.setPaintProperty(`${id}-casing`, 'line-opacity', sel ? 0.95 : 0.4); }
-    if (!map.getLayer(id)) map.addLayer({ id, type: 'line', source: id, paint: { 'line-color': sel ? '#0b6e4f' : '#94a3b8', 'line-width': zoomW(3.5, 7.5), 'line-opacity': sel ? 1 : 0.6 } });
-    else { map.setPaintProperty(id, 'line-color', sel ? '#0b6e4f' : '#94a3b8'); map.setPaintProperty(id, 'line-opacity', sel ? 1 : 0.6); }
+    const casingPaint = { 'line-color': sel ? '#ffffff' : casingColor(), 'line-width': coreW(sel ? 11 : 5, sel ? 14 : 8, sel ? 18 : 11), 'line-opacity': sel ? 0.95 : 0.3 };
+    const corePaint = { 'line-color': sel ? '#7c3aed' : '#94a3b8', 'line-width': coreW(sel ? 6.5 : 2, sel ? 9 : 3.5, sel ? 12 : 5), 'line-opacity': sel ? 1 : 0.5 };
+    if (!map.getLayer(`${id}-casing`)) map.addLayer({ id: `${id}-casing`, type: 'line', source: id, paint: casingPaint });
+    else for (const [k, v] of Object.entries(casingPaint)) map.setPaintProperty(`${id}-casing`, k, v);
+    if (!map.getLayer(id)) map.addLayer({ id, type: 'line', source: id, paint: corePaint });
+    else for (const [k, v] of Object.entries(corePaint)) map.setPaintProperty(id, k, v);
   }
   const sel = state.routes[state.selectedRoute];
-  const markers = sel ? (state.data.crossings?.features || []).filter((f) => {
-    const d = Math.min(...sel.coords.map((c) => haversineKm(f.geometry.coordinates, c)));
-    return d < 0.5;
-  }) : [];
+  const markers = sel ? routeCrossings(sel.coords) : [];
+  state.routeCrossings = markers;
   const geo = { type: 'FeatureCollection', features: markers };
   if (!map.getSource('route-crossings')) map.addSource('route-crossings', { type: 'geojson', data: geo });
   else map.getSource('route-crossings').setData(geo);
-  if (!map.getLayer('route-crossings')) map.addLayer({ id: 'route-crossings', type: 'circle', source: 'route-crossings', paint: { 'circle-radius': 9, 'circle-color': '#f59e0b', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+  if (!map.getLayer('route-crossings')) map.addLayer({ id: 'route-crossings', type: 'circle', source: 'route-crossings', paint: { 'circle-radius': 6, 'circle-color': '#f59e0b', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
 }
 
 // ---------- Dropped pin + offscreen arrow ----------
@@ -787,7 +841,29 @@ function updatePinArrow() {
   arrow.hidden = false;
 }
 
-// ---------- Ride recording (in-sheet HUD) ----------
+// Voice guidance toggle (Plan view + ride HUD share one persisted choice).
+function voiceToggleLabel() { return isVoiceOn() ? '🔊 Voice guidance on' : '🔇 Voice guidance off'; }
+function bindVoiceToggle(btn) {
+  if (!btn) return;
+  const sync = () => { btn.textContent = voiceToggleLabel(); btn.setAttribute('aria-pressed', String(isVoiceOn())); };
+  sync();
+  btn.onclick = () => { setVoiceOn(!isVoiceOn()); sync(); toast(isVoiceOn() ? 'Voice guidance on — spoken turn-by-turn while riding' : 'Voice guidance off'); };
+}
+// Next-turn banner in the ride HUD — the visual companion to voice.
+function updateTurnBanner(v) {
+  const b = $('#turn-banner');
+  if (!b) return;
+  if (!v) { b.hidden = true; return; }
+  if (v.arrived) { b.innerHTML = '<b>You have arrived</b>'; b.hidden = false; return; }
+  if (v.offRoute) { b.innerHTML = '<b>Off route</b> — rejoin the highlighted line to resume voice guidance'; b.hidden = false; return; }
+  if (v.next) {
+    const d = v.next.distM >= 1000 ? `${(v.next.distM / 1000).toFixed(1)} km` : `${Math.round(v.next.distM)} m`;
+    b.innerHTML = `<b>${d}</b> — ${esc(v.next.text)}`;
+    b.hidden = false;
+    return;
+  }
+  b.hidden = true;
+}
 function startRide(route) {
   state.ride = { start: Date.now(), paused: false, pausedMs: 0, distKm: 0, track: [], lastPos: null, route };
   $('#fab-compass').hidden = false;
@@ -796,13 +872,27 @@ function startRide(route) {
   document.getElementById('record-dot')?.setAttribute('fill', '#ffffff');
   renderRecordView();
   setDetent('half');
+  // Riding a planned route: keep the route fitted in the visible map above
+  // the half sheet, same as the plan view (Juz, 2026-11-30).
+  if (route) fitRoute();
+  // Voice guidance for the planned route (v0.2.1): spoken turn-by-turn
+  // from live GPS distance to the next turn. Free rides have no route,
+  // so no guide — the HUD toggle still controls the persisted choice.
+  if (route) {
+    const turns = turnByTurn(route.coords, loopNameAt);
+    const crossings = (state.routeCrossings || routeCrossings(route.coords))
+      .map((f) => ({ coord: f.geometry.coordinates, kind: f.properties.kind }));
+    state.ride.voice = createVoiceGuide(route.coords, turns, crossings);
+  }
   if (navigator.geolocation) {
     state.ride.watchId = navigator.geolocation.watchPosition((p) => {
       const pos = [p.coords.longitude, p.coords.latitude];
+      if (!state.ride) return;
       if (state.ride.lastPos) state.ride.distKm += haversineKm(state.ride.lastPos, pos);
       state.ride.lastPos = pos;
       state.ride.track.push({ lat: pos[1], lng: pos[0], time: new Date().toISOString(), ele: p.coords.altitude });
       if (state.follow && map) map.panTo(pos, { animate: false });
+      if (state.ride.voice && !state.ride.paused) updateTurnBanner(state.ride.voice.update(pos));
     }, () => {}, { enableHighAccuracy: true });
   }
   tickRide();
@@ -814,20 +904,25 @@ function renderRecordView() {
     <h2><span class="live-dot" aria-hidden="true"></span>Recording ride</h2>
     <div class="ride-big" id="ride-time">00:00:00</div>
     <p class="ride-sub">${state.destination ? `Riding to ${esc(state.destination.name)}` : 'Free ride — no destination set'}</p>
+    <div class="turn-banner" id="turn-banner" hidden></div>
     <div class="ride-stats">
       <div><b id="ride-dist">0.00 km</b><span>Distance</span></div>
       <div><b id="ride-speed">0.0 km/h</b><span>Speed</span></div>
       <div><b id="ride-avg">0.0 km/h</b><span>Average</span></div>
     </div>
+    <div class="voice-row"><button class="voice-toggle" id="voice-toggle-ride" aria-pressed="true">Voice guidance</button></div>
+    <p class="hint">Voice guidance works best with the screen on — if the screen locks or the browser goes to the background, speech and GPS can pause.</p>
     <div class="cta-row">
       <button class="cta secondary" id="pause-ride">Pause</button>
       <button class="cta" id="finish-ride">Finish &amp; download GPX</button>
     </div>`;
+  bindVoiceToggle($('#voice-toggle-ride'));
   $('#pause-ride').onclick = () => {
     if (!state.ride) return;
     state.ride.paused = !state.ride.paused;
     $('#pause-ride').textContent = state.ride.paused ? 'Resume' : 'Pause';
-    if (!state.ride.paused) tickRide(); else clearTimeout(state.ride._t);
+    if (state.ride.paused) { clearTimeout(state.ride._t); stopSpeaking(); }
+    else tickRide();
   };
   $('#finish-ride').onclick = finishRide;
 }
@@ -851,6 +946,7 @@ function finishRide() {
   if (!r) return;
   if (r.watchId != null && navigator.geolocation) navigator.geolocation.clearWatch(r.watchId);
   clearTimeout(r._t);
+  if (r.voice) r.voice.stop(); // stop any spoken prompt immediately
   const elapsedMin = Math.max(1, Math.round((Date.now() - r.start - r.pausedMs) / 60000));
   const track = r.track.length ? r.track : [{ lat: state.userPos[1], lng: state.userPos[0], time: new Date().toISOString() }];
   const gpx = trackToGpx(track, 'Cycling ride');
@@ -971,7 +1067,7 @@ function aboutHtml() {
   const s = state.stats;
   const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
   return `<dl class="sheet-list">
-    <dt>Cycling App v0.2.0 — Singapore</dt>
+    <dt>Cycling App v0.2.1 — Singapore</dt>
     <dd>Free, open-source, mobile-first cycling. Offline routing, NEA weather, GPX recording. No accounts, no tracking, no backend.</dd>
     <dt>Data (live counts)</dt>
     <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
@@ -1120,6 +1216,6 @@ async function boot() {
   }
   window.addEventListener('resize', () => { if (window.innerWidth > 560) setLayersOpen(true); });
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.2.0', map };
+  window.__cyclingApp = { state, region, version: '0.2.1', map };
 }
 document.addEventListener('DOMContentLoaded', boot);

@@ -235,7 +235,10 @@ export function turnByTurn(coords, nameAt) {
     return (Math.atan2(dLng, dLat) * 180) / Math.PI; // degrees, 0 = north
   };
   const norm = (d) => ((d + 540) % 360) - 180;
-  const steps = [{ km: 0, text: 'Start — head out on the route' }];
+  // Each step carries its position on the route (coord + index) so the
+  // voice guide can trigger prompts by live GPS distance to the turn
+  // (v0.2.1). Callers that only use km/text are unaffected.
+  const steps = [{ km: 0, text: 'Start — head out on the route', coord: coords[0], index: 0 }];
   let prevBearing = null, prevPoint = coords[0], legKm = 0, totalKm = 0;
   let lastStepKm = 0;
   for (let i = 1; i < coords.length; i++) {
@@ -249,13 +252,13 @@ export function turnByTurn(coords, nameAt) {
         const dir = change > 0 ? 'right' : 'left';
         const sharp = Math.abs(change) > 120 ? 'Sharp turn' : Math.abs(change) > 70 ? 'Turn' : 'Bear';
         const name = nameAt ? nameAt(coords[i]) : null;
-        steps.push({ km: totalKm, text: `${sharp} ${dir}${name ? ` onto ${name}` : ''} — ${totalKm.toFixed(1)} km in` });
+        steps.push({ km: totalKm, text: `${sharp} ${dir}${name ? ` onto ${name}` : ''} — ${totalKm.toFixed(1)} km in`, coord: coords[i], index: i });
         lastStepKm = totalKm;
       }
     }
     prevBearing = b; prevPoint = coords[i]; legKm = 0;
   }
-  steps.push({ km: totalKm, text: `Arrive — ${totalKm.toFixed(1)} km total` });
+  steps.push({ km: totalKm, text: `Arrive — ${totalKm.toFixed(1)} km total`, coord: coords[coords.length - 1], index: coords.length - 1 });
   return steps;
 }
 
