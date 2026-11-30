@@ -18,13 +18,28 @@ export const REGIONS = {
       openAir: 'Open-air',
     },
     map: {
-      center: [103.8198, 1.3521],
-      zoom: 11.5,
-      minZoom: 10,
-      maxZoom: 18,
+      center: [103.85, 1.36],
+      zoom: 10.4,
+      // minZoom 9: a 390px phone needs zoom ~9.2 to fit the whole island
+      // (minZoom 10 cropped it — Juz, 2026-11-30).
+      minZoom: 9,
+      maxZoom: 19,
+      // Fit bounds (what fitIsland frames) vs maxBounds (how far the user
+      // may pan/zoom out). maxBounds MUST be generous: the fit camera at
+      // zoom ~9.2 shows ~1.0° of latitude, so a maxBounds equal to the fit
+      // bounds forced the camera to zoom 11.15 (found 2026-11-30).
       bounds: [[103.6, 1.22], [104.05, 1.48]],
-      // CARTO basemaps (free, no key). Daylight = light_all, Night Ride = dark_all.
+      maxBounds: [[103.2, 0.8], [104.5, 1.9]],
+      // v0.2 basemap: OpenFreeMap vector styles (free, no key) — the
+      // Positron family, as used by the reference. If an OpenFreeMap
+      // style fails to load, the app falls back to the CARTO style of
+      // the same family (see js/app.js); a local minimal style is the
+      // last resort. MapLibre itself is vendored locally (vendor/).
       styles: {
+        daylight: 'https://tiles.openfreemap.org/styles/positron',
+        night: 'https://tiles.openfreemap.org/styles/dark',
+      },
+      fallbackStyles: {
         daylight: 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
         night: 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json',
       },
