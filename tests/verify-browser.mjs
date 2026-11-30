@@ -1,4 +1,4 @@
-// v0.2.0 headless browser check — mobile 390x844 + desktop 1280x800.
+// v0.2.1 headless browser check — mobile 390x844 + desktop 1280x800.
 // Requires Playwright Chromium (playwright-core):  npm i -D playwright-core
 // Run: node tests/verify-browser.mjs   (serves the app on :8123 first)
 // Exits 2 if Playwright is not installed (check not run, not passed).
@@ -56,11 +56,23 @@ let fail = 0;
 const browser = await chromium.launch(CHROME ? { executablePath: CHROME, args: ['--no-sandbox'] } : { args: ['--no-sandbox'] });
 
 async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock' } = {}) {
-  const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+  const ctx = await browser.newContext({ viewport: { width: w, height: h }, permissions: ['geolocation'] });
   const page = await ctx.newPage();
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'serviceWorker', {
       value: { register: () => Promise.resolve({}), ready: Promise.resolve({}) },
+      configurable: true,
+    });
+    // Voice guidance test hook (harness only): record every utterance the
+    // app asks speechSynthesis to speak. Audio cannot be heard headless,
+    // so the utterances themselves are the assertion surface.
+    window.__speechCalls = [];
+    Object.defineProperty(window, 'speechSynthesis', {
+      value: {
+        speak: (u) => { window.__speechCalls.push(u.text); },
+        cancel: () => { window.__speechCalls.push('[cancel]'); },
+        getVoices: () => [],
+      },
       configurable: true,
     });
   });
@@ -165,7 +177,7 @@ try {
       };
     });
     console.log(`\n[${label} ${w}x${h}]`, JSON.stringify(state, null, 2));
-    ok(label, 'app booted v0.2.0', state?.version === '0.2.0');
+    ok(label, 'app booted v0.2.1', state?.version === '0.2.1');
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);
@@ -284,6 +296,65 @@ try {
     ok(label, 'path-mix bars rendered', cards.mixbars === 3);
     ok(label, 'turn-by-turn list rendered', cards.turns >= 2, `turns=${cards.turns}`);
     ok(label, 'Start Ride + Export GPX present', cards.startRide && cards.exportGpx);
+    // v0.2.1: the planned route must be VISIBLE — sheet at half detent
+    // (not covering the map) and the selected line fitted into the
+    // uncovered map area, thick violet + white casing (Juz, 2026-11-30).
+    const routeVis = await page.evaluate(() => {
+      const m = window.__cyclingApp.map;
+      const st = window.__cyclingApp.state;
+      const sel = st.routes?.[st.selectedRoute];
+      const sheetRect = document.querySelector('#sheet').getBoundingClientRect();
+      const panel = document.querySelector('#layers-panel');
+      const panelRect = panel && panel.getBoundingClientRect().width > 0 ? panel.getBoundingClientRect() : null;
+      const inRect = (p, r, mgn) => p.x >= r.left - mgn && p.x <= r.right + mgn && p.y >= r.top - mgn && p.y <= r.bottom + mgn;
+      const paint = (id, prop) => { try { return m.getPaintProperty(id, prop); } catch { return null; } };
+      const pts = (sel?.coords || []).map((c) => m.project(c));
+      const inView = pts.filter((p) => {
+        if (p.y < 80 || p.x < 8 || p.x > window.innerWidth - 8 || p.y > window.innerHeight - 8) return false;
+        if (inRect(p, sheetRect, 4)) return false;
+        if (panelRect && inRect(p, panelRect, 4)) return false;
+        return true;
+      }).length;
+      return {
+        detent: document.querySelector('#sheet')?.dataset.detent,
+        sheetTop: Math.round(sheetRect.top), vh: window.innerHeight,
+        color: paint('route-safest', 'line-color'),
+        casingColor: paint('route-safest-casing', 'line-color'),
+        inView, total: pts.length,
+      };
+    });
+    console.log(`[${label}] route visibility:`, JSON.stringify(routeVis));
+    ok(label, 'route view uses half detent (map not covered)', routeVis.detent === 'half', JSON.stringify(routeVis));
+    ok(label, 'selected route is thick violet with white casing', routeVis.color === '#7c3aed' && routeVis.casingColor === '#ffffff', JSON.stringify(routeVis));
+    ok(label, 'selected route fitted into the visible map above the sheet', routeVis.total > 10 && routeVis.inView / routeVis.total >= 0.9, JSON.stringify(routeVis));
+    // Switching route cards keeps the map visible and re-fits the route.
+    await page.click('.route-card[data-route="balanced"]');
+    await page.waitForTimeout(800);
+    const switchVis = await page.evaluate(() => {
+      const m = window.__cyclingApp.map;
+      const st = window.__cyclingApp.state;
+      const sel = st.routes?.[st.selectedRoute];
+      const sheetRect = document.querySelector('#sheet').getBoundingClientRect();
+      const panel = document.querySelector('#layers-panel');
+      const panelRect = panel && panel.getBoundingClientRect().width > 0 ? panel.getBoundingClientRect() : null;
+      const inRect = (p, r, mgn) => p.x >= r.left - mgn && p.x <= r.right + mgn && p.y >= r.top - mgn && p.y <= r.bottom + mgn;
+      const pts = (sel?.coords || []).map((c) => m.project(c));
+      const inView = pts.filter((p) => {
+        if (p.y < 80 || p.x < 8 || p.x > window.innerWidth - 8 || p.y > window.innerHeight - 8) return false;
+        if (inRect(p, sheetRect, 4)) return false;
+        if (panelRect && inRect(p, panelRect, 4)) return false;
+        return true;
+      }).length;
+      return { detent: document.querySelector('#sheet')?.dataset.detent, selected: st.selectedRoute, inView, total: pts.length, color: m.getPaintProperty('route-balanced', 'line-color') };
+    });
+    ok(label, 'switching route card keeps half detent + re-fits route', switchVis.detent === 'half' && switchVis.selected === 'balanced' && switchVis.total > 10 && switchVis.inView / switchVis.total >= 0.9, JSON.stringify(switchVis));
+    ok(label, 'newly selected route takes the violet highlight', switchVis.color === '#7c3aed', JSON.stringify(switchVis));
+    await page.screenshot({ path: path.join(shotsDir, `${label}-routes-balanced.png`) });
+    // Switch back to safest so the ride starts on the default route.
+    await page.click('.route-card[data-route="safest"]');
+    await page.waitForTimeout(500);
+
+    ok(label, 'voice toggle present in Plan view', await page.evaluate(() => !!document.querySelector('#voice-toggle')));
     await page.screenshot({ path: path.join(shotsDir, `${label}-routes.png`) });
     await page.click('#start-ride');
     await page.waitForTimeout(1500);
@@ -294,6 +365,95 @@ try {
     }));
     ok(label, 'record view in sheet with timer', ride.timer);
     ok(label, 'Compass + Record FABs appear while riding', ride.compassVisible && ride.recordVisible, JSON.stringify(ride));
+    if (label === 'mobile') {
+      // v0.2.1 voice guidance (harness only — speechSynthesis is stubbed
+      // in newPage, so the utterances issued are the assertion surface).
+      // Walk the rider along the route toward the first turns and assert
+      // prompts fire at 200 m / 50 m / at the turn, that muting suppresses
+      // them, and that arrival speaks.
+      const voicePlan = await page.evaluate(() => {
+        const st = window.__cyclingApp.state;
+        const route = st.routes[st.selectedRoute];
+        const guide = st.ride.voice;
+        const hav = (a, b) => {
+          const R = 6371, dLa = (b[1] - a[1]) * Math.PI / 180, dLo = (b[0] - a[0]) * Math.PI / 180;
+          const la1 = a[1] * Math.PI / 180, la2 = b[1] * Math.PI / 180;
+          const h = Math.sin(dLa / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLo / 2) ** 2;
+          return 2 * R * Math.asin(Math.sqrt(h));
+        };
+        const cum = [0];
+        for (let i = 1; i < route.coords.length; i++) cum.push(cum[i - 1] + hav(route.coords[i - 1], route.coords[i]));
+        // Interpolate along the segment (route legs run up to ~450 m, so
+        // snapping to a vertex would put the rider up to a leg away from
+        // the intended distance). Pick the first turn with >= 500 m of
+        // route before it, so a genuine 250 m-before position exists.
+        const atKm = (km) => {
+          let i = 0;
+          while (i < cum.length - 1 && cum[i + 1] < km) i++;
+          const seg = Math.max(1e-9, cum[Math.min(i + 1, cum.length - 1)] - cum[i]);
+          const f = Math.max(0, Math.min(1, (km - cum[i]) / seg));
+          const a = route.coords[i], b = route.coords[Math.min(i + 1, route.coords.length - 1)];
+          return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+        };
+        const turns = guide.turns;
+        let j = turns.findIndex((t) => t.km > 0.5);
+        if (j < 0) j = 0;
+        return {
+          nTurns: turns.length,
+          dest: st.destination.coords,
+          p250: atKm(turns[j].km - 0.25),
+          p150: atKm(turns[j].km - 0.15),
+          p40: atKm(turns[j].km - 0.04),
+          p5: atKm(turns[j].km - 0.005),
+          p2_150: atKm(turns[j + 1].km - 0.15),
+          p2_40: atKm(turns[j + 1].km - 0.04),
+          p3_150: atKm(turns[j + 2].km - 0.15),
+        };
+      });
+      const speechCalls = () => page.evaluate(() => window.__speechCalls.slice());
+      const moveTo = async (coord) => {
+        await ctx.setGeolocation({ latitude: coord[1], longitude: coord[0] });
+        await page.waitForTimeout(900);
+      };
+      ok(label, 'voice guide built for the ride (turns present)', voicePlan.nTurns >= 3, `turns=${voicePlan.nTurns}`);
+      await moveTo(voicePlan.p250);
+      let sc = await speechCalls();
+      ok(label, 'no voice prompt 250 m before the first turn', !sc.some((t) => t.includes('200 metres')), JSON.stringify(sc));
+      await moveTo(voicePlan.p150);
+      sc = await speechCalls();
+      ok(label, 'voice speaks 200 m heads-up', sc.some((t) => t.includes('In 200 metres')), JSON.stringify(sc));
+      const banner = await page.evaluate(() => ({ hidden: document.querySelector('#turn-banner')?.hidden, text: document.querySelector('#turn-banner')?.textContent || '' }));
+      ok(label, 'visual next-turn banner shows the coming turn', banner.hidden === false && /m\b/.test(banner.text), JSON.stringify(banner));
+      await page.screenshot({ path: path.join(shotsDir, `${label}-ride-voice.png`) });
+      await moveTo(voicePlan.p40);
+      sc = await speechCalls();
+      ok(label, 'voice repeats at 50 m', sc.some((t) => t.includes('In 50 metres')), JSON.stringify(sc));
+      await moveTo(voicePlan.p5);
+      sc = await speechCalls();
+      ok(label, 'voice speaks the turn at the turn', sc.some((t) => /now$/.test(t)), JSON.stringify(sc));
+      // Mute suppresses prompts (muting itself cancels speech once, so the
+      // baseline is measured after the toggle, not before it).
+      await page.click('#voice-toggle-ride');
+      await page.waitForTimeout(300);
+      const muteLabel = await page.evaluate(() => document.querySelector('#voice-toggle-ride')?.textContent || '');
+      ok(label, 'voice toggle shows muted state', /off/i.test(muteLabel), muteLabel);
+      const beforeMute = (await speechCalls()).length;
+      await moveTo(voicePlan.p2_150);
+      await moveTo(voicePlan.p2_40);
+      sc = await speechCalls();
+      ok(label, 'muted voice speaks nothing', sc.length === beforeMute, `before=${beforeMute} after=${sc.length}`);
+      await page.click('#voice-toggle-ride');
+      await page.waitForTimeout(300);
+      await moveTo(voicePlan.p3_150);
+      sc = await speechCalls();
+      ok(label, 'unmuted voice speaks again', sc.length > beforeMute && sc.some((t) => t.includes('In 200 metres')), JSON.stringify(sc.slice(-3)));
+      // Arrival.
+      await moveTo(voicePlan.dest);
+      sc = await speechCalls();
+      ok(label, 'voice speaks arrival at the destination', sc.some((t) => t.includes('You have arrived')), JSON.stringify(sc.slice(-3)));
+      const hudNote = await page.evaluate(() => document.querySelector('#sheet-content')?.textContent.includes('works best with the screen on'));
+      ok(label, 'HUD notes voice works best with the screen on', hudNote);
+    }
     await page.click('#finish-ride');
     await page.waitForTimeout(800);
     const saved = await page.evaluate(() => document.querySelector('#sheet-content')?.textContent.includes('Ride saved'));
@@ -310,7 +470,7 @@ try {
     await page.waitForTimeout(600);
     const about = await page.evaluate(() => {
       const t = document.querySelector('#sheet-content')?.textContent || '';
-      return { version: t.includes('v0.2.0'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
+      return { version: t.includes('v0.2.1'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
     });
     ok(label, 'About sheet opens with version', about.version);
     ok(label, 'About sheet carries the full credits', about.osm && about.ofm && about.sgd, JSON.stringify(about));
@@ -358,7 +518,7 @@ try {
       bounds: window.__cyclingApp?.map?.getBounds?.()?.toArray?.(),
     }));
     console.log('\n[basemap-fallback]', JSON.stringify(st));
-    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.2.0' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
+    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.2.1' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
     ok('basemap-fallback', 'fallback style is CARTO', (st.styleName || '').includes('Protomaps'), `style=${st.styleName}`);
     ok('basemap-fallback', 'app layers re-added after fallback', st.hasPcn);
     ok('basemap-fallback', 'island still fits after fallback', (st.zoom || 0) >= 8.5 && (st.zoom || 0) <= 10.5, `zoom=${st.zoom}`);
