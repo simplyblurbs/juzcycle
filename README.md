@@ -1,10 +1,10 @@
-# Cycling App — Singapore (v0.2.1)
+# Cycling App — Singapore (v0.3.0)
 
 Free, open-source, mobile-first cycling for Singapore. Zero backend,
 offline-capable PWA, MapLibre GL JS (vendored locally) + vanilla JS.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.2.1-blue)
+![Version](https://img.shields.io/badge/version-v0.3.0-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -123,6 +123,25 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.3.0 release notes
+
+- **Automatic rerouting.** v0.2.1 already detected off-route and held
+  voice prompts with a "rejoin the line" banner — so a rider who
+  missed a turn got silence exactly when they needed guidance most.
+  Now, when you go off-route, the app first warns you at once (vibrate
+  where the device supports it, plus the off-route banner), and if you
+  stay off-route for a few seconds it automatically re-plans the ride
+  from your live GPS position to the original destination, using the
+  same profile you picked (Safest / Balanced / Fastest). It speaks
+  "Rerouting", rebuilds the turn-by-turn list and voice guide, and
+  redraws the violet route — prompts then continue from the new route.
+  A toggle in the Plan view and the ride HUD turns automatic
+  rerouting off (default on); when off, the app only warns. Guard
+  rails: a brief GPS blip never reroutes, reroutes are at least 30
+  seconds apart, it never reroutes when you are within 100 m of the
+  destination, and if no route can be found from the new position the
+  old route stays visible and the banner says so.
 
 ## v0.2.1 release notes
 
