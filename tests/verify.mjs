@@ -1,7 +1,9 @@
-// Static verification for Cycling App v0.1.1 — no browser needed.
+// Static verification for Cycling App v0.2.0 — no browser needed.
 // Checks: JS syntax, GeoJSON validity + feature counts, UI hooks present
 // in index.html, A* routing (contracted OSM graph + display-layer fallback)
-// produces 3 profiles with path-mix bars, GPX export shape.
+// produces 3 profiles with path-mix bars, turn-by-turn, GPX export shape,
+// Layers panel facts, weather honesty (no invented live values), and that
+// no address search / reference credit is present.
 // Run: node tests/verify.mjs
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,11 +19,11 @@ const check = (name, ok, detail = '') => {
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 
 // 1. JS syntax (node --check, no execution of app code)
-for (const f of ['js/app.js','js/router.js','js/weather.js','js/gpx.js','config/regions.js','regions/sg/index.js','scripts/serve.mjs','scripts/build-osm-graph.mjs']) {
+for (const f of ['js/app.js','js/router.js','js/weather.js','js/gpx.js','config/regions.js','regions/sg/index.js','scripts/serve.mjs','scripts/build-osm-graph.mjs','scripts/check-data-freshness.mjs']) {
   try { execSync(`node --check ${path.join(root, f)}`, { stdio: 'pipe' }); check(`syntax ${f}`, true); }
   catch (e) { check(`syntax ${f}`, false, e.message); }
 }
-// 2. GeoJSON validity — v0.1.1 full official dataset
+// 2. GeoJSON validity — v0.1.1 full official dataset (unchanged in v0.2)
 const geo = {};
 for (const f of ['pcn.loops','rail.corridor','lta.paths','parks','racks','crossings','mrt','wx.zones']) {
   try {
@@ -50,12 +52,24 @@ try {
   check('routing graph pcn edges > 10000', (graphJson.edges?.filter((e) => e[3] === 1).length || 0) > 10000);
 } catch (e) { check('routing graph parses', false, e.message); }
 
-// 3. UI hooks in index.html / CSS / app.js
+// 3. UI hooks in index.html / CSS / app.js (v0.2 layout)
 const html = read('index.html'), css = read('css/style.css'), app = read('js/app.js');
 for (const [name, hay, needle] of [
   ['search pill', html, 'Search park, PCN, bike rack, or MRT'],
-  ['weather pill', html, 'id="weather-pill"'],
-  ['chips All/PCN/Rail/Parking/Parks/Rain', html, 'Rain Radar'],
+  ['layers panel', html, 'id="layers-panel"'],
+  ['All Paths master toggle', app, 'All Paths'],
+  ['top icons theme/share/install/feedback/about', html, 'id="about-btn"'],
+  ['top icon share', html, 'id="share-btn"'],
+  ['top icon install', html, 'id="install-btn"'],
+  ['top icon feedback', html, 'id="feedback-btn"'],
+  ['FAB rain', html, 'id="fab-rain"'],
+  ['FAB locate', html, 'id="fab-locate"'],
+  ['FAB compass', html, 'id="fab-compass"'],
+  ['FAB record', html, 'id="fab-record"'],
+  ['weather card', app, 'wx-card'],
+  ['Plan a ride primary', app, 'Plan a ride'],
+  ['Record a ride link', app, 'Record a ride'],
+  ['turn-by-turn', app, 'turnByTurn'],
   ['bottom sheet 3 detents', html + app, 'data-detent="peek"'],
   ['route cards', app, 'route-card'],
   ['path-mix bar', html + css + app, 'mixbar'],
@@ -64,18 +78,83 @@ for (const [name, hay, needle] of [
   ['bridge/underpass markers', app, 'route-crossings'],
   ['Start Ride sticky', app, 'Start Ride'],
   ['Export GPX', app, 'Export GPX'],
-  ['Ride HUD', html, 'id="hud"'],
   ['Daylight/Night toggle', html, 'theme-toggle'],
   ['PWA manifest', html, 'manifest.webmanifest'],
   ['service worker', html, 'serviceWorker'],
-  ['footer attribution', html, 'OpenStreetMap contributors'],
   ['contracted graph in app', app, 'buildContractedGraph'],
   ['mrt layer', app, "'mrt'"],
+  ['vendored MapLibre script', html, 'vendor/maplibre/maplibre-gl.js'],
+  ['OpenFreeMap basemap', read('config/regions.js'), 'tiles.openfreemap.org/styles/positron'],
+  ['CARTO basemap fallback', read('config/regions.js'), 'fallbackStyles'],
+  ['initial view fitBounds via cameraForBounds + jumpTo', app, 'cameraForBounds'],
+  ['peek dock shows Plan a ride first', css, '[data-detent="peek"] #plan-ride-btn'],
+  ['peek weather card goes last', css, '[data-detent="peek"] #wx-card-host'],
+  ['peek dock height 256px', css, 'calc(100% - 256px)'],
+  ['rain overlay is user-toggled only (no auto-enable)', app, 'user-toggled only'],
+  ['parks radius uses step (zoom only as step input)', app, "['step', ['zoom']"],
+  ['PCN loop filter uses literal list', app, "['literal', visibleLoops]"],
+  ['basemap fallback guarded by style-JSON flag', app, 'styleJsonLoaded'],
+  ['credits live in the About sheet', app, 'OpenStreetMap contributors (ODbL)'],
+  ['About credits name the basemap', app, 'basemap © OpenFreeMap'],
+  ['long-press pin', app, 'dropPin'],
+  ['fun rides', read('regions/sg/index.js'), 'curatedRoutes'],
 ]) check(`ui ${name}`, hay.includes(needle));
+// Search is inside the sheet (after </header>), not in the top bar.
+check('search is in the dock, not the top bar', html.indexOf('search-wrap') > html.indexOf('</header>') && html.indexOf('search-wrap') > html.indexOf('id="sheet"'));
+// Theme toggle: icon only — no "Night Ride"/"Daylight" wording anywhere in
+// the UI code, and no title attribute on the button (Juz, 2026-11-30).
+check('no Night Ride / Daylight wording in UI code', !/Night Ride|Daylight/.test(html + app));
+check('theme toggle has no title attribute', !/id="theme-toggle"[^>]*title=/.test(html));
+// v0.1 leftovers that must be gone
+check('no quick-filter chips', !html.includes('Rain Radar') && !html.includes('class="chips"'));
+check('no static legend', !html.includes('class="legend"'));
+check('no floating footer credit', !html.includes('app-footer'));
+check('no separate HUD card', !html.includes('id="hud"'));
+check('no weather pill (weather lives in the sheet card)', !html.includes('id="weather-pill"'));
+// Point layers must not clutter the island view: MRT/racks/crossings are
+// minzoom-gated; parks are fills (low opacity, no stroke), not dots.
+check('MRT markers gated to zoom 12+', app.includes("minzoom: 12"));
+check('racks gated to zoom 13', app.includes("minzoom: 13"));
+check('crossings gated to zoom 14', app.includes("minzoom: 14"));
+check('parks fill opacity 0.13 (not dots)', app.includes("'circle-opacity': 0.13"));
+check('parks fill has no stroke', app.includes("'circle-stroke-width': 0"));
+check('small parks hidden below zoom 12 (ha < 50)', app.includes("['step', ['zoom']") && app.includes("['>=', ['coalesce', ['get', 'ha'], 0], 50]"));
+check('small parks hidden below zoom 15 (ha < 5)', app.includes("['>=', ['coalesce', ['get', 'ha'], 0], 5]"));
+check('no rain auto-enable at load', !app.includes('if (state.weather.rain && !state.rainOn) setRainOverlay(true)'));
+// Weather honesty: no invented live values; offline is reported as such.
+const weather = read('js/weather.js');
+check('weather tracks per-feed freshness', weather.includes('fresh') && weather.includes('allFailed'));
+check('weather never invents live values', !weather.includes('tempC: 30') && !weather.includes("condition: 'Dry'"));
+check('weather unavailable label exists', app.includes('Weather unavailable'));
+// No address search code in v0.2 (OneMap deferred by Juz 2026-11-30; the
+// only OneMap mention allowed anywhere is the honest note in README.md).
+for (const f of ['js/app.js', 'js/router.js', 'js/weather.js', 'index.html', 'css/style.css', 'config/regions.js', 'regions/sg/index.js', 'ATTRIBUTION.md']) {
+  check(`no OneMap code in ${f}`, !/onemap/i.test(read(f)));
+}
+check('no JiaenLin credit anywhere', !/jiaenlin/i.test(html + app + read('README.md') + read('ATTRIBUTION.md')));
+check('no happydugong credit anywhere', !/happydugong/i.test(html + app + read('README.md') + read('ATTRIBUTION.md')));
 
-// 4. Routing: dynamic import of pure router module
-const { buildGraph, buildContractedGraph, routeAllProfiles } = await import('../js/router.js');
+// 4. Layers panel facts + curated rides (dynamic import of region module)
+const { layerStats, curatedRoutes } = await import('../regions/sg/index.js');
 const { REGIONS } = await import('../config/regions.js');
+check('region minZoom 9 (phones fit the island)', REGIONS.sg.map.minZoom === 9);
+check('region maxBounds is generous (contains the fit camera)', Array.isArray(REGIONS.sg.map.maxBounds)
+  && REGIONS.sg.map.maxBounds[0][0] < 103.6 && REGIONS.sg.map.maxBounds[1][0] > 104.05
+  && REGIONS.sg.map.maxBounds[0][1] < 1.22 && REGIONS.sg.map.maxBounds[1][1] > 1.48);
+const data = { pcn: geo['pcn.loops'], rail: geo['rail.corridor'], paths: geo['lta.paths'], parks: geo.parks, racks: geo.racks, mrt: geo.mrt, zones: geo['wx.zones'] };
+const stats = layerStats(data);
+check('layerStats 7 loops with km', stats.loops.length === 7 && stats.loops.every((l) => l.km > 0), stats.loops.map((l) => `${l.name}:${l.km.toFixed(0)}km`).join(', '));
+check('layerStats rail km > 0', stats.rail.km > 0, `rail=${stats.rail.km.toFixed(1)}km`);
+check('layerStats LTA paths ~434 km', stats.pathsKm > 400 && stats.pathsKm < 450, `paths=${stats.pathsKm.toFixed(1)}km`);
+check('layerStats racks spaces = 19329', stats.racks.spaces === 19329);
+check('layerStats parks ha = 6473.9', Math.abs(stats.parks.ha - 6473.9) < 1, `ha=${stats.parks.ha}`);
+check('layerStats no diversions shipped', stats.diversions.length === 0);
+const fun = curatedRoutes(data);
+check('curated fun rides = 5', fun.length === 5, fun.map((r) => r.name).join(' | '));
+check('curated rides all have km + bounds', fun.every((r) => r.km > 0 && isFinite(r.bounds[0])));
+
+// 5. Routing: dynamic import of pure router module
+const { buildGraph, buildContractedGraph, routeAllProfiles, turnByTurn } = await import('../js/router.js');
 const from = [103.8198, 1.3521]; // Singapore centre
 const to = [103.91, 1.302];      // East Coast Park
 const runRoutes = (label, graph) => {
@@ -94,18 +173,26 @@ const runRoutes = (label, graph) => {
 const cGraph = buildContractedGraph(graphJson);
 check('contracted graph nodes > 100000', cGraph.size > 100000, `nodes=${cGraph.size}`);
 const contractedRoutes = runRoutes('contracted', cGraph);
+// Turn-by-turn from the safest route.
+const turns = turnByTurn(contractedRoutes.safest.coords);
+check('turn-by-turn has start + arrive', turns.length >= 2 && turns[0].text.startsWith('Start') && turns[turns.length - 1].text.startsWith('Arrive'), `steps=${turns.length}`);
+check('turn-by-turn steps have km', turns.every((t) => typeof t.km === 'number' && t.km >= 0));
 // Fallback: graph built from the display layers (grid-hash join, no O(n^2)).
 const dGraph = buildGraph({ pcn: geo['pcn.loops'], rail: geo['rail.corridor'], paths: geo['lta.paths'] });
 check('display graph nodes > 20000', dGraph.size > 20000, `nodes=${dGraph.size}`);
 runRoutes('display', dGraph);
-// 5. GPX
+// 6. GPX
 const { routeToGpx } = await import('../js/gpx.js');
 const gpx = routeToGpx(contractedRoutes.safest.coords, 'Test route');
 check('gpx valid shape', gpx.includes('<gpx') && gpx.includes('<trkpt') && gpx.includes('</gpx>'));
 
-// 6. Required files
-for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','sw.js','icons/icon-192.png','icons/icon-512.png','config/regions.js','regions/sg/index.js','regions/sg/data/routing.graph.json','regions/sg/data/mrt.geojson','regions/sg/data/wx.zones.geojson'])
+// 7. Required files
+for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','sw.js','icons/icon-192.png','icons/icon-512.png','config/regions.js','regions/sg/index.js','regions/sg/data/routing.graph.json','regions/sg/data/mrt.geojson','regions/sg/data/wx.zones.geojson','vendor/maplibre/maplibre-gl.js','vendor/maplibre/maplibre-gl.css','styles/minimal.json','scripts/check-data-freshness.mjs','.github/workflows/weekly-data-check.yml'])
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
+// Service worker cache is v0.2.0 and covers the vendored library.
+const sw = read('sw.js');
+check('sw cache v0.2.0', sw.includes('cycling-app-v0.2.0'));
+check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
