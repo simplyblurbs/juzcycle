@@ -1,128 +1,381 @@
-// Cycling App v0.1.1 — region-agnostic UI, Singapore default.
-// Modules: config/regions.js (registry), regions/sg (data), js/router.js (A*),
-// js/weather.js (NEA adapter), js/gpx.js (GPX export).
+// Cycling App v0.2 — region-agnostic UI, Singapore default.
+// Layout: brand + icon row top, centred search, Layers panel left,
+// FAB stack bottom-right, 3-detent bottom sheet (floating card on desktop).
+// Modules: config/regions.js (registry), regions/sg (data + layer stats),
+// js/router.js (A* + turn-by-turn), js/weather.js (NEA adapter, honest
+// live/cached labels), js/gpx.js (GPX export).
 import { getRegion } from '../config/regions.js';
-import { loadRegionData, searchIndex } from '../regions/sg/index.js';
-import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm } from './router.js';
-import { getWeather, weatherPillText, rainAlertForRoute } from './weather.js';
+import { loadRegionData, searchIndex, layerStats, curatedRoutes, lineLengthKm, boundsOf } from '../regions/sg/index.js';
+import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm, turnByTurn } from './router.js';
+import { getWeather, weatherPillText, rainAlertForRoute, uvWord, pm25Word, severityOf, SEVERITY_LABEL, cachedLabel } from './weather.js';
 import { trackToGpx, routeToGpx, download } from './gpx.js';
 
 const region = getRegion('sg');
 const $ = (s) => document.querySelector(s);
 const state = {
-  data: null, graph: null, index: [], weather: null,
-  theme: localStorage.getItem('cycling-theme') || 'daylight',
-  filters: { all: true, pcn: true, rail: true, parking: true, parks: true, rain: false },
+  data: null, graph: null, index: [], stats: null, funRides: [],
+  weather: null, theme: localStorage.getItem('cycling-theme') || 'daylight',
+  layers: { loops: {}, rail: true, paths: true, parks: true, racks: true, mrt: true, rain: false },
   userPos: [103.8198, 1.3521], // Singapore centre until geolocation resolves
   destination: null, routes: null, selectedRoute: 'safest',
-  ride: null, rainOn: false,
+  ride: null, rainOn: false, follow: false, followWatch: null, pin: null,
+  highlightedRide: null, deferredPrompt: null,
+  fabSide: localStorage.getItem('cycling-fab-side') || 'right',
 };
 let map = null;
+let toastTimer = null;
+
+const svg = {
+  moon: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
+  sun: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+  frame: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3"/></svg>',
+};
+const casingColor = () => state.theme === 'night' ? '#0c1210' : '#ffffff';
+const railColor = () => state.theme === 'night' ? '#DDD2C0' : '#4A3226';
+const sageColor = () => state.theme === 'night' ? '#84958D' : '#5E7169';
+
+function toast(msg, ms = 3500) {
+  const t = $('#toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+function esc(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function fmtKm(km) { return `${km.toFixed(1)} km`; }
+
+// Wait for the vendored MapLibre (or its CDN fallback) before booting.
+function waitForMapLibre(tries = 0) {
+  return new Promise((resolve, reject) => {
+    if (typeof window.maplibregl !== 'undefined') return resolve();
+    if (tries > 80) return reject(new Error('Map library could not be loaded'));
+    setTimeout(() => waitForMapLibre(tries + 1).then(resolve, reject), 100);
+  });
+}
 
 // ---------- Map ----------
+let basemapFallbackTried = false, basemapTimer = null, styleJsonLoaded = false;
+function armBasemapFallback() {
+  clearTimeout(basemapTimer);
+  basemapTimer = setTimeout(() => {
+    // isStyleLoaded() is unreliable as a "style is fine" signal (it stays
+    // false while tiles/glyphs are still loading), so the timer watches
+    // the style-JSON flag set by the load handlers instead.
+    if (!map || styleJsonLoaded) return;
+    if (!basemapFallbackTried) useBasemapFallback();
+    else { try { map.setStyle('styles/minimal.json'); } catch { /* blank map, layers still draw */ } }
+  }, 9000);
+}
+function useBasemapFallback() {
+  basemapFallbackTried = true;
+  const url = region.map.fallbackStyles?.[state.theme];
+  if (!url) return;
+  try {
+    map.setStyle(url);
+    map.once('style.load', () => { styleJsonLoaded = true; addLayers(); restyleTheme(); fitIsland(); });
+    armBasemapFallback();
+  } catch { /* keep trying with the timer path */ }
+}
 function initMap() {
+  const zoom = window.innerWidth < 400 ? 10.0 : region.map.zoom;
   map = new maplibregl.Map({
     container: 'map',
     style: region.map.styles[state.theme],
-    center: region.map.center, zoom: region.map.zoom,
+    center: region.map.center, zoom,
     minZoom: region.map.minZoom, maxZoom: region.map.maxZoom,
-    maxBounds: region.map.bounds, attributionControl: true,
+    maxBounds: region.map.maxBounds || region.map.bounds, attributionControl: { compact: true },
+    dragRotate: true, maxPitch: 0,
   });
-  map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
-  map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }), 'bottom-right');
-  map.on('load', () => addLayers());
+  map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
+  // Initial view: fit the whole island in the viewport, with padding for
+  // the top bar + search (top) and the bottom sheet/dock (bottom) — not
+  // a fixed zoom, which cropped the island on phones (Juz, 2026-11-30).
+  map.on('load', () => { styleJsonLoaded = true; addLayers(); restyleTheme(); fitIsland(); });
+  map.on('error', (e) => {
+    const msg = String(e?.error?.message || e?.error || '');
+    // Only a genuine style-load failure (the style JSON itself could not
+    // be fetched/parsed) may switch basemaps. Layer validation errors,
+    // tile/glyph failures and the like must NOT — they used to trip the
+    // fallback and wipe the app's layers (found 2026-11-30).
+    if (!basemapFallbackTried && map && !styleJsonLoaded && /style|failed to fetch|network/i.test(msg)) useBasemapFallback();
+  });
+  map.on('rotate', () => {
+    const needle = $('#compass-needle');
+    if (needle) needle.setAttribute('transform', `rotate(${-map.getBearing()} 12 12)`);
+  });
+  map.on('move', updatePinArrow);
   map.on('geolocate', (e) => { state.userPos = [e.coords.longitude, e.coords.latitude]; updatePeek(); });
+  armBasemapFallback();
   return map;
 }
-function addLayers() {
-  const d = state.data;
-  const addLine = (id, geojson, paint, layout = {}) => {
-    if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: geojson });
-    if (!map.getLayer(id)) map.addLayer({ id, type: 'line', source: id, paint, layout });
+function fitIsland() {
+  if (!map) return;
+  // Padding accounts for the UI chrome so the island is not hidden
+  // behind it: top bar + search, bottom sheet peek (248px), Layers
+  // panel on desktop (left), FAB stack on the right.
+  // Synchronous jumpTo via cameraForBounds — NOT fitBounds, whose
+  // default flyTo animation can be cancelled by a later style reload,
+  // leaving the map over-zoomed (found 2026-11-30: zoom 11.15 instead
+  // of the fitted 9.15 on a 390px phone).
+  const pad = {
+    top: 76,
+    bottom: 272,
+    left: window.innerWidth > 700 ? 280 : 12,
+    right: 14,
   };
-  // Colour-blind-safe, high-contrast: PCN loops use their own colours.
-  addLine('pcn', d.pcn, { 'line-color': ['get', 'color'], 'line-width': 5, 'line-opacity': 0.95 });
-  addLine('rail', d.rail, { 'line-color': '#009E73', 'line-width': 6, 'line-opacity': 0.95 });
-  addLine('paths', d.paths, { 'line-color': '#0072B2', 'line-width': 4 });
-  // Points
-  const addPoints = (id, geojson, color) => {
-    if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: geojson });
-    if (!map.getLayer(id)) map.addLayer({ id, type: 'circle', source: id, paint: { 'circle-radius': 7, 'circle-color': color, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
-  };
-  addPoints('parks', d.parks, '#2e7d32');
-  addPoints('racks', d.racks, '#6a1b9a');
-  addPoints('crossings', d.crossings, '#111111');
-  if (d.mrt) addPoints('mrt', d.mrt, '#c62828'); // v0.1.1: MRT stations
-  // Rain overlay: shaded per NEA forecast area (v0.1.1 zones), toggled by
-  // the weather pill / Rain Radar chip.
-  if (!map.getSource('rain')) map.addSource('rain', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-  if (!map.getLayer('rain')) map.addLayer({ id: 'rain', type: 'fill', source: 'rain', paint: { 'fill-color': '#0072B2', 'fill-opacity': 0.25 } });
-  applyFilters();
-  map.on('click', 'racks', (e) => showInspector({ ...e.features[0].properties, coords: e.features[0].geometry.coordinates, kind: 'rack' }));
-  map.on('click', 'parks', (e) => showInspector({ ...e.features[0].properties, coords: e.features[0].geometry.coordinates, kind: 'park' }));
-  if (d.mrt) map.on('click', 'mrt', (e) => showInspector({ ...e.features[0].properties, coords: e.features[0].geometry.coordinates, kind: 'mrt' }));
-  map.on('click', 'pcn', (e) => showInspector({ ...e.features[0].properties, coords: e.lngLat ? [e.lngLat.lng, e.lngLat.lat] : state.userPos, kind: 'pcn' }));
-  map.on('click', 'rail', (e) => showInspector({ ...e.features[0].properties, coords: [e.lngLat.lng, e.lngLat.lat], kind: 'pcn' }));
-  map.on('click', 'paths', (e) => showInspector({ ...e.features[0].properties, coords: [e.lngLat.lng, e.lngLat.lat], kind: 'path' }));
+  const cam = map.cameraForBounds(region.map.bounds, { padding: pad });
+  if (cam) map.jumpTo(cam);
 }
-function applyFilters() {
+function addLayers() {
+  if (!map || !map.isStyleLoaded()) return;
+  try {
+  const d = state.data;
+  const src = (id, data) => { if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data }); };
+  const line = (id, source, paint, layout = {}) => {
+    if (!map.getLayer(id)) map.addLayer({ id, type: 'line', source, paint, layout });
+  };
+  const zoomW = (a, b, c) => ['interpolate', ['linear'], ['zoom'], 10, a, 13, b, 16, c];
+  // Parks as FILLS, not dots (Juz, 2026-11-30): v0.1.1 ships park points
+  // with an area in ha and no polygons, so each park is an area-scaled,
+  // low-opacity fill with no outline — large parks read as green areas,
+  // small ones as faint patches, never as crisp dots.
+  const parkRadius = (k) => ['step', ['zoom'],
+    // At island zoom only large parks render as fills — small parks
+    // would read as a field of dots (Juz, 2026-11-30). Below zoom 12
+    // only parks >= 50 ha (15 of 291); below zoom 15 only >= 5 ha;
+    // zoomed in, every park renders. ['zoom'] may only feed a top-level
+    // step/interpolate, so the ha test lives in the step outputs.
+    ['case', ['>=', ['coalesce', ['get', 'ha'], 0], 50], ['min', 34, ['*', 0.9, ['sqrt', ['coalesce', ['get', 'ha'], 1]]]], 0],
+    12, ['case', ['>=', ['coalesce', ['get', 'ha'], 0], 5], ['min', 40, ['*', 0.7, ['sqrt', ['coalesce', ['get', 'ha'], 1]]]], 0],
+    15, ['min', 70, ['+', 10, ['*', k, ['sqrt', ['coalesce', ['get', 'ha'], 1]]]]]];
+  src('parks-src', d.parks);
+  if (!map.getLayer('parks-fill')) map.addLayer({ id: 'parks-fill', type: 'circle', source: 'parks-src',
+    filter: ['!=', ['get', 'kind'], 'nature reserve'],
+    paint: { 'circle-radius': parkRadius(1), 'circle-color': '#2e7d32', 'circle-opacity': 0.13, 'circle-stroke-width': 0 } });
+  if (!map.getLayer('reserves-fill')) map.addLayer({ id: 'reserves-fill', type: 'circle', source: 'parks-src',
+    filter: ['==', ['get', 'kind'], 'nature reserve'],
+    paint: { 'circle-radius': parkRadius(1.2), 'circle-color': '#1b5e20', 'circle-opacity': 0.20, 'circle-stroke-width': 0 } });
+  // LTA cycling paths (muted sage, subordinate to PCN) + casing.
+  src('paths-src', d.paths);
+  line('paths-casing', 'paths-src', { 'line-color': casingColor(), 'line-width': zoomW(1.8, 3.0, 5.2), 'line-opacity': 0.9 });
+  line('paths', 'paths-src', { 'line-color': sageColor(), 'line-width': zoomW(0.8, 1.8, 3.4), 'line-opacity': 0.95 });
+  // Rail Corridor: brown, dashed; open vs closed stretches.
+  src('rail-src', d.rail);
+  line('rail-casing', 'rail-src', { 'line-color': casingColor(), 'line-width': zoomW(3.4, 5.0, 7.6), 'line-opacity': 0.9 });
+  line('rail-open', 'rail-src', { 'line-color': railColor(), 'line-width': zoomW(1.6, 2.8, 5.2), 'line-dasharray': [2.4, 1.2] }, {});
+  map.setFilter('rail-open', ['!=', ['get', 'status'], 'closed']);
+  line('rail-closed', 'rail-src', { 'line-color': railColor(), 'line-width': zoomW(1.6, 2.8, 5.2), 'line-dasharray': [1, 2.2], 'line-opacity': 0.55 });
+  map.setFilter('rail-closed', ['==', ['get', 'status'], 'closed']);
+  // PCN loops: per-loop colour, casing underneath, wide invisible hit area.
+  src('pcn-src', d.pcn);
+  line('pcn-casing', 'pcn-src', { 'line-color': casingColor(), 'line-width': zoomW(3.4, 5.2, 8), 'line-opacity': 0.9 });
+  line('pcn', 'pcn-src', { 'line-color': ['get', 'color'], 'line-width': zoomW(1.4, 2.6, 5), 'line-opacity': 0.95 });
+  line('pcn-hit', 'pcn-src', { 'line-color': '#000000', 'line-width': 16, 'line-opacity': 0 });
+  // Bike racks: "P" markers from zoom 13 only (solid = sheltered).
+  src('racks-src', d.racks);
+  if (!map.getLayer('racks')) map.addLayer({ id: 'racks', type: 'circle', source: 'racks-src', minzoom: 13,
+    paint: { 'circle-radius': 8, 'circle-color': ['case', ['==', ['get', 'sheltered'], true], '#0b6e4f', '#ffffff'], 'circle-stroke-color': '#0b6e4f', 'circle-stroke-width': 2 } });
+  if (!map.getLayer('racks-p')) map.addLayer({ id: 'racks-p', type: 'symbol', source: 'racks-src', minzoom: 13,
+    layout: { 'text-field': 'P', 'text-size': 11, 'text-font': ['Noto Sans Bold'] },
+    paint: { 'text-color': ['case', ['==', ['get', 'sheltered'], true], '#ffffff', '#0b6e4f'] } });
+  // MRT stations — point markers only when zoomed in (minzoom 12), never
+  // at the whole-island view, so the initial map reads as clean lines.
+  src('mrt-src', d.mrt);
+  if (!map.getLayer('mrt')) map.addLayer({ id: 'mrt', type: 'circle', source: 'mrt-src', minzoom: 12,
+    paint: { 'circle-radius': 6, 'circle-color': '#c62828', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+  // Crossings (bridges/underpasses) only at close zoom.
+  src('crossings-src', d.crossings);
+  if (!map.getLayer('crossings')) map.addLayer({ id: 'crossings', type: 'circle', source: 'crossings-src', minzoom: 14,
+    paint: { 'circle-radius': 4, 'circle-color': '#111111', 'circle-stroke-color': '#fff', 'circle-stroke-width': 1 } });
+  // Rain overlay: fills under the lines, coloured per severity.
+  src('rain-src', { type: 'FeatureCollection', features: [] });
+  if (!map.getLayer('rain')) map.addLayer({ id: 'rain', type: 'fill', source: 'rain-src',
+    paint: {
+      'fill-color': ['match', ['get', 'severity'], 3, '#8856a7', 2, '#E69F00', 1, '#0072B2', '#0072B2'],
+      'fill-opacity': ['match', ['get', 'severity'], 3, 0.40, 2, 0.34, 1, 0.28, 0],
+    } });
+  // Highlight (framed loop / fun ride) + route lines.
+  src('highlight-src', { type: 'FeatureCollection', features: [] });
+  line('highlight-casing', 'highlight-src', { 'line-color': casingColor(), 'line-width': 9, 'line-opacity': 0.9 });
+  line('highlight', 'highlight-src', { 'line-color': '#0b6e4f', 'line-width': 5, 'line-opacity': 0.95 });
+  // User dot.
+  src('user-src', { type: 'FeatureCollection', features: [] });
+  if (!map.getLayer('user-dot')) map.addLayer({ id: 'user-dot', type: 'circle', source: 'user-src',
+    paint: { 'circle-radius': 8, 'circle-color': '#2563eb', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
+  applyLayers();
+  // Tap targets: hit areas first so thin lines are easy to tap.
+  map.on('click', 'pcn-hit', (e) => showInspector({ ...e.features[0].properties, coords: [e.lngLat.lng, e.lngLat.lat], kind: 'pcn' }));
+  map.on('click', 'rail-open', (e) => showInspector({ ...e.features[0].properties, coords: [e.lngLat.lng, e.lngLat.lat], kind: 'rail' }));
+  map.on('click', 'paths', (e) => showInspector({ ...e.features[0].properties, coords: [e.lngLat.lng, e.lngLat.lat], kind: 'path' }));
+  map.on('click', 'racks', (e) => showInspector({ ...e.features[0].properties, coords: e.features[0].geometry.coordinates, kind: 'rack' }));
+  map.on('click', 'parks-fill', (e) => showInspector({ ...e.features[0].properties, coords: e.features[0].geometry.coordinates, kind: 'park' }));
+  map.on('click', 'reserves-fill', (e) => showInspector({ ...e.features[0].properties, coords: e.features[0].geometry.coordinates, kind: 'park' }));
+  map.on('click', 'mrt', (e) => showInspector({ ...e.features[0].properties, coords: e.features[0].geometry.coordinates, kind: 'mrt' }));
+  // Long-press (or right-click) drops a pin; plain map taps collapse the
+  // Layers panel on phones.
+  let pressTimer = null, pressStart = null;
+  const cancelPress = () => { clearTimeout(pressTimer); pressTimer = null; };
+  map.on('mousedown', (e) => {
+    pressStart = [e.point.x, e.point.y];
+    pressTimer = setTimeout(() => dropPin([e.lngLat.lng, e.lngLat.lat]), 600);
+  });
+  map.on('mousemove', (e) => {
+    if (pressTimer && pressStart && Math.hypot(e.point.x - pressStart[0], e.point.y - pressStart[1]) > 10) cancelPress();
+  });
+  map.on('mouseup', cancelPress);
+  map.on('contextmenu', (e) => { cancelPress(); dropPin([e.lngLat.lng, e.lngLat.lat]); });
+  map.on('click', () => { if (window.innerWidth <= 560) setLayersOpen(false); });
+  } catch (e) { console.error('addLayers failed:', e); }
+}
+function restyleTheme() {
+  if (!map) return;
+  for (const id of ['paths-casing', 'rail-casing', 'pcn-casing', 'highlight-casing']) {
+    if (map.getLayer(id)) map.setPaintProperty(id, 'line-color', casingColor());
+  }
+  for (const id of ['rail-open', 'rail-closed']) {
+    if (map.getLayer(id)) map.setPaintProperty(id, 'line-color', railColor());
+  }
+  if (map.getLayer('paths')) map.setPaintProperty('paths', 'line-color', sageColor());
+}
+function applyLayers() {
   if (!map || !map.getLayer('pcn')) return;
-  const f = state.filters;
   const vis = (on) => on ? 'visible' : 'none';
-  map.setLayoutProperty('pcn', 'visibility', vis(f.all || f.pcn));
-  map.setLayoutProperty('rail', 'visibility', vis(f.all || f.rail));
-  map.setLayoutProperty('paths', 'visibility', vis(f.all || f.pcn));
-  map.setLayoutProperty('parks', 'visibility', vis(f.all || f.parks));
-  map.setLayoutProperty('racks', 'visibility', vis(f.all || f.parking));
-  if (map.getLayer('mrt')) map.setLayoutProperty('mrt', 'visibility', vis(f.all));
-  map.setLayoutProperty('rain', 'visibility', vis(f.rain));
+  const L = state.layers;
+  const visibleLoops = Object.entries(L.loops).filter(([, on]) => on).map(([n]) => n);
+  const loopFilter = visibleLoops.length ? ['in', ['get', 'loop'], ['literal', visibleLoops]] : ['==', ['get', 'loop'], '__none__'];
+  for (const id of ['pcn', 'pcn-casing', 'pcn-hit']) { map.setFilter(id, loopFilter); map.setLayoutProperty(id, 'visibility', 'visible'); }
+  for (const id of ['rail-open', 'rail-closed', 'rail-casing']) map.setLayoutProperty(id, 'visibility', vis(L.rail));
+  for (const id of ['paths', 'paths-casing']) map.setLayoutProperty(id, 'visibility', vis(L.paths));
+  for (const id of ['parks-fill', 'reserves-fill']) map.setLayoutProperty(id, 'visibility', vis(L.parks));
+  for (const id of ['racks', 'racks-p']) map.setLayoutProperty(id, 'visibility', vis(L.racks));
+  if (map.getLayer('mrt')) map.setLayoutProperty('mrt', 'visibility', vis(L.mrt));
+  map.setLayoutProperty('rain', 'visibility', vis(L.rain));
+}
+function setHighlight(features) {
+  if (!map || !map.getSource('highlight-src')) return;
+  map.getSource('highlight-src').setData({ type: 'FeatureCollection', features: features || [] });
+}
+function frameBounds(bounds, maxZoom = 14) {
+  if (!map || !bounds || !isFinite(bounds[0])) return;
+  map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 60, maxZoom });
 }
 
 // ---------- Weather ----------
 async function initWeather() {
-  const pill = $('#weather-pill');
-  pill.textContent = 'Loading weather…';
   state.weather = await getWeather(region);
-  pill.innerHTML = `<span>${weatherPillText(state.weather)}</span><small>${state.weather.offline ? 'offline' : 'NEA'}</small>`;
-  const detail = $('#weather-detail');
-  detail.innerHTML = `<b>NEA 2-hour forecast</b> — ${state.weather.condition}. UV ${state.weather.uv}, PM2.5 ${state.weather.pm25}. ` +
-    (state.weather.rain ? `Rain in: ${state.weather.rainAreas.slice(0, 6).join(', ') || 'some areas'}.` : 'No rain in the 2-hour forecast.') +
-    ` <span>${state.weather.source}</span>`;
-  if (state.weather.rain) setRainOverlay(true);
+  renderWeatherIntoPeek();
+  // Rain zones are user-toggled only (FAB / Layers panel) — the overlay
+  // must not switch itself on at load (Juz, 2026-11-30).
+}
+function weatherSeverity(w) {
+  if (!w) return 0;
+  if (!w.fresh?.forecast) return -1; // stale
+  let worst = 0;
+  for (const sev of Object.values(w.rainSeverity || {})) worst = Math.max(worst, sev);
+  return worst;
+}
+function weatherCardHtml() {
+  const w = state.weather;
+  if (!w) return '<p class="hint">Loading weather…</p>';
+  const sev = weatherSeverity(w);
+  const stale = sev === -1;
+  const verdict = w.offline
+    ? 'Weather unavailable — no live data right now. Maps and routing still work offline.'
+    : stale
+      ? 'Rain forecast delayed — showing the latest we have.'
+      : sev > 0
+        ? `${SEVERITY_LABEL[sev]} in some areas — check the rain zones before you ride.`
+        : 'Good to go — no rain in the 2-hour forecast.';
+  const stat = (label, value, word, fresh) => {
+    if (value == null) return `<div><b>—</b><span>${label} · unavailable</span></div>`;
+    const cached = !fresh ? ` · ${cachedLabel(w)}` : '';
+    return `<div><b>${value}${word ? ` · ${word}` : ''}</b><span>${label}${cached}</span></div>`;
+  };
+  return `<div class="wx-card sev-${stale ? 'stale' : sev}" role="status">
+    <div class="wx-main">
+      <div class="wx-temp">${w.tempC != null ? `${w.tempC}°C` : '—'}</div>
+      <div class="wx-cond">${w.condition ? esc(w.condition) : 'Forecast unavailable'}</div>
+      <div class="wx-sub">Singapore · 2-hour forecast${w.offline ? ' · cached' : ''}${w.partial ? ' · some data cached' : ''}</div>
+      <div class="wx-verdict">${esc(verdict)}</div>
+      <div class="wx-stats">
+        ${stat('UV', w.uv, uvWord(w.uv), w.fresh?.uv)}
+        ${stat('PM2.5', w.pm25, pm25Word(w.pm25), w.fresh?.pm25)}
+      </div>
+      ${w.offline && w.cachedAt ? `<div class="wx-stale">Last updated ${cachedLabel(w)}</div>` : ''}
+    </div>
+    <button class="wx-refresh" id="wx-refresh" aria-label="Refresh weather" title="Refresh weather">↻</button>
+  </div>`;
+}
+function renderWeatherIntoPeek() {
+  const host = $('#wx-card-host');
+  if (!host) return;
+  host.innerHTML = weatherCardHtml();
+  const btn = $('#wx-refresh');
+  if (btn) btn.onclick = () => { host.innerHTML = '<p class="hint">Refreshing weather…</p>'; initWeather(); };
 }
 function setRainOverlay(on) {
   state.rainOn = on;
-  if (!map || !map.getSource('rain')) return;
-  // v0.1.1: shade only the NEA forecast areas with rain, using the 47
-  // Voronoi rain zones (data.zones). Falls back to the island-wide polygon
-  // when zones are missing or no zone name matches the forecast.
+  const fab = $('#fab-rain');
+  if (fab) fab.setAttribute('aria-pressed', String(on));
+  if (!map || !map.getSource('rain-src')) return;
   let features = [];
   if (on) {
-    const raining = new Set((state.weather?.rainAreas || []).map((a) => a.toLowerCase()));
-    features = (state.data?.zones?.features || []).filter((f) => raining.has(String(f.properties.area).toLowerCase()));
-    if (!features.length) {
-      features = [{ type: 'Feature', geometry: { type: 'Polygon', coordinates: [[[103.6, 1.22], [104.05, 1.22], [104.05, 1.48], [103.6, 1.48], [103.6, 1.22]]] }, properties: {} }];
-    }
+    const sev = state.weather?.rainSeverity || {};
+    features = (state.data?.zones?.features || [])
+      .filter((f) => (sev[f.properties.area] || 0) > 0)
+      .map((f) => ({ ...f, properties: { ...f.properties, severity: sev[f.properties.area] } }));
   }
-  map.getSource('rain').setData({ type: 'FeatureCollection', features });
-  applyFilters();
+  map.getSource('rain-src').setData({ type: 'FeatureCollection', features });
+  state.layers.rain = on;
+  applyLayers();
+  updateRainCaption();
+}
+function updateRainCaption() {
+  const cap = $('#rain-caption');
+  if (!cap) return;
+  if (!state.rainOn) { cap.hidden = true; return; }
+  const w = state.weather;
+  const wet = Object.entries(w?.rainSeverity || {}).filter(([, s]) => s > 0);
+  const worst = wet.reduce((m, [, s]) => Math.max(m, s), 0);
+  const dots = [1, 2, 3].map((i) => `<i class="${worst >= i ? `on${i}` : ''}"></i>`).join('');
+  const summary = w?.fresh?.forecast
+    ? (wet.length ? `Showers in ${wet.length} area${wet.length > 1 ? 's' : ''} · elsewhere clear` : 'No showers right now · elsewhere clear')
+    : 'Rain forecast delayed';
+  cap.innerHTML = `<span class="rain-dots">${dots}</span><span>${esc(summary)} · next 2 h</span>`;
+  cap.hidden = false;
 }
 
-// ---------- Search ----------
+// ---------- Search (local index only — no address search in v0.2) ----------
+function dedupeHits(items) {
+  const seen = new Set();
+  return items.filter((i) => {
+    const k = `${i.kind}:${i.name}`;
+    if (seen.has(k)) return false;
+    seen.add(k); return true;
+  });
+}
 function initSearch() {
   const input = $('#search-input'), list = $('#suggestions');
   const render = (q) => {
     const query = q.trim().toLowerCase();
     if (!query) { list.hidden = true; list.innerHTML = ''; return; }
-    const hits = state.index.filter((i) => i.name.toLowerCase().includes(query)).slice(0, 8);
+    const hits = dedupeHits(state.index.filter((i) => i.name.toLowerCase().includes(query))).slice(0, 8);
     if (!hits.length) { list.hidden = true; return; }
-    list.innerHTML = hits.map((h, i) => `<li tabindex="0" data-i="${state.index.indexOf(h)}">${h.name}<span class="kind">${h.kind}</span></li>`).join('');
+    list.innerHTML = hits.map((h) => `<li tabindex="0" data-name="${esc(h.name)}" data-kind="${esc(h.kind)}">${esc(h.name)}<span class="kind">${esc(h.kind)}</span></li>`).join('');
     list.hidden = false;
-    list.querySelectorAll('li').forEach((li) => li.addEventListener('click', () => pickSearch(state.index[+li.dataset.i])));
+    list.querySelectorAll('li').forEach((li) => li.addEventListener('click', () => {
+      const item = state.index.find((i) => i.name === li.dataset.name && i.kind === li.dataset.kind);
+      if (item) pickSearch(item);
+    }));
   };
   input.addEventListener('input', () => render(input.value));
   input.addEventListener('focus', () => render(input.value));
-  document.addEventListener('click', (e) => { if (!e.target.closest('.search-row')) list.hidden = true; });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      const first = list.querySelector('li');
+      if (first) first.click();
+    }
+  });
+  document.addEventListener('click', (e) => { if (!e.target.closest('.search-wrap')) list.hidden = true; });
 }
 function pickSearch(item) {
   $('#suggestions').hidden = true;
@@ -132,8 +385,139 @@ function pickSearch(item) {
   showInspector({ name: item.name, kind: item.kind.toLowerCase(), coords: item.coords, sheltered: item.sheltered, capacity: item.capacity });
 }
 
+// ---------- Layers panel ----------
+function setLayersOpen(open) {
+  const p = $('#layers-panel');
+  p.dataset.open = String(open);
+  $('#layers-head').setAttribute('aria-expanded', String(open));
+}
+function initLayersPanel() {
+  setLayersOpen(window.innerWidth > 560);
+  $('#layers-head').addEventListener('click', () => setLayersOpen($('#layers-panel').dataset.open !== 'true'));
+  renderLayersPanel();
+}
+function layerRowHtml({ id, swatch, swatchClass, name, fact, desc, badge, on, frameLabel }) {
+  return `<div class="layer-row${on ? '' : ' off'}" data-row="${esc(id)}">
+    <button class="swatch${swatchClass ? ` ${swatchClass}` : ''}" style="--swatch:${esc(swatch)}" aria-pressed="${on}" aria-label="Toggle ${esc(name)}">${swatchClass === 'round' ? 'P' : ''}</button>
+    <button class="layer-main" aria-label="Show ${esc(name)} on the map">
+      <span class="layer-name">${esc(name)}${badge ? `<span class="pill">${esc(badge)}</span>` : ''}</span>
+      <span class="layer-fact">${esc(fact)}</span>
+      ${desc ? `<span class="layer-desc">${esc(desc)}</span>` : ''}
+    </button>
+    <button class="layer-frame" aria-label="${esc(frameLabel || `Frame ${name}`)}">${svg.frame}</button>
+  </div>`;
+}
+function renderLayersPanel() {
+  const s = state.stats, body = $('#layers-body');
+  if (!s || !body) return;
+  const rows = [];
+  // Master switch (Juz, 2026-11-30): "All Paths" must be a REAL toggle —
+  // tap once to turn every path layer off, tap again to turn them back
+  // on. v0.1's chip was perpetually on and could not be turned off.
+  const allPathsOn = s.loops.every((l) => state.layers.loops[l.name] !== false) && state.layers.rail && state.layers.paths;
+  rows.push(layerRowHtml({
+    id: 'all-paths', swatch: '#0b6e4f', name: 'All Paths',
+    fact: 'PCN loops · Rail Corridor · LTA paths',
+    desc: 'Master switch — tap to turn every path layer off, tap again to turn them back on.',
+    badge: allPathsOn ? 'ON' : 'OFF', on: allPathsOn,
+  }));
+  rows.push('<div class="layers-group">Park Connector loops</div>');
+  for (const loop of s.loops) {
+    const on = state.layers.loops[loop.name] !== false;
+    const via = loop.features[0]?.properties.park ? `Via ${loop.features[0].properties.park}` : 'Part of the Park Connector Network';
+    rows.push(layerRowHtml({
+      id: `loop:${loop.name}`, swatch: loop.color, name: loop.name,
+      fact: `${fmtKm(loop.km)} · ${loop.segments} segments`, desc: via, badge: 'ROUTE', on,
+    }));
+  }
+  rows.push('<div class="layers-divider"></div><div class="layers-group">Network</div>');
+  rows.push(layerRowHtml({ id: 'rail', swatch: railColor(), name: 'Rail Corridor', fact: `${fmtKm(s.rail.km)} · all open`, desc: 'The old railway line, end to end.', badge: 'ROUTE', on: state.layers.rail }));
+  rows.push(layerRowHtml({ id: 'paths', swatch: sageColor(), name: 'Cycling paths', fact: `${fmtKm(s.pathsKm)} · LTA network`, desc: 'LTA cycling paths across the island.', badge: 'ROUTE', on: state.layers.paths }));
+  rows.push(layerRowHtml({ id: 'parks', swatch: '#2e7d32', name: 'Parks & reserves', fact: `${s.parks.count} parks · ${s.parks.reserves} reserves · ${Math.round(s.parks.ha).toLocaleString()} ha`, desc: 'Green space to ride through or to.', badge: 'POI', on: state.layers.parks }));
+  rows.push(layerRowHtml({ id: 'racks', swatch: '#0b6e4f', swatchClass: 'round', name: 'Bike parking', fact: `${s.racks.count} racks · ${s.racks.spaces.toLocaleString()} spaces · ${s.racks.sheltered} sheltered`, desc: 'Tap a rack for spaces and shelter.', badge: 'POI', on: state.layers.racks }));
+  rows.push(layerRowHtml({ id: 'mrt', swatch: '#c62828', name: 'MRT stations', fact: `${s.mrtCount} stations`, desc: 'Ride to the station, park, and hop on.', badge: 'POI', on: state.layers.mrt }));
+  rows.push(layerRowHtml({ id: 'rain', swatch: '#0072B2', name: 'Rain zones', fact: `${s.zonesCount} NEA forecast areas`, desc: 'Shade the areas with rain in the 2-hour forecast.', badge: 'POI', on: state.layers.rain }));
+  rows.push('<div class="layers-divider"></div><div class="layers-group">Fun rides</div>');
+  for (const ride of state.funRides) {
+    const on = state.highlightedRide === ride.id;
+    rows.push(layerRowHtml({
+      id: `fun:${ride.id}`, swatch: ride.color, name: ride.name,
+      fact: `${fmtKm(ride.km)} · mapped from official data`, desc: ride.description, badge: 'ROUTE', on,
+    }));
+  }
+  body.innerHTML = rows.join('');
+  $('#layers-count').textContent = `${s.loops.length} loops`;
+  // Wire every row: swatch toggles, main + frame buttons frame the layer.
+  body.querySelectorAll('.layer-row').forEach((row) => {
+    const id = row.dataset.row;
+    const swatch = row.querySelector('.swatch');
+    const main = row.querySelector('.layer-main');
+    const frame = row.querySelector('.layer-frame');
+    const toggle = () => {
+      if (id === 'all-paths') {
+        const turnOn = !allPathsOn;
+        for (const loop of s.loops) state.layers.loops[loop.name] = turnOn;
+        state.layers.rail = turnOn;
+        state.layers.paths = turnOn;
+        applyLayers();
+      } else if (id.startsWith('loop:')) {
+        const name = id.slice(5);
+        state.layers.loops[name] = state.layers.loops[name] === false;
+        applyLayers();
+      } else if (id.startsWith('fun:')) {
+        const rideId = id.slice(4);
+        if (state.highlightedRide === rideId) { state.highlightedRide = null; setHighlight([]); }
+        else showFunRide(rideId);
+      } else if (id === 'rain') {
+        setRainOverlay(!state.rainOn);
+      } else {
+        state.layers[id] = !state.layers[id];
+        applyLayers();
+      }
+      renderLayersPanel();
+    };
+    swatch.addEventListener('click', toggle);
+    const frameIt = () => {
+      if (id === 'all-paths') { fitIsland(); }
+      else if (id.startsWith('loop:')) {
+        const loop = s.loops.find((l) => l.name === id.slice(5));
+        if (loop) { frameBounds(loop.bounds); setHighlight(loop.features); state.highlightedRide = null; }
+      } else if (id.startsWith('fun:')) {
+        showFunRide(id.slice(4), true);
+      } else if (id === 'rail') { frameBounds(s.rail.bounds); }
+      else if (id === 'paths') { frameBounds(s.pathsBounds, 11); }
+      else if (id === 'parks') { frameBounds(s.parks.bounds, 12); }
+      else if (id === 'racks') { frameBounds(s.racks.bounds, 12); }
+      else if (id === 'mrt') { frameBounds(s.mrtBounds, 12); }
+      else if (id === 'rain') { setRainOverlay(true); toast('Rain zones on — shaded areas have rain in the 2-hour forecast'); }
+      if (window.innerWidth <= 560) setLayersOpen(false);
+    };
+    main.addEventListener('click', frameIt);
+    frame.addEventListener('click', frameIt);
+  });
+}
+function showFunRide(rideId, frameOnly = false) {
+  const ride = state.funRides.find((r) => r.id === rideId);
+  if (!ride) return;
+  state.highlightedRide = rideId;
+  setHighlight(ride.features);
+  if (frameOnly || true) frameBounds(ride.bounds);
+  if (!frameOnly) {
+    showInspector({ name: ride.name, kind: 'fun ride', coords: ride.start, km: ride.km, description: ride.description, color: ride.color });
+    renderLayersPanel();
+  }
+}
+
 // ---------- Bottom sheet ----------
-function setDetent(d) { $('#sheet').dataset.detent = d; }
+function setDetent(d) {
+  $('#sheet').dataset.detent = d;
+  // Peek is a compact dock, not a 132px slit: it must show the search +
+  // Plan a ride + Record a ride cluster and a one-line weather summary
+  // on first paint (Juz, 2026-11-30) — see the peek-compaction rules in
+  // css/style.css.
+  const h = d === 'peek' ? 256 : d === 'half' ? Math.round(window.innerHeight * 0.5) : Math.round(window.innerHeight * 0.88);
+  document.documentElement.style.setProperty('--dockh', `${h}px`);
+}
 function initSheet() {
   const grab = $('#grab');
   let startY = 0;
@@ -148,54 +532,148 @@ function initSheet() {
     const cur = $('#sheet').dataset.detent || 'peek';
     setDetent(cur === 'peek' ? 'half' : cur === 'half' ? 'full' : 'peek');
   });
+  setDetent('peek');
+}
+function nearestFeature(features, filter) {
+  let best = null, bestD = Infinity;
+  for (const f of features || []) {
+    if (filter && !filter(f)) continue;
+    const coords = f.geometry.type === 'Point' ? f.geometry.coordinates : f.geometry.coordinates[0];
+    const d = haversineKm(state.userPos, coords);
+    if (d < bestD) { bestD = d; best = f; }
+  }
+  return best ? { f: best, d: bestD } : null;
 }
 function updatePeek() {
-  const nearest = (features, filter) => {
-    let best = null, bestD = Infinity;
-    for (const f of features || []) {
-      if (filter && !filter(f)) continue;
-      const d = haversineKm(state.userPos, f.geometry.coordinates);
-      if (d < bestD) { bestD = d; best = f; }
-    }
-    return best ? { f: best, d: bestD } : null;
-  };
-  const pcn = nearest([...(state.data.pcn?.features || []), ...(state.data.rail?.features || [])].map((f) => ({ geometry: { coordinates: f.geometry.coordinates[0] }, properties: f.properties })));
-  const rack = nearest(state.data.racks?.features, (f) => f.properties.sheltered);
-  $('#peek-pcn').innerHTML = pcn ? `<b>${pcn.f.properties.name}</b> <span class="dist">· ${pcn.d.toFixed(1)} km away</span><br>Nearest PCN entry point` : 'No PCN nearby';
-  $('#peek-rack').innerHTML = rack ? `<b>${rack.f.properties.name}</b> <span class="badge sheltered">Sheltered</span><br><span class="dist">${rack.d.toFixed(1)} km away · capacity ${rack.f.properties.capacity}</span>` : 'No sheltered rack nearby';
+  const pcnEl = $('#peek-pcn'), rackEl = $('#peek-rack');
+  if (!pcnEl || !rackEl || !state.data) return;
+  const pcn = nearestFeature([...(state.data.pcn?.features || []), ...(state.data.rail?.features || [])]);
+  const rack = nearestFeature(state.data.racks?.features, (f) => f.properties.sheltered);
+  pcnEl.innerHTML = pcn ? `<b>${esc(pcn.f.properties.name)}</b> <span class="dist">· ${pcn.d.toFixed(1)} km away</span><br>Nearest PCN entry point` : 'No PCN nearby';
+  rackEl.innerHTML = rack ? `<b>${esc(rack.f.properties.name)}</b> <span class="badge sheltered">Sheltered</span><br><span class="dist">${rack.d.toFixed(1)} km away · capacity ${rack.f.properties.capacity}</span>` : 'No sheltered rack nearby';
+}
+function renderPeek() {
+  $('#sheet-content').innerHTML = `
+    <div id="wx-card-host">${weatherCardHtml()}</div>
+    <h2>Nearby you</h2>
+    <div class="nearby">
+      <div class="nearby-card" id="peek-pcn"></div>
+      <div class="nearby-card" id="peek-rack"></div>
+    </div>
+    <button class="cta" id="plan-ride-btn">Plan a ride</button>
+    <button class="link-btn" id="record-ride-btn">Record a ride</button>
+    <p class="hint">Tap any path, park or rack on the map to inspect it. Pick a loop in Map Layers, or search above for a destination.</p>`;
+  const refresh = $('#wx-refresh');
+  if (refresh) refresh.onclick = () => { $('#wx-card-host').innerHTML = '<p class="hint">Refreshing weather…</p>'; initWeather(); };
+  $('#plan-ride-btn').onclick = () => renderPlanView(state.destination);
+  $('#record-ride-btn').onclick = () => startRide(null);
+  setDetent('peek');
+  updatePeek();
 }
 
-// ---------- Inspector & Route Planner ----------
+// ---------- Inspector ----------
 function showInspector(item) {
   const d = item.coords ? haversineKm(state.userPos, item.coords) : null;
   const badge = item.sheltered === true ? '<span class="badge sheltered">Sheltered</span>' : item.sheltered === false ? '<span class="badge">Open-air</span>' : '';
+  let fact = '';
+  if (item.kind === 'pcn' || item.kind === 'rail') {
+    const loop = state.stats?.loops.find((l) => l.name === (item.loop || item.name));
+    if (loop) fact = `<p>${esc(loop.name)} · ${fmtKm(loop.km)} · ${loop.segments} segments</p>`;
+    else if (item.kind === 'rail') fact = `<p>Rail Corridor · ${fmtKm(state.stats?.rail.km || 0)} · all open</p>`;
+  } else if (item.kind === 'fun ride') {
+    fact = `<p>${fmtKm(item.km || 0)} · mapped from official data</p>${item.description ? `<p class="hint">${esc(item.description)}</p>` : ''}`;
+  } else if (item.kind === 'park') {
+    fact = `<p>${item.ha != null ? `${item.ha} ha · ` : ''}${item.kind === 'nature reserve' ? 'Nature reserve' : 'Park'}</p>`;
+  } else if (item.kind === 'rack') {
+    fact = `<p>Capacity: ${item.capacity} bikes${item.mrt ? ` · ${esc(item.mrt)} MRT` : ''}</p>`;
+  } else if (item.kind === 'mrt') {
+    fact = `<p>${item.exits != null ? `${item.exits} exits · ` : ''}MRT station</p>`;
+  } else if (item.kind === 'dropped pin') {
+    fact = `<p>${item.coords[1].toFixed(5)}, ${item.coords[0].toFixed(5)}</p>`;
+  }
   $('#sheet-content').innerHTML = `
-    <h2>${item.name}</h2>
-    <p>${item.kind ? item.kind.toUpperCase() : ''}${badge}${d != null ? ` · <span class="dist">${d.toFixed(1)} km from you</span>` : ''}</p>
-    ${item.capacity ? `<p>Capacity: ${item.capacity} bikes</p>` : ''}
+    <h2>${esc(item.name)}</h2>
+    <p>${item.kind ? esc(item.kind).toUpperCase() : ''}${badge}${d != null ? ` · <span class="dist">${d.toFixed(1)} km from you</span>` : ''}</p>
+    ${fact}
     <button class="cta" id="cycle-here">Cycle Here</button>
     <button class="cta secondary" id="back-peek">Back to nearby</button>`;
   setDetent('half');
   $('#cycle-here').onclick = () => planRoute({ name: item.name, coords: item.coords });
   $('#back-peek').onclick = () => renderPeek();
 }
-function renderPeek() {
-  $('#sheet-content').innerHTML = `
-    <h2>Nearby you</h2>
-    <div class="nearby">
-      <div class="nearby-card" id="peek-pcn"></div>
-      <div class="nearby-card" id="peek-rack"></div>
-    </div>
-    <button class="cta" id="record-ride">Record Ride</button>
-    <p style="font-size:13px;color:var(--muted)">Tap any path, park or rack on the map to inspect it. Search above for a destination to plan a route.</p>`;
-  $('#record-ride').onclick = () => startRide(null);
-  updatePeek();
+
+// ---------- Plan a ride ----------
+function planInputHtml(id, label, value, nodeClass) {
+  return `<div class="plan-row"><span class="plan-node ${nodeClass}" aria-hidden="true"></span>
+    <input id="${id}" type="search" placeholder="${label}" value="${esc(value || '')}" autocomplete="off" aria-label="${label}">
+  </div><ul class="suggestions" id="${id}-sugg" hidden></ul>`;
 }
-function planRoute(dest) {
+function renderPlanView(dest) {
+  const toName = dest?.name || '';
+  $('#sheet-content').innerHTML = `
+    <div class="sheet-head"><h2>Plan a ride</h2><button class="close-x" id="plan-close" aria-label="Close plan view">×</button></div>
+    ${planInputHtml('plan-from', 'Start — My location', 'My location', 'from')}
+    <button class="plan-swap" id="plan-swap" aria-label="Swap start and destination">⇅</button>
+    ${planInputHtml('plan-to', 'Destination', toName, 'to')}
+    <p class="hint">Search parks, PCN, bike racks &amp; MRT · or tap the map · use My location for your current position.</p>
+    <button class="cta" id="show-routes">Show routes</button>
+    <div id="plan-results"></div>`;
+  setDetent('full');
+  $('#plan-close').onclick = () => renderPeek();
+  const fromInput = $('#plan-from'), toInput = $('#plan-to');
+  let fromCoords = state.userPos, toCoords = dest?.coords || null;
+  const attachSuggest = (input, suggId, onPick) => {
+    const list = $(`#${suggId}`);
+    const render = () => {
+      const q = input.value.trim().toLowerCase();
+      const base = q === '' || q === 'my location' ? [] : dedupeHits(state.index.filter((i) => i.name.toLowerCase().includes(q))).slice(0, 6);
+      const items = input === fromInput && q === '' ? [{ name: 'My location', kind: 'Location', coords: state.userPos }] : base;
+      if (!items.length) { list.hidden = true; return; }
+      list.innerHTML = items.map((h) => `<li tabindex="0" data-name="${esc(h.name)}">${esc(h.name)}<span class="kind">${esc(h.kind)}</span></li>`).join('');
+      list.hidden = false;
+      list.querySelectorAll('li').forEach((li) => li.addEventListener('click', () => {
+        const item = items.find((i) => i.name === li.dataset.name) || state.index.find((i) => i.name === li.dataset.name);
+        list.hidden = true;
+        if (item) { input.value = item.name; onPick(item); }
+      }));
+    };
+    input.addEventListener('input', render);
+    input.addEventListener('focus', render);
+  };
+  attachSuggest(fromInput, 'plan-from-sugg', (item) => { fromCoords = item.coords; });
+  attachSuggest(toInput, 'plan-to-sugg', (item) => { toCoords = item.coords; state.destination = { name: item.name, coords: item.coords }; });
+  $('#plan-swap').onclick = () => {
+    const a = fromInput.value; fromInput.value = toInput.value; toInput.value = a;
+    const c = fromCoords; fromCoords = toCoords; toCoords = c;
+  };
+  const doPlan = () => {
+    if (!toCoords) {
+      const match = dedupeHits(state.index.filter((i) => i.name.toLowerCase().includes(toInput.value.trim().toLowerCase())))[0];
+      if (match) { toCoords = match.coords; state.destination = { name: match.name, coords: match.coords }; }
+    }
+    if (!toCoords) { toast('Pick a destination first'); return; }
+    if (!fromCoords) fromCoords = state.userPos;
+    planRoute({ name: toInput.value || state.destination?.name || 'Destination', coords: toCoords }, fromCoords);
+  };
+  $('#show-routes').onclick = doPlan;
+  if (toCoords) doPlan();
+}
+function loopNameAt(coord) {
+  for (const loop of state.stats?.loops || []) {
+    const b = loop.bounds;
+    if (coord[0] >= b[0] - 0.003 && coord[0] <= b[2] + 0.003 && coord[1] >= b[1] - 0.003 && coord[1] <= b[3] + 0.003) return loop.name;
+  }
+  return null;
+}
+function planRoute(dest, fromCoords) {
   state.destination = dest;
-  const routes = routeAllProfiles(state.graph, state.userPos, dest.coords, region.routing.profiles, region.routing.cyclingSpeedKmh);
+  const from = fromCoords || state.userPos;
+  const routes = routeAllProfiles(state.graph, from, dest.coords, region.routing.profiles, region.routing.cyclingSpeedKmh);
   state.routes = routes;
   const rain = rainAlertForRoute(state.weather);
+  const routeWeather = state.weather?.fresh?.forecast
+    ? (state.weather.rain ? 'Some rain on the way — check the rain zones.' : 'Clear along your route — good to go.')
+    : 'Route weather unavailable — rain forecast delayed.';
   const cards = Object.entries(region.routing.profiles).map(([keyName, p]) => {
     const r = routes[keyName];
     if (!r) return '';
@@ -209,22 +687,43 @@ function planRoute(dest) {
       </div>
       <div class="mix-legend"><span><i class="legend-off"></i>${off}% off-road / PCN</span><span><i class="legend-on"></i>${on}% on-road</span></div>
       ${r.hasOnRoad ? '<p class="notice">⚠ Helmet recommended — this route includes on-road segments.</p>' : '<p class="notice" style="color:var(--accent)">✓ Fully off-road — no helmet notice needed.</p>'}
-      <p class="alert">${rain}</p>
+      <p class="alert">${esc(rain)}</p>
     </article>`;
   }).join('');
-  $('#sheet-content').innerHTML = `
-    <h2>Route to ${dest.name}</h2>
+  const sel = routes[state.selectedRoute];
+  const turns = sel ? turnByTurn(sel.coords, loopNameAt) : [];
+  const turnsHtml = turns.length
+    ? `<h3>Turn-by-turn</h3><ol class="turns">${turns.map((t) => `<li>${esc(t.text)}<span class="t-km">${t.km.toFixed(1)} km</span></li>`).join('')}</ol>`
+    : '';
+  const results = $('#plan-results');
+  const html = `
     <div class="route-cards" id="route-cards">${cards || '<p>No route found on the network.</p>'}</div>
-    <p style="font-size:13px;color:var(--muted)">Bridge &amp; underpass markers are shown on the route line. Tap a card to switch routes.</p>
+    <p class="hint">${esc(routeWeather)} Bridge &amp; underpass markers are shown on the route line. Tap a card to switch routes.</p>
+    ${turnsHtml}
     <div class="sticky-actions">
       <button class="cta" id="start-ride">Start Ride</button>
       <button class="cta secondary" id="export-gpx">Export GPX</button>
     </div>`;
+  if (results) results.innerHTML = html;
+  else {
+    $('#sheet-content').innerHTML = `
+      <div class="sheet-head"><h2>Route to ${esc(dest.name)}</h2><button class="close-x" id="plan-close" aria-label="Close route view">×</button></div>
+      ${html}`;
+    $('#plan-close').onclick = () => renderPeek();
+  }
   setDetent('full');
-  document.querySelectorAll('.route-card').forEach((c) => c.addEventListener('click', () => {
-    state.selectedRoute = c.dataset.route; drawRoutes();
-    document.querySelectorAll('.route-card').forEach((x) => x.classList.toggle('selected', x === c));
-  }));
+  const bindCards = () => {
+    document.querySelectorAll('.route-card').forEach((c) => c.addEventListener('click', () => {
+      state.selectedRoute = c.dataset.route;
+      drawRoutes();
+      const r = state.routes[state.selectedRoute];
+      const t = r ? turnByTurn(r.coords, loopNameAt) : [];
+      const host = document.querySelector('.turns');
+      if (host) host.outerHTML = `<ol class="turns">${t.map((x) => `<li>${esc(x.text)}<span class="t-km">${x.km.toFixed(1)} km</span></li>`).join('')}</ol>`;
+      document.querySelectorAll('.route-card').forEach((x) => x.classList.toggle('selected', x === c));
+    }));
+  };
+  bindCards();
   $('#start-ride').onclick = () => startRide(routes[state.selectedRoute]);
   $('#export-gpx').onclick = () => {
     const r = routes[state.selectedRoute];
@@ -234,21 +733,22 @@ function planRoute(dest) {
 }
 function drawRoutes() {
   if (!map || !state.routes) return;
-  // MapLibre throws if sources/layers are added before the style finishes
-  // loading (e.g. a slow basemap). Defer the route line until it has.
   if (typeof map.isStyleLoaded === 'function' && !map.isStyleLoaded()) {
     map.once('style.load', () => drawRoutes());
     return;
   }
+  const zoomW = (a, b) => ['interpolate', ['linear'], ['zoom'], 11, a, 16, b];
   for (const [keyName, r] of Object.entries(state.routes)) {
     const id = `route-${keyName}`;
     const geo = { type: 'FeatureCollection', features: r ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: r.coords }, properties: {} }] : [] };
     if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: geo });
     else map.getSource(id).setData(geo);
-    if (!map.getLayer(id)) map.addLayer({ id, type: 'line', source: id, paint: { 'line-color': keyName === state.selectedRoute ? '#0b6e4f' : '#94a3b8', 'line-width': keyName === state.selectedRoute ? 6 : 4, 'line-opacity': keyName === state.selectedRoute ? 1 : 0.6 } });
-    else { map.setPaintProperty(id, 'line-color', keyName === state.selectedRoute ? '#0b6e4f' : '#94a3b8'); map.setPaintProperty(id, 'line-width', keyName === state.selectedRoute ? 6 : 4); }
+    const sel = keyName === state.selectedRoute;
+    if (!map.getLayer(`${id}-casing`)) map.addLayer({ id: `${id}-casing`, type: 'line', source: id, paint: { 'line-color': casingColor(), 'line-width': zoomW(6, 12), 'line-opacity': sel ? 0.95 : 0.4 } });
+    else { map.setPaintProperty(`${id}-casing`, 'line-opacity', sel ? 0.95 : 0.4); }
+    if (!map.getLayer(id)) map.addLayer({ id, type: 'line', source: id, paint: { 'line-color': sel ? '#0b6e4f' : '#94a3b8', 'line-width': zoomW(3.5, 7.5), 'line-opacity': sel ? 1 : 0.6 } });
+    else { map.setPaintProperty(id, 'line-color', sel ? '#0b6e4f' : '#94a3b8'); map.setPaintProperty(id, 'line-opacity', sel ? 1 : 0.6); }
   }
-  // Bridge & underpass markers along the selected route.
   const sel = state.routes[state.selectedRoute];
   const markers = sel ? (state.data.crossings?.features || []).filter((f) => {
     const d = Math.min(...sel.coords.map((c) => haversineKm(f.geometry.coordinates, c)));
@@ -260,87 +760,69 @@ function drawRoutes() {
   if (!map.getLayer('route-crossings')) map.addLayer({ id: 'route-crossings', type: 'circle', source: 'route-crossings', paint: { 'circle-radius': 9, 'circle-color': '#f59e0b', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
 }
 
-// ---------- Ride HUD ----------
+// ---------- Dropped pin + offscreen arrow ----------
+let pinMarker = null;
+function dropPin(coords) {
+  state.pin = coords;
+  if (pinMarker) pinMarker.remove();
+  pinMarker = new maplibregl.Marker({ color: '#c62828' }).setLngLat(coords).addTo(map);
+  updatePinArrow();
+  showInspector({ name: 'Dropped pin', kind: 'dropped pin', coords });
+}
+function updatePinArrow() {
+  const arrow = $('#pin-arrow');
+  if (!arrow || !map || !state.pin) { if (arrow) arrow.hidden = true; return; }
+  const pt = map.project(state.pin);
+  const w = map.getCanvas().width / (window.devicePixelRatio || 1);
+  const h = map.getCanvas().height / (window.devicePixelRatio || 1);
+  if (pt.x >= 0 && pt.x <= w && pt.y >= 0 && pt.y <= h) { arrow.hidden = true; return; }
+  const cx = w / 2, cy = h / 2;
+  const dx = pt.x - cx, dy = pt.y - cy;
+  const angle = Math.atan2(dy, dx);
+  const x = cx + Math.cos(angle) * (w / 2 - 30);
+  const y = cy + Math.sin(angle) * (h / 2 - 90);
+  arrow.style.left = `${Math.max(20, Math.min(w - 54, x))}px`;
+  arrow.style.top = `${Math.max(90, Math.min(h - 180, y))}px`;
+  arrow.style.transform = `rotate(${angle * 180 / Math.PI + 90}deg)`;
+  arrow.hidden = false;
+}
+
+// ---------- Ride recording (in-sheet HUD) ----------
 function startRide(route) {
   state.ride = { start: Date.now(), paused: false, pausedMs: 0, distKm: 0, track: [], lastPos: null, route };
-  $('#hud').hidden = false;
-  $('#hud-title').textContent = route ? `Riding to ${state.destination?.name || 'destination'}` : 'Recording ride';
-  setDetent('peek');
+  $('#fab-compass').hidden = false;
+  $('#fab-record').hidden = false;
+  $('#fab-record').classList.add('pop');
+  document.getElementById('record-dot')?.setAttribute('fill', '#ffffff');
+  renderRecordView();
+  setDetent('half');
   if (navigator.geolocation) {
     state.ride.watchId = navigator.geolocation.watchPosition((p) => {
       const pos = [p.coords.longitude, p.coords.latitude];
       if (state.ride.lastPos) state.ride.distKm += haversineKm(state.ride.lastPos, pos);
       state.ride.lastPos = pos;
       state.ride.track.push({ lat: pos[1], lng: pos[0], time: new Date().toISOString(), ele: p.coords.altitude });
+      if (state.follow && map) map.panTo(pos, { animate: false });
     }, () => {}, { enableHighAccuracy: true });
   }
-  // If no GPS (desktop / headless), distance accrues from the planned route
-  // only when the ride is started from a route — otherwise it stays 0.0.
   tickRide();
 }
-function tickRide() {
-  if (!state.ride) return;
-  const elapsed = Date.now() - state.ride.start - state.ride.pausedMs;
-  const s = Math.floor(elapsed / 1000);
-  $('#hud-time').textContent = `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-  $('#hud-dist').textContent = `${state.ride.distKm.toFixed(2)} km`;
-  const hrs = elapsed / 3600000;
-  $('#hud-speed').textContent = `${hrs > 0 ? (state.ride.distKm / hrs).toFixed(1) : '0.0'} km/h`;
-  if (!state.ride.paused) state.ride._t = setTimeout(tickRide, 1000);
-}
-function finishRide() {
+function renderRecordView() {
   const r = state.ride;
   if (!r) return;
-  if (r.watchId != null && navigator.geolocation) navigator.geolocation.clearWatch(r.watchId);
-  clearTimeout(r._t);
-  const track = r.track.length ? r.track : [{ lat: state.userPos[1], lng: state.userPos[0], time: new Date().toISOString() }];
-  download(`ride-${new Date().toISOString().slice(0, 10)}.gpx`, trackToGpx(track, 'Cycling ride'));
-  state.ride = null;
-  $('#hud').hidden = true;
-  renderPeek();
-}
-
-// ---------- Boot ----------
-async function boot() {
-  document.documentElement.dataset.theme = state.theme === 'night' ? 'night' : 'daylight';
-  $('#theme-toggle').textContent = state.theme === 'night' ? '☀️ Daylight' : '🌙 Night Ride';
-  $('#theme-toggle').onclick = () => {
-    state.theme = state.theme === 'night' ? 'daylight' : 'night';
-    localStorage.setItem('cycling-theme', state.theme);
-    document.documentElement.dataset.theme = state.theme === 'night' ? 'night' : 'daylight';
-    $('#theme-toggle').textContent = state.theme === 'night' ? '☀️ Daylight' : '🌙 Night Ride';
-    if (map) map.setStyle(region.map.styles[state.theme]);
-    // Re-add layers after a style change (MapLibre drops custom layers).
-    if (map) map.once('style.load', () => addLayers());
-  };
-  try {
-    state.data = await loadRegionData('sg');
-  } catch (e) {
-    $('#sheet-content').innerHTML = `<h2>Could not load Singapore data</h2><p>${e.message}</p>`;
-    return;
-  }
-  // v0.1.1: route on the contracted OSM graph when present; fall back to
-  // building a graph from the display layers (tiny-data regions).
-  state.graph = state.data.graph ? buildContractedGraph(state.data.graph) : buildGraph(state.data);
-  state.index = searchIndex(state.data);
-  initMap();
-  initSearch();
-  initSheet();
-  renderPeek();
-  initWeather();
-  // Filter chips
-  document.querySelectorAll('.chip').forEach((chip) => chip.addEventListener('click', () => {
-    const k = chip.dataset.filter;
-    if (k === 'all') { state.filters = { all: true, pcn: true, rail: true, parking: true, parks: true, rain: state.filters.rain }; }
-    else if (k === 'rain') { state.filters.rain = !state.filters.rain; setRainOverlay(state.filters.rain); }
-    else { state.filters.all = false; state.filters[k] = !state.filters[k]; }
-    chip.setAttribute('aria-pressed', String(k === 'rain' ? state.filters.rain : k === 'all' ? state.filters.all : state.filters[k]));
-    applyFilters();
-  }));
-  $('#weather-pill').addEventListener('click', () => {
-    const d = $('#weather-detail'); d.hidden = !d.hidden;
-    if (!d.hidden && state.weather?.rain) setRainOverlay(true);
-  });
+  $('#sheet-content').innerHTML = `
+    <h2><span class="live-dot" aria-hidden="true"></span>Recording ride</h2>
+    <div class="ride-big" id="ride-time">00:00:00</div>
+    <p class="ride-sub">${state.destination ? `Riding to ${esc(state.destination.name)}` : 'Free ride — no destination set'}</p>
+    <div class="ride-stats">
+      <div><b id="ride-dist">0.00 km</b><span>Distance</span></div>
+      <div><b id="ride-speed">0.0 km/h</b><span>Speed</span></div>
+      <div><b id="ride-avg">0.0 km/h</b><span>Average</span></div>
+    </div>
+    <div class="cta-row">
+      <button class="cta secondary" id="pause-ride">Pause</button>
+      <button class="cta" id="finish-ride">Finish &amp; download GPX</button>
+    </div>`;
   $('#pause-ride').onclick = () => {
     if (!state.ride) return;
     state.ride.paused = !state.ride.paused;
@@ -348,13 +830,296 @@ async function boot() {
     if (!state.ride.paused) tickRide(); else clearTimeout(state.ride._t);
   };
   $('#finish-ride').onclick = finishRide;
+}
+function tickRide() {
+  if (!state.ride) return;
+  const elapsed = Date.now() - state.ride.start - state.ride.pausedMs;
+  const s = Math.floor(elapsed / 1000);
+  const t = $('#ride-time');
+  if (t) t.textContent = `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  const d = $('#ride-dist');
+  if (d) d.textContent = `${state.ride.distKm.toFixed(2)} km`;
+  const hrs = elapsed / 3600000;
+  const sp = $('#ride-speed');
+  if (sp) sp.textContent = `${hrs > 0 ? (state.ride.distKm / hrs).toFixed(1) : '0.0'} km/h`;
+  const av = $('#ride-avg');
+  if (av) av.textContent = `${hrs > 0 ? (state.ride.distKm / hrs).toFixed(1) : '0.0'} km/h`;
+  if (!state.ride.paused) state.ride._t = setTimeout(tickRide, 1000);
+}
+function finishRide() {
+  const r = state.ride;
+  if (!r) return;
+  if (r.watchId != null && navigator.geolocation) navigator.geolocation.clearWatch(r.watchId);
+  clearTimeout(r._t);
+  const elapsedMin = Math.max(1, Math.round((Date.now() - r.start - r.pausedMs) / 60000));
+  const track = r.track.length ? r.track : [{ lat: state.userPos[1], lng: state.userPos[0], time: new Date().toISOString() }];
+  const gpx = trackToGpx(track, 'Cycling ride');
+  download(`ride-${new Date().toISOString().slice(0, 10)}.gpx`, gpx);
+  const avg = elapsedMin > 0 ? (r.distKm / (elapsedMin / 60)).toFixed(1) : '0.0';
+  state.ride = null;
+  $('#fab-compass').hidden = true;
+  $('#fab-record').hidden = true;
+  document.getElementById('record-dot')?.setAttribute('fill', '#c62828');
+  $('#sheet-content').innerHTML = `
+    <h2>Ride saved</h2>
+    <div class="ride-stats">
+      <div><b>${r.distKm.toFixed(2)} km</b><span>Distance</span></div>
+      <div><b>${elapsedMin} min</b><span>Time</span></div>
+      <div><b>${avg} km/h</b><span>Average</span></div>
+    </div>
+    <p class="hint">GPX downloaded. Share the summary, or save the GPX again.</p>
+    <div class="cta-row">
+      <button class="cta" id="share-ride">Share ride</button>
+      <button class="cta secondary" id="save-gpx-again">Save GPX</button>
+    </div>
+    <button class="link-btn" id="ride-done">Done</button>`;
+  setDetent('half');
+  $('#share-ride').onclick = async () => {
+    const text = `Cycling ride: ${r.distKm.toFixed(2)} km in ${elapsedMin} min (avg ${avg} km/h) — Cycling App Singapore`;
+    if (navigator.share) { try { await navigator.share({ title: 'Cycling ride', text }); } catch { /* dismissed */ } }
+    else { try { await navigator.clipboard.writeText(text); toast('Ride summary copied'); } catch { toast('Sharing not available'); } }
+  };
+  $('#save-gpx-again').onclick = () => download(`ride-${new Date().toISOString().slice(0, 10)}.gpx`, gpx);
+  $('#ride-done').onclick = () => renderPeek();
+}
+
+// ---------- FABs ----------
+function initFabs() {
+  document.body.classList.toggle('fabs-left', state.fabSide === 'left');
+  $('#fab-rain').addEventListener('click', () => {
+    const on = !state.rainOn;
+    setRainOverlay(on);
+    toast(on
+      ? (state.weather?.rain ? 'Rain zones on — coloured areas have showers' : 'Rain zones on — no showers right now')
+      : 'Rain zones off');
+  });
+  $('#fab-locate').addEventListener('click', () => {
+    if (state.follow) { stopFollow(); return; }
+    if (!navigator.geolocation) { toast('Geolocation is not available'); return; }
+    navigator.geolocation.getCurrentPosition((p) => {
+      state.userPos = [p.coords.longitude, p.coords.latitude];
+      startFollow();
+      if (map) map.flyTo({ center: state.userPos, zoom: Math.max(map.getZoom(), 14) });
+      updatePeek();
+    }, () => toast('Location permission was denied — turn on location access, then try again'), { enableHighAccuracy: true, timeout: 8000 });
+  });
+  $('#fab-compass').addEventListener('click', () => {
+    if (!map) return;
+    if (map.getBearing() !== 0) { map.rotateTo(0); toast('North up'); }
+    else if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition((p) => {
+        const heading = p.coords.heading;
+        if (heading != null) { map.rotateTo(heading); toast('Facing your heading'); }
+        else toast('No heading available yet — keep moving');
+      }, () => toast('No heading available'), { enableHighAccuracy: true });
+    }
+  });
+  $('#fab-record').addEventListener('click', () => {
+    if (state.ride) finishRide();
+    else startRide(null);
+  });
+}
+function startFollow() {
+  state.follow = true;
+  $('#fab-locate').classList.add('following');
+  $('#fab-locate').setAttribute('aria-label', 'Stop following my location');
+  if (navigator.geolocation) {
+    state.followWatch = navigator.geolocation.watchPosition((p) => {
+      const pos = [p.coords.longitude, p.coords.latitude];
+      state.userPos = pos;
+      setUserDot(pos);
+      if (map) map.panTo(pos, { animate: false });
+    }, () => {}, { enableHighAccuracy: true });
+  }
+  toast('Following your location');
+}
+function stopFollow() {
+  state.follow = false;
+  $('#fab-locate').classList.remove('following');
+  $('#fab-locate').setAttribute('aria-label', 'Locate me');
+  if (state.followWatch != null && navigator.geolocation) navigator.geolocation.clearWatch(state.followWatch);
+  state.followWatch = null;
+}
+function setUserDot(pos) {
+  if (!map || !map.getSource('user-src')) return;
+  map.getSource('user-src').setData({ type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: pos }, properties: {} }] });
+}
+
+// ---------- Top bar: theme, share, install, feedback, about ----------
+function themeIcon() {
+  $('#theme-toggle').innerHTML = state.theme === 'night' ? svg.sun : svg.moon;
+  $('#theme-toggle').setAttribute('aria-label', 'Switch theme');
+}
+function applyTheme() {
+  document.documentElement.dataset.theme = state.theme === 'night' ? 'night' : 'daylight';
+  themeIcon();
+  if (map) {
+    basemapFallbackTried = false;
+    map.setStyle(region.map.styles[state.theme]);
+    map.once('style.load', () => { addLayers(); restyleTheme(); });
+    armBasemapFallback();
+  }
+}
+function showInfoSheet(title, bodyHtml, detent = 'half') {
+  $('#sheet-content').innerHTML = `
+    <div class="sheet-head"><h2>${esc(title)}</h2><button class="close-x" id="info-close" aria-label="Close">×</button></div>
+    ${bodyHtml}`;
+  setDetent(detent);
+  $('#info-close').onclick = () => renderPeek();
+}
+function aboutHtml() {
+  const s = state.stats;
+  const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
+  return `<dl class="sheet-list">
+    <dt>Cycling App v0.2.0 — Singapore</dt>
+    <dd>Free, open-source, mobile-first cycling. Offline routing, NEA weather, GPX recording. No accounts, no tracking, no backend.</dd>
+    <dt>Data (live counts)</dt>
+    <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
+    <dd>Sources: NParks, LTA and NEA via data.gov.sg (Singapore Open Data Licence); OpenStreetMap contributors (ODbL); basemap © OpenFreeMap (CARTO basemap as fallback).</dd>
+    <dt>Is it free?</dt><dd>Yes — completely free, no ads, no sign-up.</dd>
+    <dt>Does it work offline?</dt><dd>Yes. Once loaded it caches the map, routing graph and network layers; route planning keeps working without a connection. Only live rain and weather need a connection.</dd>
+    <dt>Do I need a helmet?</dt><dd>Helmets are required by law when cycling on Singapore roads. The app prefers park connectors and shows a helmet reminder whenever a route uses roads.</dd>
+    <dt>How do I install it?</dt><dd>Open the site in your phone's browser and choose Add to Home Screen — the Share menu in Safari on iPhone, or the browser menu in Chrome on Android.</dd>
+  </dl>
+  <div class="setting-row"><span>Map controls position</span>
+    <span class="seg" role="group" aria-label="Map controls position">
+      <button id="fab-right" aria-pressed="${state.fabSide === 'right'}">Right</button>
+      <button id="fab-left" aria-pressed="${state.fabSide === 'left'}">Left</button>
+    </span>
+  </div>
+  <p class="hint">Data is refreshed from official sources on a weekly check (see the project's weekly data check). Search covers parks, PCN loops, bike racks and MRT stations.</p>`;
+}
+function feedbackHtml() {
+  return `<p class="hint">Tell us what would make the app better. Nothing is uploaded — this opens your mail app with your message, or you can copy it yourself.</p>
+  <textarea class="feedback" id="feedback-text" placeholder="What should we fix or add?" aria-label="Feedback message"></textarea>
+  <button class="cta" id="feedback-send">Send via email</button>
+  <button class="cta secondary" id="feedback-copy">Copy feedback</button>`;
+}
+function installHtml() {
+  return `<dl class="sheet-list">
+    <dt>Install Cycling App</dt>
+    <dd>Add it to your home screen and it runs full-screen and offline like a native app.</dd>
+    <dt>iPhone (Safari)</dt><dd>Tap Share, then “Add to Home Screen”.</dd>
+    <dt>Android (Chrome)</dt><dd>Tap the menu, then “Add to Home Screen” — or “Install app” when it appears.</dd>
+    <dt>Desktop</dt><dd>Use the install icon in your browser's address bar.</dd>
+  </dl>`;
+}
+function initTopBar() {
+  themeIcon();
+  $('#theme-toggle').onclick = () => {
+    state.theme = state.theme === 'night' ? 'daylight' : 'night';
+    localStorage.setItem('cycling-theme', state.theme);
+    applyTheme();
+  };
+  $('#share-btn').onclick = async () => {
+    const url = location.href;
+    if (navigator.share) {
+      try { await navigator.share({ title: 'Cycling App — Singapore', url }); } catch { /* dismissed */ }
+    } else {
+      try { await navigator.clipboard.writeText(url); toast('Link copied'); }
+      catch { toast('Copy this link: ' + url); }
+    }
+  };
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    state.deferredPrompt = e;
+    $('#install-btn').hidden = false;
+  });
+  window.addEventListener('appinstalled', () => { $('#install-btn').hidden = true; state.deferredPrompt = null; });
+  $('#install-btn').onclick = async () => {
+    if (state.deferredPrompt) {
+      state.deferredPrompt.prompt();
+      const choice = await state.deferredPrompt.userChoice.catch(() => null);
+      if (choice?.outcome === 'accepted') $('#install-btn').hidden = true;
+      state.deferredPrompt = null;
+    } else showInfoSheet('Install app', installHtml());
+  };
+  $('#feedback-btn').onclick = () => {
+    showInfoSheet('Feedback', feedbackHtml());
+    $('#feedback-send').onclick = () => {
+      const text = $('#feedback-text').value.trim() || 'Feedback for Cycling App';
+      location.href = `mailto:?subject=${encodeURIComponent('Cycling App feedback')}&body=${encodeURIComponent(text)}`;
+    };
+    $('#feedback-copy').onclick = async () => {
+      try { await navigator.clipboard.writeText($('#feedback-text').value); toast('Feedback copied'); }
+      catch { toast('Copy failed — select the text manually'); }
+    };
+  };
+  $('#about-btn').onclick = () => {
+    showInfoSheet('About', aboutHtml(), 'full');
+    const wire = (id, side) => {
+      const b = $(`#${id}`);
+      if (b) b.onclick = () => {
+        state.fabSide = side;
+        localStorage.setItem('cycling-fab-side', side);
+        document.body.classList.toggle('fabs-left', side === 'left');
+        $('#fab-right')?.setAttribute('aria-pressed', String(side === 'right'));
+        $('#fab-left')?.setAttribute('aria-pressed', String(side === 'left'));
+      };
+    };
+    wire('fab-right', 'right');
+    wire('fab-left', 'left');
+  };
+}
+
+// ---------- Boot ----------
+async function boot() {
+  document.documentElement.dataset.theme = state.theme === 'night' ? 'night' : 'daylight';
+  document.body.classList.toggle('fabs-left', state.fabSide === 'left');
+  try {
+    await waitForMapLibre();
+  } catch (e) {
+    $('#sheet-content').innerHTML = `<h2>Map could not load</h2><p>The map library failed to load. Check your connection and reload.</p>`;
+    return;
+  }
+  try {
+    state.data = await loadRegionData('sg');
+  } catch (e) {
+    $('#sheet-content').innerHTML = `<h2>Could not load Singapore data</h2><p>${esc(e.message)}</p>`;
+    return;
+  }
+  state.graph = state.data.graph ? buildContractedGraph(state.data.graph) : buildGraph(state.data);
+  state.index = searchIndex(state.data);
+  state.stats = layerStats(state.data);
+  state.funRides = curatedRoutes(state.data);
+  for (const loop of state.stats.loops) state.layers.loops[loop.name] = true;
+  initMap();
+  initSearch();
+  initSheet();
+  initLayersPanel();
+  initFabs();
+  initTopBar();
+  renderPeek();
+  initWeather();
+  // Long-press on touch devices (maplibre normalises mouse events only
+  // on desktop; touch needs its own handlers on the canvas).
+  const canvas = map.getCanvas();
+  let touchTimer = null, touchStart = null;
+  canvas.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) return;
+    touchStart = [e.touches[0].clientX, e.touches[0].clientY];
+    const t = e.touches[0];
+    touchTimer = setTimeout(() => {
+      const rect = canvas.getBoundingClientRect();
+      const pt = new maplibregl.Point(t.clientX - rect.left, t.clientY - rect.top);
+      dropPin([map.unproject(pt).lng, map.unproject(pt).lat]);
+    }, 600);
+  }, { passive: true });
+  canvas.addEventListener('touchmove', (e) => {
+    if (touchTimer && touchStart && Math.hypot(e.touches[0].clientX - touchStart[0], e.touches[0].clientY - touchStart[1]) > 10) {
+      clearTimeout(touchTimer); touchTimer = null;
+    }
+  }, { passive: true });
+  canvas.addEventListener('touchend', () => { clearTimeout(touchTimer); touchTimer = null; });
   if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition((p) => {
       state.userPos = [p.coords.longitude, p.coords.latitude];
+      setUserDot(state.userPos);
       updatePeek();
     }, () => {}, { timeout: 5000 });
   }
+  window.addEventListener('resize', () => { if (window.innerWidth > 560) setLayersOpen(true); });
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.1.1' };
+  window.__cyclingApp = { state, region, version: '0.2.0', map };
 }
 document.addEventListener('DOMContentLoaded', boot);

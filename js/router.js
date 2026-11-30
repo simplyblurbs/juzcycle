@@ -222,6 +222,43 @@ export function analyseRoute(nodes, coords, surfaces) {
   return { distanceKm: total, mixKm: mix, mixPct: pct };
 }
 
+// Turn-by-turn directions from a route polyline (v0.2). Pure geometry:
+// bearing changes at vertices become "Turn left/right" steps, with the
+// distance from the start and, when nameAt is supplied, the name of the
+// place the turn leads onto (e.g. a PCN loop name). Steps closer than
+// 150 m apart are merged so a winding path does not spam instructions.
+export function turnByTurn(coords, nameAt) {
+  if (!coords || coords.length < 2) return [];
+  const bearing = (a, b) => {
+    const dLng = (b[0] - a[0]) * Math.cos(((a[1] + b[1]) / 2 * Math.PI) / 180);
+    const dLat = b[1] - a[1];
+    return (Math.atan2(dLng, dLat) * 180) / Math.PI; // degrees, 0 = north
+  };
+  const norm = (d) => ((d + 540) % 360) - 180;
+  const steps = [{ km: 0, text: 'Start — head out on the route' }];
+  let prevBearing = null, prevPoint = coords[0], legKm = 0, totalKm = 0;
+  let lastStepKm = 0;
+  for (let i = 1; i < coords.length; i++) {
+    const km = haversineKm(prevPoint, coords[i]);
+    totalKm += km; legKm += km;
+    if (legKm < 0.05) continue; // ignore sub-50 m jitter legs
+    const b = bearing(prevPoint, coords[i]);
+    if (prevBearing != null) {
+      const change = norm(b - prevBearing);
+      if (Math.abs(change) > 35 && totalKm - lastStepKm >= 0.15) {
+        const dir = change > 0 ? 'right' : 'left';
+        const sharp = Math.abs(change) > 120 ? 'Sharp turn' : Math.abs(change) > 70 ? 'Turn' : 'Bear';
+        const name = nameAt ? nameAt(coords[i]) : null;
+        steps.push({ km: totalKm, text: `${sharp} ${dir}${name ? ` onto ${name}` : ''} — ${totalKm.toFixed(1)} km in` });
+        lastStepKm = totalKm;
+      }
+    }
+    prevBearing = b; prevPoint = coords[i]; legKm = 0;
+  }
+  steps.push({ km: totalKm, text: `Arrive — ${totalKm.toFixed(1)} km total` });
+  return steps;
+}
+
 export function routeAllProfiles(nodes, from, to, profiles, speedsKmh) {
   const s = nearestNode(nodes, from), g = nearestNode(nodes, to);
   const out = {};
