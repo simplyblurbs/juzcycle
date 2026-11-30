@@ -1,10 +1,10 @@
-# Cycling App — Singapore (v0.2.0)
+# Cycling App — Singapore (v0.2.1)
 
 Free, open-source, mobile-first cycling for Singapore. Zero backend,
 offline-capable PWA, MapLibre GL JS (vendored locally) + vanilla JS.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.2.0-blue)
+![Version](https://img.shields.io/badge/version-v0.2.1-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -123,6 +123,17 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.2.1 release notes
+
+- **Planned route is now visible.** Showing routes used to open the
+  sheet at full height, covering the whole map — the highlighted route
+  was drawn but hidden behind it. Routes now open at half detent and
+  the map fits the selected route into the visible area above the
+  sheet (same when switching route cards and during the ride HUD). The
+  selected route is also unmistakable now: thick vivid-violet line
+  with a white casing, instead of a thin dark-green line that vanished
+  into the PCN; unselected routes are thin dim grey.
 
 ## v0.2.0 release notes
 
