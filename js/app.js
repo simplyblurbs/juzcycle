@@ -12,7 +12,7 @@ import { getWeather, weatherPillText, rainAlertForRoute, uvWord, pm25Word, sever
 import { trackToGpx, routeToGpx, download } from './gpx.js';
 import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking, speak } from './voice.js';
 import { createRerouteTracker, isAutoRerouteOn, setAutoRerouteOn } from './reroute.js';
-import { createAddressSearch, dedupeAgainstLocal, ADDRESS_MIN_CHARS, ADDRESS_DEBOUNCE_MS } from './address.js';
+import { createCombinedAddressSearch, dedupeAgainstLocal, ADDRESS_MIN_CHARS, ADDRESS_DEBOUNCE_MS } from './address.js';
 
 const region = getRegion('sg');
 const $ = (s) => document.querySelector(s);
@@ -29,9 +29,17 @@ const state = {
   // separate from the local index so local hits always render first.
   addressResults: [], addressQuery: '',
 };
-const addressSearch = createAddressSearch({
-  baseUrl: region.search.photonBase, bbox: region.search.bbox, limit: region.search.limit,
-});
+const addressSearch = (() => {
+  // OneMap proxy URL: config first. A ?onemapProxy= URL parameter
+  // overrides it — a harness/testing seam, so the browser check can
+  // point search at a mocked proxy without editing config. Harmless
+  // in production: the URL is not a secret, and an empty value just
+  // disables OneMap (Photon-only, exactly v0.4.0).
+  const onemapProxyUrl = new URLSearchParams(location.search).get('onemapProxy') || region.search.onemapProxy || '';
+  return createCombinedAddressSearch({
+    onemapBase: onemapProxyUrl, photonBase: region.search.photonBase, bbox: region.search.bbox, limit: region.search.limit,
+  });
+})();
 let map = null;
 let toastTimer = null;
 
@@ -354,10 +362,11 @@ function updateRainCaption() {
   cap.hidden = false;
 }
 
-// ---------- Search (local index first + Photon addresses, v0.4.0) ----------
-// Local hits render instantly and unchanged. Photon (keyless, optional)
-// appends below in its own "Addresses" group, debounced, min 3 chars;
-// any Photon failure silently leaves local-only results.
+// ---------- Search (local first + OneMap, then Photon, v0.5.0) ----------
+// Local hits render instantly and unchanged. OneMap (official SLA data,
+// via the Cloudflare Worker proxy when configured) comes first among
+// address results, Photon second; any remote failure silently leaves
+// local-only results.
 function dedupeHits(items) {
   const seen = new Set();
   return items.filter((i) => {
@@ -1198,11 +1207,11 @@ function aboutHtml() {
   const s = state.stats;
   const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
   return `<dl class="sheet-list">
-    <dt>Cycling App v0.4.0 — Singapore</dt>
-    <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording, Singapore address search. No accounts, no tracking, no backend.</dd>
+    <dt>Cycling App v0.5.0 — Singapore</dt>
+    <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording, Singapore address search. No accounts, no tracking. Address search goes through a small proxy (OneMap) only when configured — otherwise it is keyless Photon — and typed searches carry no identity either way.</dd>
     <dt>Data (live counts)</dt>
     <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
-    <dd>Sources: NParks, LTA and NEA via data.gov.sg (Singapore Open Data Licence); OpenStreetMap contributors (ODbL); basemap © OpenFreeMap (CARTO basemap as fallback). Address search: Photon (komoot), built on OpenStreetMap data — typed searches are sent to photon.komoot.io with no account or identity attached.</dd>
+    <dd>Sources: NParks, LTA and NEA via data.gov.sg (Singapore Open Data Licence); OpenStreetMap contributors (ODbL); basemap © OpenFreeMap (CARTO basemap as fallback). Address search: OneMap (Singapore Land Authority) via a Cloudflare Worker proxy when configured, else Photon (komoot), built on OpenStreetMap data — typed searches are sent to the proxy or photon.komoot.io with no account or identity attached.</dd>
     <dt>Is it free?</dt><dd>Yes — completely free, no ads, no sign-up.</dd>
     <dt>Does it work offline?</dt><dd>Yes. Once loaded it caches the map, routing graph and network layers; route planning keeps working without a connection. Only live rain, weather and address search need a connection.</dd>
     <dt>Do I need a helmet?</dt><dd>Helmets are required by law when cycling on Singapore roads. The app prefers park connectors and shows a helmet reminder whenever a route uses roads.</dd>
@@ -1347,6 +1356,6 @@ async function boot() {
   }
   window.addEventListener('resize', () => { if (window.innerWidth > 560) setLayersOpen(true); });
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.4.0', map };
+  window.__cyclingApp = { state, region, version: '0.5.0', map };
 }
 document.addEventListener('DOMContentLoaded', boot);
