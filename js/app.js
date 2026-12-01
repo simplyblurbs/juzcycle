@@ -12,6 +12,7 @@ import { getWeather, weatherPillText, rainAlertForRoute, uvWord, pm25Word, sever
 import { trackToGpx, routeToGpx, download } from './gpx.js';
 import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking, speak } from './voice.js';
 import { createRerouteTracker, isAutoRerouteOn, setAutoRerouteOn } from './reroute.js';
+import { createAddressSearch, dedupeAgainstLocal, ADDRESS_MIN_CHARS, ADDRESS_DEBOUNCE_MS } from './address.js';
 
 const region = getRegion('sg');
 const $ = (s) => document.querySelector(s);
@@ -24,7 +25,13 @@ const state = {
   ride: null, rainOn: false, follow: false, followWatch: null, pin: null,
   highlightedRide: null, deferredPrompt: null,
   fabSide: localStorage.getItem('cycling-fab-side') || 'right',
+  // Address search (v0.4.0): Photon results for the current query, kept
+  // separate from the local index so local hits always render first.
+  addressResults: [], addressQuery: '',
 };
+const addressSearch = createAddressSearch({
+  baseUrl: region.search.photonBase, bbox: region.search.bbox, limit: region.search.limit,
+});
 let map = null;
 let toastTimer = null;
 
@@ -347,7 +354,10 @@ function updateRainCaption() {
   cap.hidden = false;
 }
 
-// ---------- Search (local index only — no address search in v0.2) ----------
+// ---------- Search (local index first + Photon addresses, v0.4.0) ----------
+// Local hits render instantly and unchanged. Photon (keyless, optional)
+// appends below in its own "Addresses" group, debounced, min 3 chars;
+// any Photon failure silently leaves local-only results.
 function dedupeHits(items) {
   const seen = new Set();
   return items.filter((i) => {
@@ -356,25 +366,45 @@ function dedupeHits(items) {
     seen.add(k); return true;
   });
 }
+function suggItemHtml(h) {
+  return `<li tabindex="0" data-name="${esc(h.name)}" data-kind="${esc(h.kind)}">${esc(h.name)}<span class="kind">${esc(h.kind)}</span></li>`;
+}
 function initSearch() {
   const input = $('#search-input'), list = $('#suggestions');
+  let addressTimer = null;
   const render = (q) => {
     const query = q.trim().toLowerCase();
     if (!query) { list.hidden = true; list.innerHTML = ''; return; }
     const hits = dedupeHits(state.index.filter((i) => i.name.toLowerCase().includes(query))).slice(0, 8);
-    if (!hits.length) { list.hidden = true; return; }
-    list.innerHTML = hits.map((h) => `<li tabindex="0" data-name="${esc(h.name)}" data-kind="${esc(h.kind)}">${esc(h.name)}<span class="kind">${esc(h.kind)}</span></li>`).join('');
+    const addr = state.addressQuery === query ? state.addressResults : [];
+    if (!hits.length && !addr.length) { list.hidden = true; return; }
+    list.innerHTML = hits.map(suggItemHtml).join('')
+      + (addr.length ? `<li class="sugg-group" aria-hidden="true">Addresses</li>` + addr.map(suggItemHtml).join('') : '');
     list.hidden = false;
-    list.querySelectorAll('li').forEach((li) => li.addEventListener('click', () => {
-      const item = state.index.find((i) => i.name === li.dataset.name && i.kind === li.dataset.kind);
+    list.querySelectorAll('li[data-name]').forEach((li) => li.addEventListener('click', () => {
+      const item = state.index.find((i) => i.name === li.dataset.name && i.kind === li.dataset.kind)
+        || state.addressResults.find((i) => i.name === li.dataset.name && i.kind === 'Address');
       if (item) pickSearch(item);
     }));
   };
-  input.addEventListener('input', () => render(input.value));
+  const scheduleAddress = (q) => {
+    clearTimeout(addressTimer);
+    if (q.trim().length < ADDRESS_MIN_CHARS) { state.addressResults = []; state.addressQuery = ''; return; }
+    addressTimer = setTimeout(async () => {
+      const results = dedupeAgainstLocal(await addressSearch.search(q), state.index);
+      // Only keep them if the input still shows this query — a stale
+      // response must never overwrite results for newer typing.
+      if (input.value.trim().toLowerCase() !== q.trim().toLowerCase()) return;
+      state.addressResults = results;
+      state.addressQuery = q.trim().toLowerCase();
+      render(input.value);
+    }, ADDRESS_DEBOUNCE_MS);
+  };
+  input.addEventListener('input', () => { render(input.value); scheduleAddress(input.value); });
   input.addEventListener('focus', () => render(input.value));
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
-      const first = list.querySelector('li');
+      const first = list.querySelector('li[data-name]');
       if (first) first.click();
     }
   });
@@ -618,7 +648,7 @@ function renderPlanView(dest) {
     ${planInputHtml('plan-from', 'Start — My location', 'My location', 'from')}
     <button class="plan-swap" id="plan-swap" aria-label="Swap start and destination">⇅</button>
     ${planInputHtml('plan-to', 'Destination', toName, 'to')}
-    <p class="hint">Search parks, PCN, bike racks &amp; MRT · or tap the map · use My location for your current position.</p>
+    <p class="hint">Search addresses, parks, PCN, bike racks &amp; MRT · or tap the map · use My location for your current position.</p>
     <button class="cta" id="show-routes">Show routes</button>
     <div id="plan-results"></div>`;
   setDetent('full');
@@ -627,20 +657,37 @@ function renderPlanView(dest) {
   let fromCoords = state.userPos, toCoords = dest?.coords || null;
   const attachSuggest = (input, suggId, onPick) => {
     const list = $(`#${suggId}`);
+    let addrItems = [], addrQuery = '', addrTimer = null;
     const render = () => {
       const q = input.value.trim().toLowerCase();
       const base = q === '' || q === 'my location' ? [] : dedupeHits(state.index.filter((i) => i.name.toLowerCase().includes(q))).slice(0, 6);
       const items = input === fromInput && q === '' ? [{ name: 'My location', kind: 'Location', coords: state.userPos }] : base;
-      if (!items.length) { list.hidden = true; return; }
-      list.innerHTML = items.map((h) => `<li tabindex="0" data-name="${esc(h.name)}">${esc(h.name)}<span class="kind">${esc(h.kind)}</span></li>`).join('');
+      const addr = addrQuery === q ? addrItems : [];
+      if (!items.length && !addr.length) { list.hidden = true; return; }
+      list.innerHTML = items.map(suggItemHtml).join('')
+        + (addr.length ? `<li class="sugg-group" aria-hidden="true">Addresses</li>` + addr.map(suggItemHtml).join('') : '');
       list.hidden = false;
-      list.querySelectorAll('li').forEach((li) => li.addEventListener('click', () => {
-        const item = items.find((i) => i.name === li.dataset.name) || state.index.find((i) => i.name === li.dataset.name);
+      list.querySelectorAll('li[data-name]').forEach((li) => li.addEventListener('click', () => {
+        const item = items.find((i) => i.name === li.dataset.name)
+          || addrItems.find((i) => i.name === li.dataset.name)
+          || state.index.find((i) => i.name === li.dataset.name);
         list.hidden = true;
         if (item) { input.value = item.name; onPick(item); }
       }));
     };
-    input.addEventListener('input', render);
+    const scheduleAddress = () => {
+      clearTimeout(addrTimer);
+      const q = input.value.trim();
+      if (q.length < ADDRESS_MIN_CHARS || q.toLowerCase() === 'my location') { addrItems = []; addrQuery = ''; return; }
+      addrTimer = setTimeout(async () => {
+        const results = dedupeAgainstLocal(await addressSearch.search(q), state.index);
+        if (input.value.trim().toLowerCase() !== q.toLowerCase()) return;
+        addrItems = results;
+        addrQuery = q.toLowerCase();
+        render();
+      }, ADDRESS_DEBOUNCE_MS);
+    };
+    input.addEventListener('input', () => { render(); scheduleAddress(); });
     input.addEventListener('focus', render);
   };
   attachSuggest(fromInput, 'plan-from-sugg', (item) => { fromCoords = item.coords; });
@@ -1151,13 +1198,13 @@ function aboutHtml() {
   const s = state.stats;
   const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
   return `<dl class="sheet-list">
-    <dt>Cycling App v0.3.0 — Singapore</dt>
-    <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording. No accounts, no tracking, no backend.</dd>
+    <dt>Cycling App v0.4.0 — Singapore</dt>
+    <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording, Singapore address search. No accounts, no tracking, no backend.</dd>
     <dt>Data (live counts)</dt>
     <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
-    <dd>Sources: NParks, LTA and NEA via data.gov.sg (Singapore Open Data Licence); OpenStreetMap contributors (ODbL); basemap © OpenFreeMap (CARTO basemap as fallback).</dd>
+    <dd>Sources: NParks, LTA and NEA via data.gov.sg (Singapore Open Data Licence); OpenStreetMap contributors (ODbL); basemap © OpenFreeMap (CARTO basemap as fallback). Address search: Photon (komoot), built on OpenStreetMap data — typed searches are sent to photon.komoot.io with no account or identity attached.</dd>
     <dt>Is it free?</dt><dd>Yes — completely free, no ads, no sign-up.</dd>
-    <dt>Does it work offline?</dt><dd>Yes. Once loaded it caches the map, routing graph and network layers; route planning keeps working without a connection. Only live rain and weather need a connection.</dd>
+    <dt>Does it work offline?</dt><dd>Yes. Once loaded it caches the map, routing graph and network layers; route planning keeps working without a connection. Only live rain, weather and address search need a connection.</dd>
     <dt>Do I need a helmet?</dt><dd>Helmets are required by law when cycling on Singapore roads. The app prefers park connectors and shows a helmet reminder whenever a route uses roads.</dd>
     <dt>How do I install it?</dt><dd>Open the site in your phone's browser and choose Add to Home Screen — the Share menu in Safari on iPhone, or the browser menu in Chrome on Android.</dd>
   </dl>
@@ -1167,7 +1214,7 @@ function aboutHtml() {
       <button id="fab-left" aria-pressed="${state.fabSide === 'left'}">Left</button>
     </span>
   </div>
-  <p class="hint">Data is refreshed from official sources on a weekly check (see the project's weekly data check). Search covers parks, PCN loops, bike racks and MRT stations.</p>`;
+  <p class="hint">Data is refreshed from official sources on a weekly check (see the project's weekly data check). Search covers Singapore addresses and postcodes, parks, PCN loops, bike racks and MRT stations.</p>`;
 }
 function feedbackHtml() {
   return `<p class="hint">Tell us what would make the app better. Nothing is uploaded — this opens your mail app with your message, or you can copy it yourself.</p>
@@ -1300,6 +1347,6 @@ async function boot() {
   }
   window.addEventListener('resize', () => { if (window.innerWidth > 560) setLayersOpen(true); });
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.3.0', map };
+  window.__cyclingApp = { state, region, version: '0.4.0', map };
 }
 document.addEventListener('DOMContentLoaded', boot);
