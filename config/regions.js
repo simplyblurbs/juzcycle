@@ -84,6 +84,18 @@ export const REGIONS = {
       },
       cyclingSpeedKmh: { offroad: 16, cycleway: 18, onroad: 22 },
     },
+    search: {
+      // Address search (v0.4.0): Photon, keyless — a second source
+      // behind the local index. One constant to swap: point photonBase
+      // at a self-hosted Photon and nothing else changes. The public
+      // demo server is fair-use with no availability guarantee, so the
+      // app treats it as optional — local results always work alone.
+      photonBase: 'https://photon.komoot.io/api',
+      bbox: [103.6, 1.22, 104.1, 1.48], // [west, south, east, north]
+      minChars: 3,
+      limit: 5,
+      debounceMs: 300,
+    },
   },
 };
 
