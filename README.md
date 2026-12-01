@@ -1,10 +1,10 @@
-# Cycling App — Singapore (v0.3.0)
+# Cycling App — Singapore (v0.4.0)
 
 Free, open-source, mobile-first cycling for Singapore. Zero backend,
 offline-capable PWA, MapLibre GL JS (vendored locally) + vanilla JS.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.3.0-blue)
+![Version](https://img.shields.io/badge/version-v0.4.0-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -29,10 +29,15 @@ offline-capable PWA, MapLibre GL JS (vendored locally) + vanilla JS.
   in the dock together with the full-width **Plan a ride** button and
   the **Record a ride** link (suggestions open upward, over the map),
   so a first-time user sees one search-and-ride cluster instead of
-  controls scattered across top, bottom and sheet. Search covers parks
-  / PCN / racks / MRT only (185 MRT stations); address search is
-  deferred (OneMap now requires token authentication and this app has
-  no backend to hold one — see Known limitations).
+  controls scattered across top, bottom and sheet. Search covers
+  Singapore addresses and postcodes as well as parks / PCN / racks /
+  MRT (185 MRT stations): local places show instantly, and address
+  results from Photon (keyless, OpenStreetMap data) append below in
+  their own group. Photon is an optional second source — if it is
+  offline or throttled, search simply falls back to local places
+  only, exactly as before. OneMap is still not used: its search API
+  requires token authentication and this app has no backend to hold
+  one — see Known limitations.
 - **Map Layers panel** (left) — collapsible card with a master
   **All Paths** switch that genuinely turns every path layer off and
   back on, per-loop toggles with live km, Rail Corridor, cycling
@@ -123,6 +128,26 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.4.0 release notes
+
+- **Singapore address + postcode search.** Search now covers any
+  Singapore address or postcode, not just cycling places. Local
+  places (parks / PCN / racks / MRT) still show instantly and first;
+  address results from Photon — a keyless geocoder built on
+  OpenStreetMap data — append below in their own "Addresses" group
+  (e.g. "333 Orchard Road · 238867 · Orchard"). It works in the dock
+  search and in the Plan view From/To fields, and tapping an address
+  routes to it like any other place. Photon is a free demo server
+  with no availability guarantee, so it is strictly optional:
+  debounced, 3-second timeout, 30-second back-off after throttling,
+  in-memory cache, stale responses ignored, and every failure falls
+  back silently to local-only search. No API key, no account, and
+  typed searches are sent to photon.komoot.io with no identity
+  attached. The server address is one constant in
+  `config/regions.js`, so swapping in a self-hosted Photon later is
+  a one-line change. OneMap is still not used (token auth, no
+  backend to hold one).
 
 ## v0.3.0 release notes
 
@@ -233,11 +258,15 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
    circles, not true park boundaries.
 4. **No Diversions row** in the Layers panel — no closure/diversion
    dataset is shipped; the row appears only when closures exist.
-5. **Address search is not included.** OneMap's search API now
-   requires token authentication (the old no-auth endpoint is dead),
-   and a token cannot go in client-side code or be held by a
-   zero-backend static site. Options for later: a backend proxy, a
-   bundled offline address dataset, or a per-user token.
+5. **Address search uses Photon's free demo server** (komoot), which
+   carries no availability guarantee and throttles heavy use. The app
+   treats it as optional — if Photon is unreachable, search falls
+   back to local places only. OneMap is still not used: its search
+   API requires token authentication (the old no-auth endpoint is
+   dead), and a token cannot go in client-side code or be held by a
+   zero-backend static site. If the app grows, the fix is a
+   Singapore-only self-hosted Photon (one-line change in
+   `config/regions.js`).
 6. **The v0.1 starter `onroad.connectors.geojson`** remains on
    GitHub unreferenced (snapshot push cannot delete files); it is
    retired locally — the OSM graph carries every on-road connection.

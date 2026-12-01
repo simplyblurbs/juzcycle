@@ -1,6 +1,6 @@
 # Attribution
 
-Cycling App v0.2 is free, open-source software (MIT). It stands on the
+Cycling App v0.4.0 is free, open-source software (MIT). It stands on the
 following work — please keep these credits in any fork or redistribution.
 
 ## Map & geospatial data
@@ -12,6 +12,11 @@ following work — please keep these credits in any fork or redistribution.
   parks & nature reserves, Rail Corridor), LTA (cycling paths, bike
   parking), NEA (2-hour weather forecast, air temperature, PM2.5,
   UV index). Used via the public data.gov.sg APIs; no API key required.
+- **Photon (komoot)** — address search. Free public demo API built on
+  OpenStreetMap data (ODbL); no API key required. Typed searches are
+  sent to photon.komoot.io with no account or identity attached. The
+  demo server is fair-use with no availability guarantee; if it is
+  unreachable the app falls back to its local search only.
 
 ## Basemap
 
