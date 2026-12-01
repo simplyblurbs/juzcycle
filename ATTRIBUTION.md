@@ -1,6 +1,6 @@
 # Attribution
 
-Cycling App v0.4.0 is free, open-source software (MIT). It stands on the
+Cycling App v0.5.0 is free, open-source software (MIT). It stands on the
 following work — please keep these credits in any fork or redistribution.
 
 ## Map & geospatial data
@@ -17,6 +17,14 @@ following work — please keep these credits in any fork or redistribution.
   sent to photon.komoot.io with no account or identity attached. The
   demo server is fair-use with no availability guarantee; if it is
   unreachable the app falls back to its local search only.
+- **OneMap (Singapore Land Authority)** — address search, when
+  configured. The official, authoritative Singapore address data
+  (Singapore Open Data Licence). The app calls OneMap through a small
+  Cloudflare Worker proxy (`workers/onemap-proxy/`) that holds the
+  OneMap token server-side and refreshes it before it expires; the
+  token never reaches the browser. Typed searches sent to the proxy
+  carry no account or identity. When the proxy is not configured,
+  address search uses Photon (above) instead.
 
 ## Basemap
 

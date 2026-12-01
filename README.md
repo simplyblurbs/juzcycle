@@ -1,10 +1,12 @@
-# Cycling App — Singapore (v0.4.0)
+# Cycling App — Singapore (v0.5.0)
 
-Free, open-source, mobile-first cycling for Singapore. Zero backend,
-offline-capable PWA, MapLibre GL JS (vendored locally) + vanilla JS.
+Free, open-source, mobile-first cycling for Singapore. Offline-capable
+PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
+is an optional, tiny Cloudflare Worker proxy for OneMap address
+search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.4.0-blue)
+![Version](https://img.shields.io/badge/version-v0.5.0-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -33,11 +35,16 @@ offline-capable PWA, MapLibre GL JS (vendored locally) + vanilla JS.
   Singapore addresses and postcodes as well as parks / PCN / racks /
   MRT (185 MRT stations): local places show instantly, and address
   results from Photon (keyless, OpenStreetMap data) append below in
-  their own group. Photon is an optional second source — if it is
-  offline or throttled, search simply falls back to local places
-  only, exactly as before. OneMap is still not used: its search API
-  requires token authentication and this app has no backend to hold
-  one — see Known limitations.
+  their own group. When OneMap is configured, its results — official
+  SLA data, exact — come first among address results and Photon is
+  the fallback. Photon and OneMap are both optional sources: if
+  either is offline or throttled, search simply falls back, first to
+  the other source, then to local places only, exactly as before.
+  OneMap needs a token, so it is reached through a small Cloudflare
+  Worker proxy (`workers/onemap-proxy/`) that holds the token
+  server-side and refreshes it before it expires; the token never
+  reaches the browser. With no proxy configured (`search.onemapProxy`
+  empty in `config/regions.js`), the app behaves exactly as v0.4.0.
 - **Map Layers panel** (left) — collapsible card with a master
   **All Paths** switch that genuinely turns every path layer off and
   back on, per-loop toggles with live km, Rail Corridor, cycling
@@ -128,6 +135,26 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.5.0 release notes
+
+- **OneMap address search via a Cloudflare Worker proxy.** OneMap
+  (Singapore Land Authority) is the best Singapore address source —
+  official, exact, and free — but its search API needs a token that
+  must never go in client-side code. New `workers/onemap-proxy/`
+  (plain JavaScript, no build step) holds the OneMap login as
+  `wrangler secret`s, fetches a 3-day token, caches it, refreshes it
+  proactively when under 1 hour is left, and retries once after a
+  401. It exposes one endpoint, `GET /search?q=...&limit=5`, and
+  returns slimmed results. The app calls it first among address
+  sources (local places still first and instant); Photon stays as
+  the fallback, and local-only search is the last resort — any
+  failure anywhere is silent, never an error. `search.onemapProxy`
+  in `config/regions.js` is `''` by default, which disables OneMap
+  entirely: until the Worker is deployed and the URL is filled in,
+  the app behaves exactly as v0.4.0. Deploy steps, secrets commands
+  and the cost note ($0 — OneMap free, Workers free tier 100,000
+  requests/day) are in `workers/onemap-proxy/README.md`.
 
 ## v0.4.0 release notes
 
@@ -258,15 +285,15 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
    circles, not true park boundaries.
 4. **No Diversions row** in the Layers panel — no closure/diversion
    dataset is shipped; the row appears only when closures exist.
-5. **Address search uses Photon's free demo server** (komoot), which
-   carries no availability guarantee and throttles heavy use. The app
-   treats it as optional — if Photon is unreachable, search falls
-   back to local places only. OneMap is still not used: its search
-   API requires token authentication (the old no-auth endpoint is
-   dead), and a token cannot go in client-side code or be held by a
-   zero-backend static site. If the app grows, the fix is a
-   Singapore-only self-hosted Photon (one-line change in
-   `config/regions.js`).
+5. **Address search uses Photon's free demo server** (komoot) as a
+   fallback, which carries no availability guarantee and throttles
+   heavy use. The app treats it as optional — if Photon is
+   unreachable, search falls back to local places only (or to OneMap
+   first, when the proxy is configured). OneMap itself is reached
+   through the Cloudflare Worker proxy in `workers/onemap-proxy/`;
+   the proxy is free (Workers free tier) and the token never reaches
+   the browser. Until the proxy is deployed and
+   `search.onemapProxy` is filled in, OneMap stays disabled.
 6. **The v0.1 starter `onroad.connectors.geojson`** remains on
    GitHub unreferenced (snapshot push cannot delete files); it is
    retired locally — the OSM graph carries every on-road connection.
