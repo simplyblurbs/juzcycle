@@ -51,6 +51,8 @@ button{font:inherit;cursor:pointer}
 .suggestions[hidden]{display:none}
 .suggestions li{padding:10px 8px;border-radius:10px;cursor:pointer}
 .suggestions li:hover,.suggestions li:focus{background:var(--chip)}
+.suggestions .sugg-group{padding:10px 8px 2px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);cursor:default}
+.suggestions .sugg-group:hover{background:transparent}
 .suggestions .kind{color:var(--muted);font-size:12px;margin-left:6px}
 
 /* Map Layers panel — collapsible card, left side */
