@@ -85,12 +85,20 @@ export const REGIONS = {
       cyclingSpeedKmh: { offroad: 16, cycleway: 18, onroad: 22 },
     },
     search: {
-      // Address search (v0.4.0): Photon, keyless — a second source
-      // behind the local index. One constant to swap: point photonBase
-      // at a self-hosted Photon and nothing else changes. The public
-      // demo server is fair-use with no availability guarantee, so the
-      // app treats it as optional — local results always work alone.
+      // Address search: local index first, then OneMap (v0.5.0, when
+      // configured) then Photon (v0.4.0). Photon is keyless — one
+      // constant to swap: point photonBase at a self-hosted Photon
+      // and nothing else changes. The public demo server is fair-use
+      // with no availability guarantee, so the app treats it as
+      // optional — local results always work alone.
       photonBase: 'https://photon.komoot.io/api',
+      // OneMap (SLA) via the Cloudflare Worker proxy in
+      // workers/onemap-proxy/, which holds the OneMap token
+      // server-side and refreshes it before it expires. Empty string
+      // = OneMap disabled — the app then behaves exactly as v0.4.0
+      // (local first, Photon second). Fill in the Worker URL after
+      // deployment; the app handles '' gracefully, with no errors.
+      onemapProxy: 'https://juzcycle-onemap.simplyblurbs.workers.dev',
       bbox: [103.6, 1.22, 104.1, 1.48], // [west, south, east, north]
       minChars: 3,
       limit: 5,
