@@ -1,4 +1,4 @@
-// v0.4.0 headless browser check — mobile 390x844 + desktop 1280x800.
+// v0.5.0 headless browser check — mobile 390x844 + desktop 1280x800.
 // Requires Playwright Chromium (playwright-core):  npm i -D playwright-core
 // Run: node tests/verify-browser.mjs   (serves the app on :8123 first)
 // Exits 2 if Playwright is not installed (check not run, not passed).
@@ -55,7 +55,9 @@ const tileJson = { body: JSON.stringify({ tilejson: '2.2.0', tiles: ['https://ti
 let fail = 0;
 const browser = await chromium.launch(CHROME ? { executablePath: CHROME, args: ['--no-sandbox'] } : { args: ['--no-sandbox'] });
 
-async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock', photonMode = 'mock' } = {}) {
+const appUrl = (withOnemap) => withOnemap ? 'http://localhost:8123/?onemapProxy=https://onemap.test' : 'http://localhost:8123/';
+
+async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock', photonMode = 'mock', onemapMode = 'mock' } = {}) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, permissions: ['geolocation'] });
   const page = await ctx.newPage();
   await page.addInitScript(() => {
@@ -140,6 +142,21 @@ async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock', photon
     if (photonMode === 'fail') return r.abort();
     return r.fulfill({ body: JSON.stringify(photonFixture), contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' } });
   });
+  // OneMap via the Cloudflare Worker proxy (v0.5.0, harness only — the
+  // proxy URL comes from the ?onemapProxy= testing seam in js/app.js).
+  // The mock returns the proxy's slim format. ION Orchard is deliberately
+  // absent from the Photon fixture so source ordering is observable;
+  // 333 Orchard Road is in BOTH fixtures so the merge dedupe is too.
+  const onemapFixture = { results: [
+    { name: 'ION ORCHARD', address: '2 ORCHARD TURN SINGAPORE 238801', road: 'ORCHARD TURN', postcode: '238801', lat: 1.304, lon: 103.8317 },
+    { name: '333 ORCHARD ROAD', address: '333 ORCHARD ROAD SINGAPORE 238867', road: 'ORCHARD ROAD', postcode: '238867', lat: 1.3019079, lon: 103.8359161 },
+  ] };
+  if (onemapMode !== 'off') {
+    await page.route('**/onemap.test/**', (r) => {
+      if (onemapMode === 'fail') return r.abort();
+      return r.fulfill({ body: JSON.stringify(onemapFixture), contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' } });
+    });
+  }
   return { ctx, page, errors };
 }
 
@@ -148,7 +165,7 @@ const ok = (label, n, c, extra = '') => { console.log(c ? `PASS  [${label}] ${n}
 try {
   for (const [label, w, h] of [['mobile', 390, 844], ['desktop', 1280, 800]]) {
     const { ctx, page, errors } = await newPage(label, w, h);
-    await page.goto('http://localhost:8123/', { waitUntil: 'networkidle', timeout: 60000 });
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
     await page.waitForTimeout(4000);
     await page.screenshot({ path: path.join(shotsDir, `${label}-load.png`) });
     const state = await page.evaluate(() => {
@@ -198,7 +215,7 @@ try {
       };
     });
     console.log(`\n[${label} ${w}x${h}]`, JSON.stringify(state, null, 2));
-    ok(label, 'app booted v0.4.0', state?.version === '0.4.0');
+    ok(label, 'app booted v0.5.0', state?.version === '0.5.0');
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);

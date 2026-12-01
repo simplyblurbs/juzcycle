@@ -254,6 +254,147 @@ const { createAddressSearch, formatPhotonLabel, isSingaporeFeature, parsePhotonF
   const s5 = createAddressSearch({ fetchImpl: async () => { throw new Error('offline'); } });
   check('rejected Photon fetch (offline) resolves to []', (await s5.search('orchard')).length === 0);
 }
+
+// OneMap via the Cloudflare Worker proxy (v0.5.0, Juz 2026-12-01):
+// official SLA address data, free, token held server-side by the
+// proxy and refreshed before it expires. The app calls the proxy
+// first among address sources; Photon is the fallback; local-only is
+// the last resort. Empty proxy URL = OneMap disabled, exactly v0.4.0.
+const workerJs = read('workers/onemap-proxy/worker.js');
+check('OneMap proxy URL is one config constant, set to the deployed Worker', regionCfg.includes("onemapProxy: 'https://juzcycle-onemap.simplyblurbs.workers.dev'"));
+check('worker files exist (worker.js, wrangler.toml, README.md)',
+  fs.existsSync(path.join(root, 'workers/onemap-proxy/worker.js'))
+  && fs.existsSync(path.join(root, 'workers/onemap-proxy/wrangler.toml'))
+  && fs.existsSync(path.join(root, 'workers/onemap-proxy/README.md')));
+check('wrangler project is juzcycle-onemap', read('workers/onemap-proxy/wrangler.toml').includes('name = "juzcycle-onemap"'));
+check('worker README has deploy + secrets commands',
+  read('workers/onemap-proxy/README.md').includes('wrangler deploy')
+  && read('workers/onemap-proxy/README.md').includes('wrangler secret put ONEMAP_EMAIL')
+  && read('workers/onemap-proxy/README.md').includes('wrangler secret put ONEMAP_PASSWORD'));
+check('worker reads credentials from env secrets (never hardcoded)',
+  workerJs.includes('env.ONEMAP_EMAIL') && workerJs.includes('env.ONEMAP_PASSWORD')
+  && !/ONEMAP_(EMAIL|PASSWORD)\s*=\s*['"][^'"]+['"]/.test(workerJs));
+check('worker never logs credentials or tokens', !workerJs.includes('console.log'));
+check('worker sends the raw token in Authorization (OneMap docs example)', workerJs.includes('Authorization: token'));
+check('worker refreshes proactively under 1 h of token life', workerJs.includes('TOKEN_REFRESH_BUFFER_MS = 3600_000'));
+check('worker retries once after a 401', workerJs.includes('res.status === 401'));
+check('worker validates q (1-100 chars) and GET-only', workerJs.includes('MAX_QUERY_CHARS = 100') && workerJs.includes("request.method !== 'GET'"));
+check('worker passes 429 through as-is', workerJs.includes("res.status === 429"));
+check('worker CORS allows only the live site + localhost', workerJs.includes('https://simplyblurbs.github.io') && workerJs.includes('http://localhost'));
+check('worker responses are no-store', workerJs.includes("'Cache-Control': 'no-store'"));
+check('app uses the combined OneMap + Photon search', app.includes('createCombinedAddressSearch'));
+check('app reads a ?onemapProxy= testing override', app.includes("get('onemapProxy')"));
+check('OneMap credited in ATTRIBUTION.md', read('ATTRIBUTION.md').includes('OneMap (Singapore Land Authority)'));
+check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land Authority)') && app.includes('Cloudflare Worker proxy'));
+check('app version is v0.5.0', app.includes("version: '0.5.0'"));
+
+// OneMap module unit tests (pure modules — no browser needed).
+const { formatOneMapLabel, parseOneMapResults, mergeAddressResults, createOneMapSearch, createCombinedAddressSearch } = await import('../js/address.js');
+const { parseExpiry, tokenIsFresh, refreshToken, searchWithToken, mapOneMapResults, handleRequest } = await import('../workers/onemap-proxy/worker.js');
+{
+  check('OneMap label: building + postcode + road', formatOneMapLabel({ name: 'HILTON SINGAPORE ORCHARD', road: 'ORCHARD ROAD', postcode: '238867' }) === 'Hilton Singapore Orchard · 238867 · Orchard Road');
+  check('OneMap label: block + road is not repeated', formatOneMapLabel({ name: '123 ANG MO KIO AVENUE 3', road: 'ANG MO KIO AVENUE 3', postcode: '560123' }) === '123 Ang Mo Kio Avenue 3 · 560123');
+  check('OneMap label: no postcode still labels', formatOneMapLabel({ name: 'SOME PLACE', road: 'SOME ROAD' }) === 'Some Place · Some Road');
+  check('OneMap label: empty result returns null', formatOneMapLabel({}) === null);
+  const oneMapJson = { results: [
+    { name: 'ION ORCHARD', address: '2 ORCHARD TURN SINGAPORE 238801', road: 'ORCHARD TURN', postcode: '238801', lat: 1.304, lon: 103.8317 },
+    { name: 'HILTON SINGAPORE ORCHARD', address: '333 ORCHARD ROAD SINGAPORE 238867', road: 'ORCHARD ROAD', postcode: '238867', lat: 1.3019079, lon: 103.8359161 },
+    { name: 'ION ORCHARD', address: '2 ORCHARD TURN SINGAPORE 238801', road: 'ORCHARD TURN', postcode: '238801', lat: 1.304, lon: 103.8317 },
+    { name: 'NOWHERE', address: '', road: '', postcode: '', lat: NaN, lon: 103.8 },
+  ] };
+  const parsedOM = parseOneMapResults(oneMapJson);
+  check('parse OneMap keeps valid, dedupes by postcode, drops bad coords', parsedOM.length === 2 && parsedOM[0].kind === 'Address' && parsedOM[0].postcode === '238801' && parsedOM[0].coords[0] === 103.8317, JSON.stringify(parsedOM));
+  const merged = mergeAddressResults(
+    [{ name: '333 Orchard Road · 238867 · Orchard Road', kind: 'Address', coords: [103.8359161, 1.3019079], postcode: '238867' }],
+    [{ name: '333 Orchard Road · 238867 · Orchard', kind: 'Address', coords: [103.8359161, 1.3019079] },
+     { name: 'Orchard · 239974 · River Valley', kind: 'Address', coords: [103.8313759, 1.3031208] }],
+  );
+  check('merge puts OneMap first, drops the Photon duplicate, keeps the rest', merged.length === 2 && merged[0].postcode === '238867' && merged[1].name.includes('239974'), JSON.stringify(merged));
+  // Empty proxy URL: no fetch at all, OneMap disabled.
+  let noFetchCalls = 0;
+  const stub = createOneMapSearch({ fetchImpl: async () => { noFetchCalls++; return { status: 200, ok: true, json: async () => ({ results: [] }) }; } });
+  check('unconfigured OneMap search returns [] without fetching', (await stub.search('orchard')).length === 0 && noFetchCalls === 0, `calls=${noFetchCalls}`);
+  // Combined search with fetches routed by URL: OneMap fails -> Photon
+  // only; both fail -> []; OneMap first when both answer.
+  const photonOnly = { features: [{ properties: { name: 'Hilton Singapore Orchard', street: 'Orchard Road', housenumber: '333', postcode: '238867', district: 'Orchard', countrycode: 'SG' }, geometry: { type: 'Point', coordinates: [103.8359161, 1.3019079] } }] };
+  const routeFetch = (mode) => async (url) => {
+    if (String(url).includes('onemap.test')) {
+      if (mode === 'onemap-fail' || mode === 'both-fail') throw new Error('proxy down');
+      return { status: 200, ok: true, json: async () => ({ results: [{ name: 'ION ORCHARD', address: '2 ORCHARD TURN SINGAPORE 238801', road: 'ORCHARD TURN', postcode: '238801', lat: 1.304, lon: 103.8317 }] }) };
+    }
+    if (mode === 'both-fail') throw new Error('photon down');
+    return { status: 200, ok: true, json: async () => photonOnly };
+  };
+  const c1 = createCombinedAddressSearch({ onemapBase: 'https://onemap.test', photonBase: 'https://photon.test', fetchImpl: routeFetch('ok'), timeoutMs: 500 });
+  const rBoth = await c1.search('orchard');
+  check('combined search puts OneMap first, Photon second', rBoth.length === 2 && rBoth[0].postcode === '238801' && rBoth[1].name.includes('238867'), JSON.stringify(rBoth));
+  const c2 = createCombinedAddressSearch({ onemapBase: 'https://onemap.test', photonBase: 'https://photon.test', fetchImpl: routeFetch('onemap-fail'), timeoutMs: 500 });
+  const rFallback = await c2.search('orchard');
+  check('combined search falls back to Photon when the proxy fails', rFallback.length === 1 && rFallback[0].name.includes('238867'), JSON.stringify(rFallback));
+  const c3 = createCombinedAddressSearch({ onemapBase: 'https://onemap.test', photonBase: 'https://photon.test', fetchImpl: routeFetch('both-fail'), timeoutMs: 500 });
+  check('combined search returns [] when both sources fail', (await c3.search('orchard')).length === 0);
+  const c4 = createCombinedAddressSearch({ onemapBase: '', photonBase: 'https://photon.test', fetchImpl: routeFetch('ok'), timeoutMs: 500 });
+  const rPhotonOnly = await c4.search('orchard');
+  check('empty proxy URL behaves exactly like v0.4.0 (Photon only)', rPhotonOnly.length === 1 && rPhotonOnly[0].name.includes('238867'), JSON.stringify(rPhotonOnly));
+  // Worker token logic with a fake clock and mocked fetch.
+  const nowMs = 1_700_000_000_000;
+  check('parseExpiry handles seconds', parseExpiry('1700000000') === 1_700_000_000_000);
+  check('parseExpiry handles milliseconds', parseExpiry(1700000000000) === 1_700_000_000_000);
+  check('parseExpiry handles ISO dates', parseExpiry('2026-12-01T00:00:00.000Z') === Date.parse('2026-12-01T00:00:00.000Z'));
+  check('parseExpiry rejects garbage', Number.isNaN(parseExpiry('soon')));
+  check('tokenIsFresh: fresh token', tokenIsFresh({ token: 't', expiryMs: nowMs + 2 * 3600_000 }, nowMs));
+  check('tokenIsFresh: under 1 h left counts as stale', !tokenIsFresh({ token: 't', expiryMs: nowMs + 30 * 60_000 }, nowMs));
+  check('tokenIsFresh: expired token is stale', !tokenIsFresh({ token: 't', expiryMs: nowMs - 1000 }, nowMs));
+  check('tokenIsFresh: no token is stale', !tokenIsFresh({ token: '', expiryMs: 0 }, nowMs));
+  const env = { ONEMAP_EMAIL: 'a@example.com', ONEMAP_PASSWORD: 'pw' };
+  let tokenCalls = 0;
+  const tokenFetch = async () => { tokenCalls++; return { status: 200, ok: true, json: async () => ({ access_token: 'tok-1', expiry_timestamp: String(Math.floor(nowMs / 1000) + 3 * 24 * 3600) }) }; };
+  const t1 = await refreshToken(env, tokenFetch);
+  check('refreshToken returns token + 3-day expiry', t1.token === 'tok-1' && t1.expiryMs === nowMs + 3 * 24 * 3600_000, JSON.stringify(t1));
+  check('refreshToken throws without credentials', await refreshToken({}, tokenFetch).then(() => false, () => true));
+  // 401 retry: first search 401s, token refreshes, retry succeeds.
+  let searchCalls = 0;
+  const retryFetch = async (url) => {
+    if (String(url).includes('getToken')) return { status: 200, ok: true, json: async () => ({ access_token: 'tok-2', expiry_timestamp: String(Math.floor(nowMs / 1000) + 3 * 24 * 3600) }) };
+    searchCalls++;
+    if (searchCalls === 1) return { status: 401, ok: false, json: async () => ({}) };
+    return { status: 200, ok: true, json: async () => ({ results: [{ SEARCHVAL: 'x', POSTAL: '238801', LATITUDE: '1.304', LONGITUDE: '103.8317' }] }) };
+  };
+  const state401 = { token: 'tok-old', expiryMs: nowMs + 2 * 3600_000 };
+  const res401 = await searchWithToken('orchard', 5, env, retryFetch, state401, nowMs);
+  check('401 triggers one token refresh + retry, then succeeds', res401.status === 200 && state401.token === 'tok-2' && searchCalls === 2, `status=${res401.status} calls=${searchCalls}`);
+  // Second 401: no infinite loop — the error surfaces once.
+  const always401 = async (url) => (String(url).includes('getToken')
+    ? { status: 200, ok: true, json: async () => ({ access_token: 'tok-3', expiry_timestamp: String(Math.floor(nowMs / 1000) + 3 * 24 * 3600) }) }
+    : { status: 401, ok: false, json: async () => ({}) });
+  const state401b = { token: 'tok-old', expiryMs: nowMs + 2 * 3600_000 };
+  const res401b = await searchWithToken('orchard', 5, env, always401, state401b, nowMs);
+  check('a second 401 is returned, not retried forever', res401b.status === 401, `status=${res401b.status}`);
+  // handleRequest end-to-end with mocks.
+  const req = (u, method = 'GET', origin = 'https://simplyblurbs.github.io') => new Request(u, { method, headers: { Origin: origin } });
+  const okUpstream = async (url) => {
+    if (String(url).includes('getToken')) return { status: 200, ok: true, json: async () => ({ access_token: 'tok-9', expiry_timestamp: String(Math.floor(nowMs / 1000) + 3 * 24 * 3600) }) };
+    return { status: 200, ok: true, json: async () => ({ found: 1, results: [{ SEARCHVAL: '2 ORCHARD TURN SINGAPORE 238801', BLK_NO: '2', ROAD_NAME: 'ORCHARD TURN', BUILDING: 'ION ORCHARD', ADDRESS: '2 ORCHARD TURN SINGAPORE 238801', POSTAL: '238801', LATITUDE: '1.304000', LONGITUDE: '103.831700' }] }) };
+  };
+  const happy = await handleRequest(req('https://proxy.test/search?q=orchard&limit=5'), env, { fetchImpl: okUpstream, state: { token: '', expiryMs: 0 }, nowMs });
+  const happyJson = await happy.json();
+  check('worker /search maps OneMap to slim results', happy.status === 200 && happyJson.results.length === 1 && happyJson.results[0].postcode === '238801' && happyJson.results[0].name === 'ION ORCHARD' && happyJson.results[0].lat === 1.304, JSON.stringify(happyJson));
+  check('worker response is no-store + CORS for the live site', happy.headers.get('Cache-Control') === 'no-store' && happy.headers.get('Access-Control-Allow-Origin') === 'https://simplyblurbs.github.io', happy.headers.get('Access-Control-Allow-Origin'));
+  check('worker response carries no token', !JSON.stringify(happyJson).includes('tok-9'));
+  const badOrigin = await handleRequest(req('https://proxy.test/search?q=orchard', 'GET', 'https://evil.example'), env, { fetchImpl: okUpstream, state: { token: 't', expiryMs: nowMs + 2 * 3600_000 }, nowMs });
+  check('worker sends no CORS header to other origins', badOrigin.headers.get('Access-Control-Allow-Origin') === null);
+  check('worker rejects empty q with 400', (await handleRequest(req('https://proxy.test/search?q='), env, { fetchImpl: okUpstream, state: { token: 't', expiryMs: nowMs }, nowMs })).status === 400);
+  check('worker rejects over-long q with 400', (await handleRequest(req(`https://proxy.test/search?q=${'x'.repeat(101)}`), env, { fetchImpl: okUpstream, state: { token: 't', expiryMs: nowMs }, nowMs })).status === 400);
+  check('worker rejects non-GET with 405', (await handleRequest(req('https://proxy.test/search?q=orchard', 'POST'), env, { fetchImpl: okUpstream, state: { token: 't', expiryMs: nowMs }, nowMs })).status === 405);
+  check('worker rejects unknown paths with 404', (await handleRequest(req('https://proxy.test/other'), env, { fetchImpl: okUpstream, state: { token: 't', expiryMs: nowMs }, nowMs })).status === 404);
+  check('worker answers OPTIONS preflight 204', (await handleRequest(req('https://proxy.test/search', 'OPTIONS'), env, { fetchImpl: okUpstream, state: { token: 't', expiryMs: nowMs }, nowMs })).status === 204);
+  const upstream429 = async (url) => (String(url).includes('getToken')
+    ? { status: 200, ok: true, json: async () => ({ access_token: 'tok-9', expiry_timestamp: String(Math.floor(nowMs / 1000) + 3 * 24 * 3600) }) }
+    : { status: 429, ok: false, json: async () => ({}) });
+  check('worker passes a 429 through as 429', (await handleRequest(req('https://proxy.test/search?q=orchard'), env, { fetchImpl: upstream429, state: { token: '', expiryMs: 0 }, nowMs })).status === 429);
+  const upstreamDown = async () => { throw new Error('boom'); };
+  check('worker returns 502 (never a stack trace) when upstream throws', (await handleRequest(req('https://proxy.test/search?q=orchard'), env, { fetchImpl: upstreamDown, state: { token: 't', expiryMs: nowMs + 2 * 3600_000 }, nowMs })).status === 502);
+}
 // Tracker unit tests (pure module, fake clock — no browser needed).
 const { createRerouteTracker } = await import('../js/reroute.js');
 {
@@ -299,10 +440,15 @@ const weather = read('js/weather.js');
 check('weather tracks per-feed freshness', weather.includes('fresh') && weather.includes('allFailed'));
 check('weather never invents live values', !weather.includes('tempC: 30') && !weather.includes("condition: 'Dry'"));
 check('weather unavailable label exists', app.includes('Weather unavailable'));
-// No address search code in v0.2 (OneMap deferred by Juz 2026-11-30; the
-// only OneMap mention allowed anywhere is the honest note in README.md).
-for (const f of ['js/app.js', 'js/router.js', 'js/weather.js', 'index.html', 'css/style.css', 'config/regions.js', 'regions/sg/index.js', 'ATTRIBUTION.md']) {
+// OneMap is used in v0.5.0, but ONLY via the Cloudflare Worker proxy
+// (workers/onemap-proxy/) and the address module — never in the router,
+// weather, markup, styles or region data, and never as a credential:
+// the token and the account login live server-side only.
+for (const f of ['js/router.js', 'js/weather.js', 'index.html', 'css/style.css', 'regions/sg/index.js']) {
   check(`no OneMap code in ${f}`, !/onemap/i.test(read(f)));
+}
+for (const f of ['js/app.js', 'js/address.js', 'config/regions.js', 'ATTRIBUTION.md', 'README.md', 'workers/onemap-proxy/worker.js', 'workers/onemap-proxy/README.md']) {
+  check(`no OneMap credential in ${f}`, !/ONEMAP_(EMAIL|PASSWORD)\s*=\s*['"][^'"]+['"]/.test(read(f)) && !read(f).includes('simplyblurbs@gmail.com'));
 }
 check('no JiaenLin credit anywhere', !/jiaenlin/i.test(html + app + read('README.md') + read('ATTRIBUTION.md')));
 check('no happydugong credit anywhere', !/happydugong/i.test(html + app + read('README.md') + read('ATTRIBUTION.md')));
@@ -362,9 +508,9 @@ check('gpx valid shape', gpx.includes('<gpx') && gpx.includes('<trkpt') && gpx.i
 // 7. Required files
 for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','sw.js','icons/icon-192.png','icons/icon-512.png','config/regions.js','regions/sg/index.js','regions/sg/data/routing.graph.json','regions/sg/data/mrt.geojson','regions/sg/data/wx.zones.geojson','vendor/maplibre/maplibre-gl.js','vendor/maplibre/maplibre-gl.css','styles/minimal.json','scripts/check-data-freshness.mjs','.github/workflows/weekly-data-check.yml'])
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
-// Service worker cache is v0.3.0 and covers the vendored library.
+// Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.4.0', sw.includes('cycling-app-v0.4.0'));
+check('sw cache v0.5.0', sw.includes('cycling-app-v0.5.0'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
