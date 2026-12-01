@@ -1,0 +1,9 @@
+name = "juzcycle-onemap"
+main = "worker.js"
+compatibility_date = "2026-11-15"
+
+# Secrets (never in code — set with `wrangler secret put`):
+#   wrangler secret put ONEMAP_EMAIL
+#   wrangler secret put ONEMAP_PASSWORD
+# Deploy: `wrangler deploy` — then put the printed workers.dev URL in
+# config/regions.js as search.onemapProxy.
