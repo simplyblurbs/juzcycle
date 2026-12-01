@@ -1,4 +1,4 @@
-// v0.3.0 headless browser check — mobile 390x844 + desktop 1280x800.
+// v0.4.0 headless browser check — mobile 390x844 + desktop 1280x800.
 // Requires Playwright Chromium (playwright-core):  npm i -D playwright-core
 // Run: node tests/verify-browser.mjs   (serves the app on :8123 first)
 // Exits 2 if Playwright is not installed (check not run, not passed).
@@ -55,7 +55,7 @@ const tileJson = { body: JSON.stringify({ tilejson: '2.2.0', tiles: ['https://ti
 let fail = 0;
 const browser = await chromium.launch(CHROME ? { executablePath: CHROME, args: ['--no-sandbox'] } : { args: ['--no-sandbox'] });
 
-async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock' } = {}) {
+async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock', photonMode = 'mock' } = {}) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, permissions: ['geolocation'] });
   const page = await ctx.newPage();
   await page.addInitScript(() => {
@@ -127,6 +127,19 @@ async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock' } = {})
       return r.fulfill({ body: JSON.stringify(payload), contentType: 'application/json' });
     });
   }
+  // Photon address search (harness only — sandbox Chromium cannot reach
+  // external hosts). The mock returns the same shape as the live API
+  // (verified 2026-12-01); the app's fetch is a plain GET, so the
+  // fulfilled response must carry Access-Control-Allow-Origin: * or the
+  // browser blocks it, exactly as the live service does.
+  const photonFixture = { type: 'FeatureCollection', features: [
+    { type: 'Feature', properties: { osm_type: 'N', osm_id: 4302905985, osm_key: 'tourism', osm_value: 'hotel', type: 'house', housenumber: '333', name: 'Hilton Singapore Orchard', street: 'Orchard Road', locality: 'Somerset', district: 'Orchard', city: 'Singapore', country: 'Singapore', postcode: '238867', countrycode: 'SG' }, geometry: { type: 'Point', coordinates: [103.8359161, 1.3019079] } },
+    { type: 'Feature', properties: { osm_type: 'W', osm_id: 298087585, osm_key: 'railway', osm_value: 'station', type: 'house', name: 'Orchard', street: 'Paterson Road', locality: 'One Tree Hill', district: 'River Valley', city: 'Singapore', country: 'Singapore', postcode: '239974', countrycode: 'SG' }, geometry: { type: 'Point', coordinates: [103.8313759, 1.3031208] } },
+  ] };
+  await page.route('**/photon.komoot.io/api*', (r) => {
+    if (photonMode === 'fail') return r.abort();
+    return r.fulfill({ body: JSON.stringify(photonFixture), contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' } });
+  });
   return { ctx, page, errors };
 }
 
@@ -185,7 +198,7 @@ try {
       };
     });
     console.log(`\n[${label} ${w}x${h}]`, JSON.stringify(state, null, 2));
-    ok(label, 'app booted v0.3.0', state?.version === '0.3.0');
+    ok(label, 'app booted v0.4.0', state?.version === '0.4.0');
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);
@@ -277,6 +290,40 @@ try {
     await page.waitForTimeout(600);
     const mrtSugg = await page.evaluate(() => [...document.querySelectorAll('#suggestions li')].some((li) => li.textContent.includes('MRT')));
     ok(label, 'MRT search returns MRT suggestion', mrtSugg);
+    // v0.4.0 Photon address search (harness only — Photon is mocked in
+    // newPage). Local hits stay first and instant; addresses append
+    // below in their own group; tapping one routes to it.
+    await page.fill('#search-input', 'Orchard');
+    await page.waitForTimeout(1200);
+    const addrSearch = await page.evaluate(() => {
+      const items = [...document.querySelectorAll('#suggestions li')];
+      return {
+        firstIsLocal: items[0]?.dataset.kind !== 'Address',
+        hasMrt: items.some((li) => li.textContent.includes('MRT')),
+        hasAddr: items.some((li) => li.dataset.kind === 'Address' && li.textContent.includes('333 Orchard Road') && li.textContent.includes('238867')),
+        group: [...document.querySelectorAll('#suggestions .sugg-group')].map((li) => li.textContent),
+      };
+    });
+    ok(label, 'local hits still come first, Photon addresses append below', addrSearch.firstIsLocal && addrSearch.hasMrt && addrSearch.hasAddr, JSON.stringify(addrSearch));
+    ok(label, 'address results sit in their own Addresses group', addrSearch.group.includes('Addresses'), JSON.stringify(addrSearch));
+    await page.fill('#search-input', '333 Orchard Road');
+    await page.waitForTimeout(1200);
+    const addrOnly = await page.evaluate(() => [...document.querySelectorAll('#suggestions li[data-kind="Address"]')].map((li) => li.textContent));
+    ok(label, 'address-only query shows Photon results', addrOnly.some((t) => t.includes('333 Orchard Road') && t.includes('238867')), JSON.stringify(addrOnly));
+    await page.screenshot({ path: path.join(shotsDir, `${label}-search-address.png`) });
+    await page.click('#suggestions li[data-kind="Address"]');
+    await page.waitForTimeout(1200);
+    const picked = await page.evaluate(() => ({
+      dest: window.__cyclingApp.state.destination,
+      sheet: document.querySelector('#sheet-content')?.textContent || '',
+    }));
+    ok(label, 'tapping an address sets it as the destination', picked.dest?.kind === 'Address' && Math.abs(picked.dest.coords[0] - 103.8359161) < 0.001 && Math.abs(picked.dest.coords[1] - 1.3019079) < 0.001, JSON.stringify(picked.dest));
+    ok(label, 'inspector shows the picked address', picked.sheet.includes('333 Orchard Road'), picked.sheet.slice(0, 200));
+    // Reset: the Plan flow below expects no destination (it auto-plans
+    // when one is set), so clear it and go back to the peek dock.
+    await page.evaluate(() => { window.__cyclingApp.state.destination = null; });
+    await page.click('#back-peek');
+    await page.waitForTimeout(500);
     // Plan view: primary button -> From/To -> Show routes -> cards + turns.
     await page.click('#plan-ride-btn');
     await page.waitForTimeout(600);
@@ -586,7 +633,7 @@ try {
     await page.waitForTimeout(600);
     const about = await page.evaluate(() => {
       const t = document.querySelector('#sheet-content')?.textContent || '';
-      return { version: t.includes('v0.3.0'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
+      return { version: t.includes('v0.4.0'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
     });
     ok(label, 'About sheet opens with version', about.version);
     ok(label, 'About sheet carries the full credits', about.osm && about.ofm && about.sgd, JSON.stringify(about));
@@ -619,6 +666,27 @@ try {
     await ctx.close();
   }
 
+  // Photon all-failed: local search must still work, with no address
+  // results and no error shown — exactly the v0.3.0 behaviour.
+  {
+    const { ctx, page, errors } = await newPage('photon-offline', 390, 844, { photonMode: 'fail' });
+    await page.goto('http://localhost:8123/', { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await page.fill('#search-input', 'Orchard');
+    await page.waitForTimeout(1200);
+    const s = await page.evaluate(() => ({
+      n: document.querySelectorAll('#suggestions li').length,
+      mrt: [...document.querySelectorAll('#suggestions li')].some((li) => li.textContent.includes('MRT')),
+      addr: document.querySelectorAll('#suggestions li[data-kind="Address"]').length,
+    }));
+    console.log('\n[photon-offline]', JSON.stringify(s));
+    ok('photon-offline', 'local search still works when Photon fails', s.n > 0 && s.mrt, JSON.stringify(s));
+    ok('photon-offline', 'no address results shown when Photon fails', s.addr === 0, JSON.stringify(s));
+    const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io/i.test(e));
+    ok('photon-offline', 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+    await ctx.close();
+  }
+
   // Basemap fallback: OpenFreeMap style fails -> CARTO fallback loads.
   {
     const { ctx, page, errors } = await newPage('basemap-fallback', 390, 844, { ofmMode: 'fail' });
@@ -634,7 +702,7 @@ try {
       bounds: window.__cyclingApp?.map?.getBounds?.()?.toArray?.(),
     }));
     console.log('\n[basemap-fallback]', JSON.stringify(st));
-    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.3.0' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
+    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.4.0' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
     ok('basemap-fallback', 'fallback style is CARTO', (st.styleName || '').includes('Protomaps'), `style=${st.styleName}`);
     ok('basemap-fallback', 'app layers re-added after fallback', st.hasPcn);
     ok('basemap-fallback', 'island still fits after fallback', (st.zoom || 0) >= 8.5 && (st.zoom || 0) <= 10.5, `zoom=${st.zoom}`);

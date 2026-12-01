@@ -1,9 +1,10 @@
-// Static verification for Cycling App v0.3.0 — no browser needed.
+// Static verification for Cycling App v0.4.0 — no browser needed.
 // Checks: JS syntax, GeoJSON validity + feature counts, UI hooks present
 // in index.html, A* routing (contracted OSM graph + display-layer fallback)
 // produces 3 profiles with path-mix bars, turn-by-turn, GPX export shape,
-// Layers panel facts, weather honesty (no invented live values), and that
-// no address search / reference credit is present.
+// Layers panel facts, weather honesty (no invented live values), address
+// search (Photon, optional second source), and that no reference
+// credit is present.
 // Run: node tests/verify.mjs
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,7 +20,7 @@ const check = (name, ok, detail = '') => {
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 
 // 1. JS syntax (node --check, no execution of app code)
-for (const f of ['js/app.js','js/router.js','js/weather.js','js/gpx.js','js/voice.js','js/reroute.js','config/regions.js','regions/sg/index.js','scripts/serve.mjs','scripts/build-osm-graph.mjs','scripts/check-data-freshness.mjs']) {
+for (const f of ['js/app.js','js/router.js','js/weather.js','js/gpx.js','js/voice.js','js/reroute.js','js/address.js','config/regions.js','regions/sg/index.js','scripts/serve.mjs','scripts/build-osm-graph.mjs','scripts/check-data-freshness.mjs']) {
   try { execSync(`node --check ${path.join(root, f)}`, { stdio: 'pipe' }); check(`syntax ${f}`, true); }
   catch (e) { check(`syntax ${f}`, false, e.message); }
 }
@@ -55,7 +56,7 @@ try {
 // 3. UI hooks in index.html / CSS / app.js (v0.2 layout)
 const html = read('index.html'), css = read('css/style.css'), app = read('js/app.js');
 for (const [name, hay, needle] of [
-  ['search pill', html, 'Search park, PCN, bike rack, or MRT'],
+  ['search pill', html, 'Search address, park, PCN, bike rack, or MRT'],
   ['layers panel', html, 'id="layers-panel"'],
   ['All Paths master toggle', app, 'All Paths'],
   ['top icons theme/share/install/feedback/about', html, 'id="about-btn"'],
@@ -166,6 +167,93 @@ check('reroute re-plans from live GPS on the same selected profile', app.include
 check('reroute speaks "Rerouting" and rebuilds the voice guide', app.includes("speak('Rerouting')") && app.includes('createVoiceGuide(r.coords, turns, crossings)'));
 check('rerouted route is redrawn + fitted in the visible map', app.includes('drawRoutes();\n  fitRoute();') || (app.includes('doReroute') && app.includes('fitRoute()')));
 check('reroute module cached offline by the service worker', read('sw.js').includes('./js/reroute.js'));
+// Address search (v0.4.0, Juz 2026-12-01): Photon, keyless, OPTIONAL
+// second source behind the local index. Local hits render instantly
+// and first; Photon results append below in their own Addresses group
+// (dock search and Plan From/To), and flow through the same pickSearch
+// as Address items. Any Photon failure silently leaves local-only
+// search — the app never depends on it.
+const address = read('js/address.js');
+const regionCfg = read('config/regions.js');
+check('Photon base URL is one config constant', regionCfg.includes("photonBase: 'https://photon.komoot.io/api'"));
+check('Photon is asked with a Singapore bbox', regionCfg.includes('bbox: [103.6, 1.22, 104.1, 1.48]'));
+check('app imports the address module', app.includes("from './address.js'"));
+check('address search debounced ~300 ms, min 3 chars', address.includes('ADDRESS_DEBOUNCE_MS = 300') && address.includes('ADDRESS_MIN_CHARS = 3'));
+check('address fetch has a ~3 s timeout (AbortController)', address.includes('ADDRESS_TIMEOUT_MS = 3000') && address.includes('ctrl.abort()'));
+check('429 starts a 30 s back-off with no requests while backing off', address.includes('ADDRESS_BACKOFF_MS = 30000') && address.includes('backoffUntil'));
+check('address search never throws (failures resolve to [])', address.includes('catch { return []; }'));
+check('address results are Singapore-filtered client-side', address.includes('isSingaporeFeature') && address.includes("countrycode === 'SG'"));
+check('address results deduped against local hits', address.includes('dedupeAgainstLocal'));
+check('stale Photon responses are ignored (request sequence)', address.includes('mySeq === seq'));
+check('Photon results are cached in memory', address.includes('cache.has(key)'));
+check('address module cached offline by the service worker', read('sw.js').includes('./js/address.js'));
+check('dock search appends an Addresses group below local hits', app.includes('Addresses</li>') && app.includes("state.addressResults"));
+check('Plan From/To suggestions include addresses too', app.includes('addrItems') && app.includes('Addresses</li>'));
+check('Photon strings are escaped before rendering', app.includes('suggItemHtml'));
+check('Photon credited in ATTRIBUTION.md', read('ATTRIBUTION.md').includes('Photon (komoot)'));
+check('About sheet credits Photon + notes searches go to komoot', app.includes('Photon (komoot)') && app.includes('photon.komoot.io'));
+// Address module unit tests (pure module — no browser needed).
+const { createAddressSearch, formatPhotonLabel, isSingaporeFeature, parsePhotonFeatures, dedupeAgainstLocal } = await import('../js/address.js');
+{
+  check('label: house + street + postcode + district', formatPhotonLabel({ name: 'Hilton Singapore Orchard', street: 'Orchard Road', housenumber: '333', postcode: '238867', district: 'Orchard' }) === '333 Orchard Road · 238867 · Orchard');
+  check('label: place name + postcode + district', formatPhotonLabel({ name: 'Gardens by the Bay', postcode: '018593', district: 'Central Region' }) === 'Gardens by the Bay · 018593 · Central Region');
+  check('label: street without housenumber', formatPhotonLabel({ name: 'Tampines Street 11', postcode: '529453', district: 'Tampines' }) === 'Tampines Street 11 · 529453 · Tampines');
+  check('label: no postcode/district still labels', formatPhotonLabel({ name: 'Orchard', street: 'Paterson Road' }) === 'Orchard');
+  check('label: empty feature returns null', formatPhotonLabel({}) === null);
+  const sgFeat = { properties: { countrycode: 'SG' }, geometry: { coordinates: [103.83, 1.30] } };
+  const noCodeIn = { properties: {}, geometry: { coordinates: [103.83, 1.30] } };
+  const berlin = { properties: { countrycode: 'DE' }, geometry: { coordinates: [13.4, 52.5] } };
+  check('SG filter accepts countrycode SG', isSingaporeFeature(sgFeat));
+  check('SG filter accepts in-bbox coords without countrycode', isSingaporeFeature(noCodeIn));
+  check('SG filter rejects Berlin', !isSingaporeFeature(berlin));
+  const parsed = parsePhotonFeatures({ features: [
+    { properties: { name: 'Hilton Singapore Orchard', street: 'Orchard Road', housenumber: '333', postcode: '238867', district: 'Orchard', countrycode: 'SG' }, geometry: { type: 'Point', coordinates: [103.8359161, 1.3019079] } },
+    { properties: { name: 'Berlin', countrycode: 'DE' }, geometry: { type: 'Point', coordinates: [13.4, 52.5] } },
+    { properties: { name: 'Hilton Singapore Orchard', street: 'Orchard Road', housenumber: '333', postcode: '238867', district: 'Orchard', countrycode: 'SG' }, geometry: { type: 'Point', coordinates: [103.8359161, 1.3019079] } },
+  ] });
+  check('parse keeps SG, drops non-SG, dedupes by label', parsed.length === 1 && parsed[0].kind === 'Address' && parsed[0].coords[0] === 103.8359161, JSON.stringify(parsed));
+  const deduped = dedupeAgainstLocal(
+    [{ name: 'East Coast Park', kind: 'Address', coords: [103.91, 1.302] }, { name: '333 Orchard Road · 238867 · Orchard', kind: 'Address', coords: [103.8359161, 1.3019079] }],
+    [{ name: 'East Coast Park', kind: 'Park', coords: [103.91, 1.302] }],
+  );
+  check('dedupe drops an address that duplicates a local hit', deduped.length === 1 && deduped[0].name.startsWith('333 Orchard Road'), JSON.stringify(deduped));
+  // Fake fetch + fake clock: stale-response guard, 429 back-off, timeout, cache, failure.
+  const photonJson = { features: [{ properties: { name: 'Hilton Singapore Orchard', street: 'Orchard Road', housenumber: '333', postcode: '238867', district: 'Orchard', countrycode: 'SG' }, geometry: { type: 'Point', coordinates: [103.8359161, 1.3019079] } }] };
+  let calls = 0;
+  const okFetch = async () => { calls++; return { status: 200, ok: true, json: async () => photonJson }; };
+  const s1 = createAddressSearch({ fetchImpl: okFetch, timeoutMs: 500 });
+  const r1 = await s1.search('orchard road');
+  check('address search returns parsed Photon results', r1.length === 1 && r1[0].name === '333 Orchard Road · 238867 · Orchard', JSON.stringify(r1));
+  check('address search caches: second identical query makes no fetch', (await s1.search('orchard road')).length === 1 && calls === 1, `calls=${calls}`);
+  check('address search ignores queries under 3 chars', (await s1.search('or')).length === 0 && calls === 1, `calls=${calls}`);
+  // Stale guard: a slow first request must resolve [] once a newer
+  // query has been sent; the newer request still resolves its results.
+  let slowResolve;
+  const slowFetch = () => new Promise((res) => { slowResolve = () => res({ status: 200, ok: true, json: async () => photonJson }); });
+  const s2 = createAddressSearch({ fetchImpl: (url) => (url.includes('q=orcha') ? okFetch() : slowFetch()), timeoutMs: 500 });
+  const pSlow = s2.search('orch');
+  const pFast = s2.search('orcha');
+  slowResolve();
+  const [staleRes, fastRes] = await Promise.all([pSlow, pFast]);
+  check('stale Photon response resolves to []', staleRes.length === 0, JSON.stringify(staleRes));
+  check('newer Photon response still resolves its results', fastRes.length === 1, JSON.stringify(fastRes));
+  // 429 back-off with a fake clock.
+  let nowMs = 0;
+  let fetch429Calls = 0;
+  const fetch429 = async () => { fetch429Calls++; return { status: 429, ok: false, json: async () => ({}) }; };
+  const s3 = createAddressSearch({ fetchImpl: fetch429, now: () => nowMs });
+  check('429 resolves to []', (await s3.search('orchard')).length === 0);
+  check('no request is sent while backing off after a 429', (await s3.search('orchard')).length === 0 && fetch429Calls === 1, `calls=${fetch429Calls}`);
+  nowMs = 31000;
+  check('requests resume after the 30 s back-off', (await s3.search('orchard')).length === 0 && fetch429Calls === 2, `calls=${fetch429Calls}`);
+  // Timeout: a fetch that never resolves still returns [] promptly.
+  const s4 = createAddressSearch({ fetchImpl: () => new Promise(() => {}), timeoutMs: 50 });
+  const t0 = Date.now();
+  check('never-resolving Photon fetch times out to []', (await s4.search('orchard')).length === 0 && Date.now() - t0 < 2000, `ms=${Date.now() - t0}`);
+  // Rejected fetch (offline) -> [].
+  const s5 = createAddressSearch({ fetchImpl: async () => { throw new Error('offline'); } });
+  check('rejected Photon fetch (offline) resolves to []', (await s5.search('orchard')).length === 0);
+}
 // Tracker unit tests (pure module, fake clock — no browser needed).
 const { createRerouteTracker } = await import('../js/reroute.js');
 {
@@ -276,7 +364,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.3.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.3.0', sw.includes('cycling-app-v0.3.0'));
+check('sw cache v0.4.0', sw.includes('cycling-app-v0.4.0'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
