@@ -985,7 +985,20 @@ function bindVoiceToggle(btn) {
   if (!btn) return;
   const sync = () => { btn.textContent = voiceToggleLabel(); btn.setAttribute('aria-pressed', String(isVoiceOn())); };
   sync();
-  btn.onclick = () => { setVoiceOn(!isVoiceOn()); sync(); toast(isVoiceOn() ? 'Voice guidance on — spoken turn-by-turn while riding' : 'Voice guidance off'); };
+  btn.onclick = () => {
+    setVoiceOn(!isVoiceOn());
+    sync();
+    if (isVoiceOn()) {
+      // v0.6.1: switching voice on speaks an audible confirmation, so
+      // the rider hears at once that voice works without starting a
+      // ride. unlockVoice() defers to voiceschanged when no voices are
+      // loaded yet, and speaks nothing when speech is unavailable.
+      unlockVoice('Voice guidance on.');
+      toast('Voice guidance on — spoken turn-by-turn while riding');
+    } else {
+      toast('Voice guidance off');
+    }
+  };
 }
 // Automatic-reroute toggle (v0.3.0, Plan view + ride HUD share one
 // persisted choice, default ON). When off, the app only warns about
@@ -1148,11 +1161,17 @@ function startRide(route) {
   // heading at all. Fire and forget: the ride must not wait on it.
   requestMotionPermission();
   state.headingUp = true;
-  // Voice unlock (v0.6.0): a user gesture is the only reliable moment
-  // to warm up the phone's speech engine — iOS Safari can swallow the
-  // first speak() otherwise, and voices load only after a gesture.
-  if (route && isVoiceOn()) {
-    unlockVoice();
+  // Voice confirmation (v0.6.1): a user gesture is the only reliable
+  // moment to warm up the phone's speech engine — iOS Safari can
+  // swallow the first speak() otherwise, and voices load only after a
+  // gesture. The confirmation IS the warm-up (no silent utterance
+  // alongside it): the rider hears at once that voice works, naming
+  // the destination on a planned ride. A free ride has no destination.
+  // v0.6.0 only warmed up silently, so tapping Start Ride produced no
+  // sound at all and the rider could not tell voice worked.
+  if (isVoiceOn()) {
+    const destName = route && state.destination ? state.destination.name : null;
+    unlockVoice(destName ? `Voice guidance on. Riding to ${destName}.` : 'Voice guidance on.');
     if (!voiceAvailable()) {
       toast('Voice guidance is not available on this device');
       const note = $('#voice-note');
@@ -1521,7 +1540,7 @@ function aboutHtml() {
   const s = state.stats;
   const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
   return `<dl class="sheet-list">
-    <dt>Cycling App v0.6.0 — Singapore</dt>
+    <dt>Cycling App v0.6.1 — Singapore</dt>
     <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording, Singapore address search. No accounts, no tracking. Address search goes through a small proxy (OneMap) only when configured — otherwise it is keyless Photon — and typed searches carry no identity either way.</dd>
     <dt>Data (live counts)</dt>
     <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
@@ -1670,6 +1689,6 @@ async function boot() {
   }
   window.addEventListener('resize', () => { if (window.innerWidth > 560) setLayersOpen(true); });
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.6.0', map };
+  window.__cyclingApp = { state, region, version: '0.6.1', map };
 }
 document.addEventListener('DOMContentLoaded', boot);

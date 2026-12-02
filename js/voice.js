@@ -45,15 +45,21 @@ export function stopSpeaking() {
   try { if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel(); } catch { /* no speech */ }
 }
 
-// Voice availability (v0.6.0): the app used to assume speech worked and
-// fail silently on a phone where it did not. unlockVoice() is called
-// from the Start Ride tap — a user gesture, the only moment iOS Safari
-// reliably lets speech warm up. voiceState is the HUD's source of truth:
-// `available` is false only when the API itself is missing; an empty
-// voice list at unlock time just means voices have not loaded yet.
+// Voice availability (v0.6.0) + audible confirmation (v0.6.1): the app
+// used to assume speech worked and fail silently on a phone where it
+// did not. unlockVoice() is called from the Start Ride tap — a user
+// gesture, the only moment iOS Safari reliably lets speech warm up.
+// voiceState is the HUD's source of truth: `available` is false only
+// when the API itself is missing; an empty voice list at unlock time
+// just means voices have not loaded yet.
+//
+// v0.6.1: the confirmation text IS the warm-up — when the caller passes
+// one, it is spoken audibly instead of the silent utterance, so the
+// rider hears at once that voice works. No silent warm-up is spoken
+// alongside it. When no text is passed the old silent warm-up runs.
 export const voiceState = { available: true, unlocked: false, voices: 0 };
 export function voiceAvailable() { return voiceState.available; }
-export function unlockVoice() {
+export function unlockVoice(confirmText) {
   if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') {
     voiceState.available = false;
     return false;
@@ -63,18 +69,38 @@ export function unlockVoice() {
   voiceState.voices = voices.length;
   if (voices.length > 0) {
     voiceState.available = true;
-    warmUp();
+    if (confirmText) {
+      // Audible confirmation doubles as the warm-up.
+      if (speak(confirmText)) voiceState.unlocked = true;
+    } else {
+      warmUp();
+    }
     return true;
   }
-  // iOS returns [] until the voiceschanged event fires: wait for it
-  // once, then warm up. Prompts still go through speak() meanwhile —
-  // they may be silent until voices arrive, but they are not lost.
+  // iOS returns [] until the voiceschanged event fires: wait for it,
+  // then speak the confirmation (or warm up silently if none was
+  // given). Prompts still go through speak() meanwhile — they may be
+  // silent until voices arrive, but they are not lost.
   if (typeof speechSynthesis.addEventListener === 'function') {
-    speechSynthesis.addEventListener('voiceschanged', () => {
+    const onVoices = () => {
       const v = loadVoices();
       voiceState.voices = v.length;
-      if (v.length > 0) { voiceState.available = true; warmUp(); }
-    }, { once: true });
+      if (v.length === 0) {
+        // Still no voices — wait for the next voiceschanged.
+        speechSynthesis.addEventListener('voiceschanged', onVoices, { once: true });
+        return;
+      }
+      voiceState.available = true;
+      if (confirmText) {
+        // If a turn prompt is already speaking, voice demonstrably
+        // works — do not cut it off to repeat the confirmation.
+        if (speechSynthesis.speaking) voiceState.unlocked = true;
+        else if (speak(confirmText)) voiceState.unlocked = true;
+      } else {
+        warmUp();
+      }
+    };
+    speechSynthesis.addEventListener('voiceschanged', onVoices, { once: true });
   }
   return false;
 }
