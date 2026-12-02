@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>JuzCycle voice test v4 — diagnostic only</title>
+<title>JuzCycle voice test v5 — diagnostic only</title>
 <style>
   body { font-family: -apple-system, system-ui, sans-serif; margin: 24px; line-height: 1.5; }
   button { display: block; width: 100%; font-size: 19px; padding: 18px; margin: 14px 0; border-radius: 12px; }
@@ -12,7 +12,7 @@
 </style>
 </head>
 <body>
-<h1>Voice test v4</h1>
+<h1>Voice test v5</h1>
 <p class="note">Diagnostic page only — not part of the app. Tap each button and listen.
 Report which buttons you heard, and what the log below says.</p>
 <p id="env">Checking speech support…</p>
@@ -23,6 +23,8 @@ Report which buttons you heard, and what the log below says.</p>
 <button id="btn-g">G — Play a beep (Web Audio, 3 seconds)</button>
 <button id="btn-h">H — Play a tone (audio file, 3 seconds)</button>
 <button id="btn-f">F — Speak with a voice picked (first voice)</button>
+<button id="btn-j">J — Speak with the SECOND voice in the list</button>
+<button id="btn-k">K — Speak now, language en-GB (no voice picked)</button>
 <button id="btn-e">E — Show voices on this phone</button>
 <pre id="log"></pre>
 <script>
@@ -155,10 +157,34 @@ Report which buttons you heard, and what the log below says.</p>
     } catch (e) { log('F: THREW ' + e); }
   });
 
+  // J — speak with the SECOND voice in the list (if there is one). If J
+  // speaks but A does not, ANY explicit voice works, not just Daniel.
+  document.getElementById('btn-j').addEventListener('click', () => {
+    log('J tapped');
+    try {
+      if (ss.paused) ss.resume();
+      const voices = ss && ss.getVoices ? ss.getVoices() : [];
+      if (voices.length < 2) { log('J: only ' + voices.length + ' voice(s) on this phone, no second voice'); return; }
+      const v = voices[1];
+      const u = new SpeechSynthesisUtterance('Voice guidance on.');
+      u.voice = v; u.rate = 1;
+      watch(u, 'J');
+      ss.speak(u);
+      log('J: voice=' + v.name + ' (' + v.lang + '), speaking=' + ss.speaking + ' pending=' + ss.pending + ' paused=' + ss.paused);
+    } catch (e) { log('J: THREW ' + e); }
+  });
+
+  // K — plain pattern with language en-GB (Daniel's language) but no voice
+  // picked. If K speaks but C (en-SG) does not, it is the language match.
+  document.getElementById('btn-k').addEventListener('click', () => {
+    log('K tapped');
+    speakNow('K', { lang: 'en-GB' });
+  });
+
   document.getElementById('btn-e').addEventListener('click', () => {
     const voices = ss && ss.getVoices ? ss.getVoices() : [];
     log('E: ' + voices.length + ' voices: ' +
-      voices.slice(0, 10).map(v => v.lang + ' / ' + v.name).join(' | '));
+      voices.slice(0, 20).map(v => (v.default ? '*DEFAULT* ' : '') + v.lang + ' / ' + v.name).join(' | '));
     log('E: speaking=' + ss.speaking + ' pending=' + ss.pending + ' paused=' + ss.paused);
   });
 </script>
