@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>JuzCycle voice test v2 — diagnostic only</title>
+<title>JuzCycle voice test v3 — diagnostic only</title>
 <style>
   body { font-family: -apple-system, system-ui, sans-serif; margin: 24px; line-height: 1.5; }
   button { display: block; width: 100%; font-size: 19px; padding: 18px; margin: 14px 0; border-radius: 12px; }
@@ -12,7 +12,7 @@
 </style>
 </head>
 <body>
-<h1>Voice test v2</h1>
+<h1>Voice test v3</h1>
 <p class="note">Diagnostic page only — not part of the app. Tap each button and listen.
 Report which buttons you heard, and what the log below says.</p>
 <p id="env">Checking speech support…</p>
@@ -20,6 +20,7 @@ Report which buttons you heard, and what the log below says.</p>
 <button id="btn-b">B — Speak like the app does now (silent prime + confirmation, en-SG)</button>
 <button id="btn-c">C — Speak now, language en-SG</button>
 <button id="btn-d">D — Speak now, language en-US</button>
+<button id="btn-f">F — Speak with a voice picked (first voice)</button>
 <button id="btn-e">E — Show voices on this phone</button>
 <pre id="log"></pre>
 <script>
@@ -32,7 +33,8 @@ Report which buttons you heard, and what the log below says.</p>
   document.getElementById('env').textContent =
     'speechSynthesis: ' + (typeof ss !== 'undefined' ? 'present' : 'MISSING') +
     ' · voices now: ' + (ss && ss.getVoices ? ss.getVoices().length : 'n/a') +
-    ' · speaking: ' + (ss ? ss.speaking : 'n/a') + ' · paused: ' + (ss ? ss.paused : 'n/a');
+    ' · speaking: ' + (ss ? ss.speaking : 'n/a') + ' · paused: ' + (ss ? ss.paused : 'n/a') +
+    ' · ' + navigator.userAgent;
 
   function watch(u, label) {
     u.onstart = () => log(label + ': STARTED playing');
@@ -87,6 +89,24 @@ Report which buttons you heard, and what the log below says.</p>
   document.getElementById('btn-d').addEventListener('click', () => {
     log('D tapped');
     speakNow('D', { lang: 'en-US' });
+  });
+
+  // F — plain pattern but with an explicit voice picked: the default voice
+  // if there is one, else the first voice. If the phone HAS voices but
+  // speak() with no voice set stays silent, this is the one that talks.
+  document.getElementById('btn-f').addEventListener('click', () => {
+    log('F tapped');
+    try {
+      if (ss.paused) ss.resume();
+      const voices = ss && ss.getVoices ? ss.getVoices() : [];
+      const v = voices.find(x => x.default) || voices[0];
+      if (!v) { log('F: no voices to pick (0 voices on this phone)'); return; }
+      const u = new SpeechSynthesisUtterance('Voice guidance on.');
+      u.voice = v; u.rate = 1;
+      watch(u, 'F');
+      ss.speak(u);
+      log('F: voice=' + v.name + ' (' + v.lang + '), speaking=' + ss.speaking + ' pending=' + ss.pending + ' paused=' + ss.paused);
+    } catch (e) { log('F: THREW ' + e); }
   });
 
   document.getElementById('btn-e').addEventListener('click', () => {
