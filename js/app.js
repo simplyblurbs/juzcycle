@@ -10,9 +10,9 @@ import { loadRegionData, searchIndex, layerStats, curatedRoutes, lineLengthKm, b
 import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm, turnByTurn } from './router.js';
 import { getWeather, weatherPillText, rainAlertForRoute, uvWord, pm25Word, severityOf, SEVERITY_LABEL, cachedLabel } from './weather.js';
 import { trackToGpx, routeToGpx, download } from './gpx.js';
-import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking, speak } from './voice.js';
+import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking, speak, unlockVoice, voiceAvailable } from './voice.js';
 import { createRerouteTracker, isAutoRerouteOn, setAutoRerouteOn } from './reroute.js';
-import { createCombinedAddressSearch, dedupeAgainstLocal, ADDRESS_MIN_CHARS, ADDRESS_DEBOUNCE_MS } from './address.js';
+import { createCombinedAddressSearch, dedupeAgainstLocal, pickTypedMatch, ADDRESS_MIN_CHARS, ADDRESS_DEBOUNCE_MS } from './address.js';
 
 const region = getRegion('sg');
 const $ = (s) => document.querySelector(s);
@@ -20,7 +20,14 @@ const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
   weather: null, theme: localStorage.getItem('cycling-theme') || 'daylight',
   layers: { loops: {}, rail: true, paths: true, parks: true, racks: true, mrt: true, rain: false },
-  userPos: [103.8198, 1.3521], // Singapore centre until geolocation resolves
+  userPos: [103.8198, 1.3521], // Singapore centre as a MAP fallback only — never a route origin until a real fix arrives (gpsFixed)
+  gpsFixed: false, // true once geolocation has delivered a real fix
+  gpsDenied: false, // true once geolocation has failed with code 1 (denied)
+  heading: null, // compass heading (deg, 0 = north), from DeviceOrientationEvent
+  gpsHeading: null, // course-over-ground (deg) from the last GPS fix with one
+  headingUp: true, // ride follow rotates the map to the heading; the compass FAB turns this off
+  motionGranted: null, // DeviceOrientationEvent permission state (iOS), null = not asked
+  headingWatching: false,
   destination: null, routes: null, selectedRoute: 'safest',
   ride: null, rainOn: false, follow: false, followWatch: null, pin: null,
   highlightedRide: null, deferredPrompt: null,
@@ -121,7 +128,7 @@ function initMap() {
     if (needle) needle.setAttribute('transform', `rotate(${-map.getBearing()} 12 12)`);
   });
   map.on('move', updatePinArrow);
-  map.on('geolocate', (e) => { state.userPos = [e.coords.longitude, e.coords.latitude]; updatePeek(); });
+  map.on('geolocate', (e) => { noteGpsFix([e.coords.longitude, e.coords.latitude]); updatePeek(); });
   armBasemapFallback();
   return map;
 }
@@ -219,6 +226,25 @@ function addLayers() {
   src('user-src', { type: 'FeatureCollection', features: [] });
   if (!map.getLayer('user-dot')) map.addLayer({ id: 'user-dot', type: 'circle', source: 'user-src',
     paint: { 'circle-radius': 8, 'circle-color': '#2563eb', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
+  // Heading arrow on the user dot (v0.6.0): a triangle rotated by the
+  // compass/GPS heading, so the rider can see which way they face. The
+  // image loads async from a data URL; if it fails, the dot still shows
+  // and the arrow is simply absent.
+  src('user-arrow-src', { type: 'FeatureCollection', features: [] });
+  if (!map.hasImage('user-arrow')) {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        if (!map.hasImage('user-arrow')) map.addImage('user-arrow', img);
+        if (map.getSource('user-arrow-src') && !map.getLayer('user-arrow')) {
+          map.addLayer({ id: 'user-arrow', type: 'symbol', source: 'user-arrow-src',
+            layout: { 'icon-image': 'user-arrow', 'icon-size': 1, 'icon-rotate': ['get', 'heading'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true } });
+        }
+      } catch { /* arrow is decorative; the dot still works */ }
+    };
+    img.onerror = () => {};
+    img.src = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M12 2 L19 20 L12 16 L5 20 Z" fill="#2563eb" stroke="#ffffff" stroke-width="1.5"/></svg>');
+  }
   applyLayers();
   // Tap targets: hit areas first so thin lines are easy to tap.
   map.on('click', 'pcn-hit', (e) => showInspector({ ...e.features[0].properties, coords: [e.lngLat.lng, e.lngLat.lat], kind: 'pcn' }));
@@ -658,27 +684,48 @@ function renderPlanView(dest) {
     <button class="plan-swap" id="plan-swap" aria-label="Swap start and destination">⇅</button>
     ${planInputHtml('plan-to', 'Destination', toName, 'to')}
     <p class="hint">Search addresses, parks, PCN, bike racks &amp; MRT · or tap the map · use My location for your current position.</p>
+    <p class="hint" id="plan-origin-state"></p>
     <button class="cta" id="show-routes">Show routes</button>
     <div id="plan-results"></div>`;
   setDetent('full');
   $('#plan-close').onclick = () => renderPeek();
   const fromInput = $('#plan-from'), toInput = $('#plan-to');
-  let fromCoords = state.userPos, toCoords = dest?.coords || null;
-  const attachSuggest = (input, suggId, onPick) => {
+  // No GPS fix yet: no start coordinates at all — the Singapore-centre
+  // default must never leak into a route (v0.6.0). The rider either
+  // picks a start or waits for the fix.
+  let fromCoords = state.gpsFixed ? state.userPos : null, toCoords = dest?.coords || null;
+  // Address results per Plan input, shared with doPlan so a typed
+  // postcode/address resolves on Show routes / Enter without the rider
+  // having to tap a suggestion row (v0.6.0).
+  const planAddr = { from: { items: [], query: '' }, to: { items: [], query: '' } };
+  // Resolve typed text to a place: the local index first (same order as
+  // the suggestion list), then the combined address results — the pending
+  // ones for this query, or a fresh search when the debounced lookup has
+  // not run yet. Returns null when nothing matches.
+  const resolveTyped = async (input, side) => {
+    const q = input.value.trim();
+    if (!q || q.toLowerCase() === 'my location') return null;
+    const slot = planAddr[side];
+    let addr = slot.query === q.toLowerCase() ? slot.items : null;
+    if (!addr) addr = dedupeAgainstLocal(await addressSearch.search(q), state.index);
+    return pickTypedMatch(q, state.index, addr);
+  };
+  const attachSuggest = (input, suggId, side, onPick) => {
     const list = $(`#${suggId}`);
-    let addrItems = [], addrQuery = '', addrTimer = null;
+    const slot = planAddr[side];
+    let addrTimer = null;
     const render = () => {
       const q = input.value.trim().toLowerCase();
       const base = q === '' || q === 'my location' ? [] : dedupeHits(state.index.filter((i) => i.name.toLowerCase().includes(q))).slice(0, 6);
-      const items = input === fromInput && q === '' ? [{ name: 'My location', kind: 'Location', coords: state.userPos }] : base;
-      const addr = addrQuery === q ? addrItems : [];
+      const items = input === fromInput && q === '' && state.gpsFixed ? [{ name: 'My location', kind: 'Location', coords: state.userPos }] : base;
+      const addr = slot.query === q ? slot.items : [];
       if (!items.length && !addr.length) { list.hidden = true; return; }
       list.innerHTML = items.map(suggItemHtml).join('')
         + (addr.length ? `<li class="sugg-group" aria-hidden="true">Addresses</li>` + addr.map(suggItemHtml).join('') : '');
       list.hidden = false;
       list.querySelectorAll('li[data-name]').forEach((li) => li.addEventListener('click', () => {
         const item = items.find((i) => i.name === li.dataset.name)
-          || addrItems.find((i) => i.name === li.dataset.name)
+          || slot.items.find((i) => i.name === li.dataset.name)
           || state.index.find((i) => i.name === li.dataset.name);
         list.hidden = true;
         if (item) { input.value = item.name; onPick(item); }
@@ -687,34 +734,47 @@ function renderPlanView(dest) {
     const scheduleAddress = () => {
       clearTimeout(addrTimer);
       const q = input.value.trim();
-      if (q.length < ADDRESS_MIN_CHARS || q.toLowerCase() === 'my location') { addrItems = []; addrQuery = ''; return; }
+      if (q.length < ADDRESS_MIN_CHARS || q.toLowerCase() === 'my location') { slot.items = []; slot.query = ''; return; }
       addrTimer = setTimeout(async () => {
         const results = dedupeAgainstLocal(await addressSearch.search(q), state.index);
         if (input.value.trim().toLowerCase() !== q.toLowerCase()) return;
-        addrItems = results;
-        addrQuery = q.toLowerCase();
+        slot.items = results;
+        slot.query = q.toLowerCase();
         render();
       }, ADDRESS_DEBOUNCE_MS);
     };
     input.addEventListener('input', () => { render(); scheduleAddress(); });
     input.addEventListener('focus', render);
   };
-  attachSuggest(fromInput, 'plan-from-sugg', (item) => { fromCoords = item.coords; });
-  attachSuggest(toInput, 'plan-to-sugg', (item) => { toCoords = item.coords; state.destination = { name: item.name, coords: item.coords }; });
+  attachSuggest(fromInput, 'plan-from-sugg', 'from', (item) => { fromCoords = item.coords; });
+  attachSuggest(toInput, 'plan-to-sugg', 'to', (item) => { toCoords = item.coords; state.destination = { name: item.name, coords: item.coords, kind: item.kind }; });
+  // Enter resolves the typed text the same way Show routes does — the
+  // Plan inputs had no Enter handler at all before (v0.6.0).
+  fromInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doPlan(); } });
+  toInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doPlan(); } });
   $('#plan-swap').onclick = () => {
     const a = fromInput.value; fromInput.value = toInput.value; toInput.value = a;
     const c = fromCoords; fromCoords = toCoords; toCoords = c;
   };
-  const doPlan = () => {
+  const doPlan = async () => {
     if (!toCoords) {
-      const match = dedupeHits(state.index.filter((i) => i.name.toLowerCase().includes(toInput.value.trim().toLowerCase())))[0];
-      if (match) { toCoords = match.coords; state.destination = { name: match.name, coords: match.coords }; }
+      const match = await resolveTyped(toInput, 'to');
+      if (match) { toCoords = match.coords; state.destination = { name: match.name, coords: match.coords, kind: match.kind }; }
     }
     if (!toCoords) { toast('Pick a destination first'); return; }
-    if (!fromCoords) fromCoords = state.userPos;
-    planRoute({ name: toInput.value || state.destination?.name || 'Destination', coords: toCoords }, fromCoords);
+    if (!fromCoords) {
+      // A typed start resolves the same way as a typed destination;
+      // otherwise the start is the live GPS position — never the
+      // Singapore-centre default. Refuse clearly when neither exists.
+      const start = await resolveTyped(fromInput, 'from');
+      if (start) fromCoords = start.coords;
+      else if (state.gpsFixed) fromCoords = state.userPos;
+      else { toast('Start point not set — allow location access, or pick a start from the suggestions'); return; }
+    }
+    planRoute({ name: state.destination?.name || toInput.value || 'Destination', coords: toCoords, kind: state.destination?.kind }, fromCoords);
   };
   $('#show-routes').onclick = doPlan;
+  updatePlanOriginState();
   if (toCoords) doPlan();
 }
 function loopNameAt(coord) {
@@ -725,8 +785,12 @@ function loopNameAt(coord) {
   return null;
 }
 function planRoute(dest, fromCoords) {
+  // Never plan from the Singapore-centre default: the origin must be a
+  // real GPS fix or an explicitly picked start (v0.6.0). Refuse clearly
+  // instead of silently routing from the middle of the island.
+  const from = fromCoords || (state.gpsFixed ? state.userPos : null);
+  if (!from) { toast('Start point not set — allow location access, or pick a start in Plan a ride'); return; }
   state.destination = dest;
-  const from = fromCoords || state.userPos;
   const routes = routeAllProfiles(state.graph, from, dest.coords, region.routing.profiles, region.routing.cyclingSpeedKmh);
   state.routes = routes;
   const rain = rainAlertForRoute(state.weather);
@@ -760,10 +824,10 @@ function planRoute(dest, fromCoords) {
     <p class="hint">${esc(routeWeather)} Bridge &amp; underpass markers are shown on the route line. Tap a card to switch routes.</p>
     <div class="voice-row"><button class="voice-toggle" id="voice-toggle" aria-pressed="true">Voice guidance</button><button class="voice-toggle" id="reroute-toggle" aria-pressed="true">Auto-reroute</button></div>
     ${turnsHtml}
-    <div class="sticky-actions">
+    ${sel ? `<div class="sticky-actions">
       <button class="cta" id="start-ride">Start Ride</button>
       <button class="cta secondary" id="export-gpx">Export GPX</button>
-    </div>`;
+    </div>` : ''}`;
   if (results) results.innerHTML = html;
   else {
     $('#sheet-content').innerHTML = `
@@ -791,8 +855,12 @@ function planRoute(dest, fromCoords) {
   bindCards();
   bindVoiceToggle($('#voice-toggle'));
   bindRerouteToggle($('#reroute-toggle'));
-  $('#start-ride').onclick = () => startRide(routes[state.selectedRoute]);
-  $('#export-gpx').onclick = () => {
+  // Start Ride / Export GPX only exist when a route was found (v0.6.0):
+  // offering "Start Ride" with no route started a ride to nowhere.
+  const startBtn = $('#start-ride');
+  if (startBtn) startBtn.onclick = () => startRide(routes[state.selectedRoute]);
+  const gpxBtn = $('#export-gpx');
+  if (gpxBtn) gpxBtn.onclick = () => {
     const r = routes[state.selectedRoute];
     if (r) download(`route-${dest.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.gpx`, routeToGpx(r.coords, `Route to ${dest.name}`));
   };
@@ -827,16 +895,28 @@ function fitRoute() {
     if (x < minX) minX = x; if (y < minY) minY = y;
     if (x > maxX) maxX = x; if (y > maxY) maxY = y;
   }
+  const cam = map.cameraForBounds([[minX, minY], [maxX, maxY]], { padding: visiblePad(), maxZoom: 15 });
+  if (cam) map.jumpTo(cam);
+}
+// Padding that keeps the map's focus clear of the sheet / panel / top
+// bar — half detent covers the bottom 50vh on phones; on desktop the
+// sheet is a 520px floating card bottom-right and the Layers panel sits
+// open on the left.
+function visiblePad() {
   const desktop = window.innerWidth > 700;
-  // Half detent covers the bottom 50vh on phones; on desktop the sheet is
-  // a 520px floating card bottom-right and the Layers panel sits open on
-  // the left. Pad the fit so the route stays in the uncovered part of
-  // the map — clear of the sheet, the panel and the top bar.
-  const pad = desktop
+  return desktop
     ? { top: 90, bottom: 40, left: 300, right: 560 }
     : { top: 90, bottom: Math.round(window.innerHeight * 0.5) + 24, left: 16, right: 16 };
-  const cam = map.cameraForBounds([[minX, minY], [maxX, maxY]], { padding: pad, maxZoom: 15 });
-  if (cam) map.jumpTo(cam);
+}
+// Zoom to the rider once per ride, on the first fixes (v0.6.0): the map
+// used to stay at the whole-island fit after Start Ride, so the rider
+// never saw themselves at street level. Re-issued while the zoom is
+// still low (a fix mid-ease can cancel it); once the map is at street
+// level the flag sticks, so a rider who zooms out later is left alone.
+function zoomToRider(pos) {
+  if (!map || !state.ride || state.ride.zoomedToRider) return;
+  if (map.getZoom() >= 15.5) { state.ride.zoomedToRider = true; return; }
+  map.easeTo({ center: pos, zoom: 16, padding: visiblePad(), duration: 800 });
 }
 function drawRoutes() {
   if (!map || !state.routes) return;
@@ -924,6 +1004,100 @@ function bindRerouteToggle(btn) {
     toast(isAutoRerouteOn() ? 'Auto-reroute on — going off-route re-plans your ride' : 'Auto-reroute off — the app will only warn you off-route');
   };
 }
+// GPS state (v0.6.0): a fix is recorded in one place so every consumer
+// — routing, the Plan origin line, the ride HUD — agrees on whether the
+// phone actually knows where it is. Before this, the Singapore-centre
+// default was silently used as "your position" and failures were
+// swallowed, so a ride could tick along at 0.00 km with no explanation.
+function noteGpsFix(pos) {
+  state.userPos = pos;
+  state.gpsFixed = true;
+  if (state.gpsDenied) state.gpsDenied = false;
+  updatePlanOriginState();
+}
+// Which browser's location setting the rider must fix (v0.6.0): iOS
+// never re-prompts once location is denied, so the app has to tell the
+// rider exactly where to turn it back on. Chrome on iOS has TWO
+// switches — Chrome's own site permission and the iOS system one —
+// and either off kills GPS with no prompt, so the Chrome steps name
+// both. iOS Safari, iOS Chrome and Android Chrome each get their own
+// path; nothing here is Safari-only.
+function locationRecoveryText() {
+  const ua = navigator.userAgent || '';
+  const ios = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (ios) {
+    if (/CriOS/i.test(ua)) {
+      return 'Location is off for Chrome. In Chrome, tap the lock icon in the address bar → Site settings → Location → Allow. Also check iOS Settings → Chrome → Location → While Using the App. Then tap Start Ride again.';
+    }
+    const browser = /FxiOS/i.test(ua) ? 'Firefox' : /EdgiOS/i.test(ua) ? 'Edge' : 'Safari';
+    if (browser === 'Safari') return 'Location is off for Safari. On your iPhone: Settings → Safari → Location → Ask, then tap Start Ride again.';
+    return `Location is off for ${browser}. On your iPhone: Settings → ${browser} → Location → While Using the App, then tap Start Ride again.`;
+  }
+  if (/Android/i.test(ua)) {
+    return 'Location is off for Chrome. Open Settings → Apps → Chrome → Permissions → Location → Allow only while using the app, then tap Start Ride again.';
+  }
+  return 'Location permission denied — turn on location access for this site in your browser’s site settings, then try again.';
+}
+function gpsErrorText(err) {
+  if (err?.code === 1) return locationRecoveryText();
+  if (err?.code === 3) return 'Waiting for GPS timed out — move somewhere with a clear view of the sky';
+  return 'Location unavailable — check GPS signal and try again';
+}
+// Surface a GPS failure: toast now, and (during a ride) a persistent
+// line in the ride HUD, so a silent 0.00 km ride is impossible. The
+// error sticks on the ride until a fix arrives and clears it.
+function handleGpsError(err, inRide) {
+  const msg = gpsErrorText(err);
+  // A denied permission needs a longer look — the recovery steps are
+  // the point, and iOS never re-prompts, so this text is the only way
+  // back in. The ride HUD line (and the Plan origin line) keep it
+  // visible persistently after the toast fades.
+  toast(msg, err?.code === 1 ? 9000 : 6000);
+  if (err?.code === 1) { state.gpsDenied = true; updatePlanOriginState(); }
+  if (inRide && state.ride) { state.ride.gpsError = msg; updateGpsState(); }
+}
+// A fix arrived during a ride: record it, clear any GPS error, refresh
+// the dot (and its heading arrow) and the live GPS status line.
+function noteRideFix(pos) {
+  if (!state.ride) return;
+  state.ride.lastFixAt = Date.now();
+  state.ride.gpsError = null;
+  noteGpsFix(pos);
+  setUserDot(pos);
+  updateGpsState();
+  zoomToRider(pos);
+}
+// Live GPS status in the ride HUD (v0.6.0): the line is always visible
+// during a ride and refreshes every second from tickRide, so a rider
+// can see at a glance whether fixes are flowing — and, when they stop
+// (screen locked, app backgrounded), exactly how long ago the last fix
+// was and what to do about it. Juz's trial ride ran 54 minutes on a
+// single stale fix with nothing on screen saying so.
+const GPS_STALE_S = 15;
+function updateGpsState() {
+  const el = $('#gps-state');
+  if (!el || !state.ride) return;
+  const ride = state.ride;
+  if (ride.gpsError) { el.textContent = ride.gpsError; el.hidden = false; return; }
+  if (!ride.lastFixAt) { el.textContent = 'Waiting for GPS…'; el.hidden = false; return; }
+  const ageS = Math.round((Date.now() - ride.lastFixAt) / 1000);
+  if (ageS > GPS_STALE_S) {
+    el.textContent = `GPS lost — last fix ${ageS}s ago. Bring the app to the foreground and keep the screen on.`;
+  } else {
+    el.textContent = `GPS · fix ${ageS}s ago`;
+  }
+  el.hidden = false;
+}
+function updatePlanOriginState() {
+  const el = $('#plan-origin-state');
+  if (!el) return;
+  // Denied, not merely unfixed: iOS never re-prompts, so the Plan view
+  // itself has to carry the exact recovery path before the rider taps GO.
+  if (state.gpsDenied) { el.textContent = locationRecoveryText(); return; }
+  el.textContent = state.gpsFixed
+    ? 'Start: My location — GPS fixed.'
+    : 'Start: My location — GPS not fixed yet. Allow location access, or pick a start from the suggestions.';
+}
 // Next-turn banner in the ride HUD — the visual companion to voice.
 function updateTurnBanner(v) {
   const b = $('#turn-banner');
@@ -947,16 +1121,52 @@ function updateTurnBanner(v) {
     b.hidden = false;
     return;
   }
+  // No turn near: keep a persistent banner so the rider always knows
+  // where they stand — straight-line distance left to the destination.
+  // Before this the banner vanished between turns and the ride looked dead.
+  const dest = state.destination, last = state.ride?.lastPos;
+  if (dest && last) {
+    const dM = Math.round(haversineKm(last, dest.coords) * 1000);
+    const d = dM >= 1000 ? `${(dM / 1000).toFixed(1)} km` : `${dM} m`;
+    b.innerHTML = `<b>Continue</b> — ${d} to go`;
+    b.hidden = false;
+    return;
+  }
   b.hidden = true;
 }
 function startRide(route) {
-  state.ride = { start: Date.now(), paused: false, pausedMs: 0, distKm: 0, track: [], lastPos: null, route };
+  state.ride = { start: Date.now(), paused: false, pausedMs: 0, distKm: 0, track: [], lastPos: null, lastFixAt: null, gpsError: null, zoomedToRider: false, route };
   $('#fab-compass').hidden = false;
   $('#fab-record').hidden = false;
   $('#fab-record').classList.add('pop');
   document.getElementById('record-dot')?.setAttribute('fill', '#ffffff');
   renderRecordView();
   setDetent('half');
+  // Compass heading (v0.6.0): ask for motion/orientation permission
+  // from this tap — iOS requires a user gesture, and the reference app
+  // prompts for it when navigation starts. Without it there is no
+  // heading at all. Fire and forget: the ride must not wait on it.
+  requestMotionPermission();
+  state.headingUp = true;
+  // Voice unlock (v0.6.0): a user gesture is the only reliable moment
+  // to warm up the phone's speech engine — iOS Safari can swallow the
+  // first speak() otherwise, and voices load only after a gesture.
+  if (route && isVoiceOn()) {
+    unlockVoice();
+    if (!voiceAvailable()) {
+      toast('Voice guidance is not available on this device');
+      const note = $('#voice-note');
+      if (note) note.hidden = false;
+    }
+  }
+  // Follow the rider from the first fix (v0.6.0): the map used to sit
+  // still until the locate FAB was tapped mid-ride. finishRide turns
+  // follow back off unless the rider had it on via the FAB already.
+  state.follow = true;
+  $('#fab-locate').classList.add('following');
+  // Already have a fix: zoom to the rider at once instead of waiting
+  // for the next one (v0.6.0).
+  if (state.gpsFixed) zoomToRider(state.userPos);
   // Riding a planned route: keep the route fitted in the visible map above
   // the half sheet, same as the plan view (Juz, 2026-11-30).
   if (route) fitRoute();
@@ -973,15 +1183,50 @@ function startRide(route) {
     state.ride.reroute = createRerouteTracker();
   }
   if (navigator.geolocation) {
+    // Ask for location explicitly at GO time (v0.6.0): this is the call
+    // that makes iOS show the permission prompt if it has not been
+    // granted yet — the app never asked at GO time before, so a
+    // first-time rider got no prompt and no fix. It also seeds the ride
+    // with an immediate fix instead of waiting for the watch.
+    navigator.geolocation.getCurrentPosition((p) => {
+      if (!state.ride) return;
+      if (p.coords.heading != null && Number.isFinite(p.coords.heading)) state.gpsHeading = p.coords.heading;
+      noteRideFix([p.coords.longitude, p.coords.latitude]);
+    }, (err) => { if (state.ride) handleGpsError(err, true); }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
     state.ride.watchId = navigator.geolocation.watchPosition((p) => {
       const pos = [p.coords.longitude, p.coords.latitude];
       if (!state.ride) return;
-      if (state.ride.lastPos) state.ride.distKm += haversineKm(state.ride.lastPos, pos);
+      const movedM = state.ride.lastPos ? haversineKm(state.ride.lastPos, pos) * 1000 : 0;
+      if (p.coords.heading != null && Number.isFinite(p.coords.heading)) state.gpsHeading = p.coords.heading;
+      noteRideFix(pos);
+      if (state.ride.lastPos) state.ride.distKm += movedM / 1000;
       state.ride.lastPos = pos;
       state.ride.track.push({ lat: pos[1], lng: pos[0], time: new Date().toISOString(), ele: p.coords.altitude });
-      if (state.follow && map) map.panTo(pos, { animate: false });
+      if (state.follow && map) {
+        // While the start-of-ride zoom is still easing in, the ease
+        // itself centres on the rider — a panTo/rotateTo here would
+        // cancel it and strand the map half-zoomed (v0.6.0). Once the
+        // zoom reaches street level the flag sticks and follow resumes.
+        if (state.ride.zoomedToRider) {
+          map.panTo(pos, { animate: false });
+          // Heading-up follow: rotate the map to the rider's heading once
+          // they are actually moving, so the map reads like the reference
+          // app's. The compass FAB turns this off (north up) at any time.
+          const h = currentHeading();
+          if (state.headingUp && h != null && movedM > 5) map.rotateTo(h, { animate: false });
+        }
+      }
       if (state.ride.voice && !state.ride.paused) updateTurnBanner(maybeReroute(pos, state.ride.voice.update(pos)));
-    }, () => {}, { enableHighAccuracy: true });
+    }, (err) => handleGpsError(err, true), { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 });
+    // Surface the permission state where useful: if location is already
+    // denied, say so at once instead of waiting for the watch to fail.
+    if (navigator.permissions?.query) {
+      navigator.permissions.query({ name: 'geolocation' }).then((s) => {
+        if (s.state === 'denied' && state.ride) handleGpsError({ code: 1 }, true);
+      }).catch(() => {});
+    }
+  } else {
+    handleGpsError(null, true);
   }
   tickRide();
 }
@@ -1044,12 +1289,14 @@ function renderRecordView() {
     <div class="ride-big" id="ride-time">00:00:00</div>
     <p class="ride-sub">${state.destination ? `Riding to ${esc(state.destination.name)}` : 'Free ride — no destination set'}</p>
     <div class="turn-banner" id="turn-banner" hidden></div>
+    <div class="turn-banner" id="gps-state">Waiting for GPS…</div>
     <div class="ride-stats">
       <div><b id="ride-dist">0.00 km</b><span>Distance</span></div>
       <div><b id="ride-speed">0.0 km/h</b><span>Speed</span></div>
       <div><b id="ride-avg">0.0 km/h</b><span>Average</span></div>
     </div>
     <div class="voice-row"><button class="voice-toggle" id="voice-toggle-ride" aria-pressed="true">Voice guidance</button><button class="voice-toggle" id="reroute-toggle-ride" aria-pressed="true">Auto-reroute</button></div>
+    <p class="hint" id="voice-note" hidden>Voice guidance is not available on this device.</p>
     <p class="hint">Voice guidance works best with the screen on — if the screen locks or the browser goes to the background, speech and GPS can pause.</p>
     <div class="cta-row">
       <button class="cta secondary" id="pause-ride">Pause</button>
@@ -1068,6 +1315,7 @@ function renderRecordView() {
 }
 function tickRide() {
   if (!state.ride) return;
+  updateGpsState(); // live fix age / GPS-lost line, every second (v0.6.0)
   const elapsed = Date.now() - state.ride.start - state.ride.pausedMs;
   const s = Math.floor(elapsed / 1000);
   const t = $('#ride-time');
@@ -1096,6 +1344,13 @@ function finishRide() {
   $('#fab-compass').hidden = true;
   $('#fab-record').hidden = true;
   document.getElementById('record-dot')?.setAttribute('fill', '#c62828');
+  // Follow was enabled for the ride (v0.6.0): turn it off again unless
+  // the rider had it on via the locate FAB before the ride — then its
+  // own watch is still running and the FAB state stays as it was.
+  if (state.followWatch == null) {
+    state.follow = false;
+    $('#fab-locate').classList.remove('following');
+  }
   $('#sheet-content').innerHTML = `
     <h2>Ride saved</h2>
     <div class="ride-stats">
@@ -1133,7 +1388,7 @@ function initFabs() {
     if (state.follow) { stopFollow(); return; }
     if (!navigator.geolocation) { toast('Geolocation is not available'); return; }
     navigator.geolocation.getCurrentPosition((p) => {
-      state.userPos = [p.coords.longitude, p.coords.latitude];
+      noteGpsFix([p.coords.longitude, p.coords.latitude]);
       startFollow();
       if (map) map.flyTo({ center: state.userPos, zoom: Math.max(map.getZoom(), 14) });
       updatePeek();
@@ -1141,13 +1396,14 @@ function initFabs() {
   });
   $('#fab-compass').addEventListener('click', () => {
     if (!map) return;
-    if (map.getBearing() !== 0) { map.rotateTo(0); toast('North up'); }
-    else if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition((p) => {
-        const heading = p.coords.heading;
-        if (heading != null) { map.rotateTo(heading); toast('Facing your heading'); }
-        else toast('No heading available yet — keep moving');
-      }, () => toast('No heading available'), { enableHighAccuracy: true });
+    // North up turns heading-up follow off for the rest of the ride;
+    // tapping again re-enables it (v0.6.0). The heading comes from the
+    // compass first, GPS course second — no fresh fix needed.
+    if (map.getBearing() !== 0) { map.rotateTo(0); state.headingUp = false; toast('North up'); }
+    else {
+      const h = currentHeading();
+      if (h != null) { map.rotateTo(h); state.headingUp = true; toast('Facing your heading'); }
+      else toast('No heading available yet — keep moving');
     }
   });
   $('#fab-record').addEventListener('click', () => {
@@ -1162,10 +1418,10 @@ function startFollow() {
   if (navigator.geolocation) {
     state.followWatch = navigator.geolocation.watchPosition((p) => {
       const pos = [p.coords.longitude, p.coords.latitude];
-      state.userPos = pos;
+      noteGpsFix(pos);
       setUserDot(pos);
       if (map) map.panTo(pos, { animate: false });
-    }, () => {}, { enableHighAccuracy: true });
+    }, (err) => { toast(gpsErrorText(err), 6000); stopFollow(); }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 });
   }
   toast('Following your location');
 }
@@ -1179,6 +1435,64 @@ function stopFollow() {
 function setUserDot(pos) {
   if (!map || !map.getSource('user-src')) return;
   map.getSource('user-src').setData({ type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: pos }, properties: {} }] });
+  // Heading arrow (v0.6.0): a triangle on the dot pointing where the
+  // rider faces. No heading, no arrow — the dot still shows.
+  const arrowSrc = map.getSource('user-arrow-src');
+  if (arrowSrc) {
+    const h = currentHeading();
+    arrowSrc.setData({ type: 'FeatureCollection', features: h == null ? [] : [{ type: 'Feature', geometry: { type: 'Point', coordinates: pos }, properties: { heading: h } }] });
+  }
+}
+
+// Compass heading (v0.6.0): iOS Safari needs an explicit permission
+// request from a user gesture (DeviceOrientationEvent.requestPermission)
+// — the reference app prompts for "Motion and Orientation" when
+// navigation starts, and ours never asked, so it never had a heading.
+// The heading drives the map follow (heading-up) and the arrow on the
+// user dot; GPS course-over-ground is the fallback when the compass is
+// denied or unavailable.
+function currentHeading() {
+  if (typeof state.heading === 'number' && Number.isFinite(state.heading)) return state.heading;
+  if (typeof state.gpsHeading === 'number' && Number.isFinite(state.gpsHeading)) return state.gpsHeading;
+  return null;
+}
+function updateHeadingIndicator() {
+  // The arrow re-renders with the dot; the map itself only rotates on
+  // GPS fixes (in the ride watch), so orientation jitter never spins it.
+  if ((state.ride || state.follow) && state.userPos) setUserDot(state.userPos);
+}
+function startHeadingWatch() {
+  if (state.headingWatching) return;
+  state.headingWatching = true;
+  const onOrient = (e) => {
+    let h = null;
+    if (typeof e.webkitCompassHeading === 'number' && Number.isFinite(e.webkitCompassHeading)) h = e.webkitCompassHeading;
+    else if (e.absolute && typeof e.alpha === 'number' && Number.isFinite(e.alpha)) h = 360 - e.alpha;
+    if (h == null) return;
+    state.heading = ((h % 360) + 360) % 360;
+    updateHeadingIndicator();
+  };
+  window.addEventListener('deviceorientationabsolute', onOrient, true);
+  window.addEventListener('deviceorientation', onOrient, true);
+}
+function requestMotionPermission() {
+  const DOE = window.DeviceOrientationEvent;
+  const ua = navigator.userAgent || '';
+  const ios = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (ios && DOE && typeof DOE.requestPermission === 'function') {
+    // iOS only: the system prompt — must be called from the tap gesture.
+    // The promise resolves when the user answers; the listeners below
+    // are registered regardless, so events flow as soon as permission
+    // is granted instead of waiting on the prompt.
+    DOE.requestPermission().then((res) => {
+      state.motionGranted = res === 'granted';
+    }).catch(() => { state.motionGranted = false; });
+  }
+  // Listen regardless: on iOS the events only flow after the prompt is
+  // granted; elsewhere they flow at once. Never gate the listeners on
+  // the permission promise — on desktop Chrome it exists but never
+  // resolves, and the heading would never start.
+  startHeadingWatch();
 }
 
 // ---------- Top bar: theme, share, install, feedback, about ----------
@@ -1207,7 +1521,7 @@ function aboutHtml() {
   const s = state.stats;
   const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
   return `<dl class="sheet-list">
-    <dt>Cycling App v0.5.0 — Singapore</dt>
+    <dt>Cycling App v0.6.0 — Singapore</dt>
     <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording, Singapore address search. No accounts, no tracking. Address search goes through a small proxy (OneMap) only when configured — otherwise it is keyless Photon — and typed searches carry no identity either way.</dd>
     <dt>Data (live counts)</dt>
     <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
@@ -1349,13 +1663,13 @@ async function boot() {
   canvas.addEventListener('touchend', () => { clearTimeout(touchTimer); touchTimer = null; });
   if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition((p) => {
-      state.userPos = [p.coords.longitude, p.coords.latitude];
+      noteGpsFix([p.coords.longitude, p.coords.latitude]);
       setUserDot(state.userPos);
       updatePeek();
-    }, () => {}, { timeout: 5000 });
+    }, (err) => { toast(gpsErrorText(err)); }, { timeout: 10000, maximumAge: 5000 });
   }
   window.addEventListener('resize', () => { if (window.innerWidth > 560) setLayersOpen(true); });
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.5.0', map };
+  window.__cyclingApp = { state, region, version: '0.6.0', map };
 }
 document.addEventListener('DOMContentLoaded', boot);

@@ -123,6 +123,20 @@ export function dedupeAgainstLocal(addressItems, localItems) {
   });
 }
 
+// Resolve typed text to a place (v0.6.0): a local hit first — the same
+// order as the suggestion list — else the first remote address result.
+// Pure: the caller awaits the remote search first and passes its
+// results in. Returns null for empty text, "My location" (a GPS start,
+// not a place) and when nothing matches.
+export function pickTypedMatch(query, localItems, remoteItems) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q || q === 'my location') return null;
+  const local = (localItems || []).find((i) => (i.name || '').toLowerCase().includes(q));
+  if (local) return local;
+  const remote = (remoteItems || [])[0];
+  return remote || null;
+}
+
 // Photon source (v0.4.0) — same interface as before, now built on
 // the shared remote-search factory.
 export function createAddressSearch(opts = {}) {

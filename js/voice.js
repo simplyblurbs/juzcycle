@@ -24,15 +24,16 @@ export function setVoiceOn(on) {
   if (!on) stopSpeaking();
 }
 
-// Speak one prompt. Cancels any utterance still speaking first, so
-// prompts never overlap or queue up behind each other. Returns false
-// when muted or when speech is unavailable — callers must not treat a
-// false return as an error.
+// Speak one prompt. Cancels the previous utterance first ONLY when
+// something is actually speaking — an unconditional cancel() immediately
+// before speak() can swallow the utterance on iOS Safari (v0.6.0).
+// Returns false when muted or when speech is unavailable — callers must
+// not treat a false return as an error.
 export function speak(text) {
   if (!isVoiceOn()) return false;
   if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') return false;
   try {
-    speechSynthesis.cancel();
+    if (speechSynthesis.speaking) speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'en-SG';
     u.rate = 1;
@@ -42,6 +43,52 @@ export function speak(text) {
 }
 export function stopSpeaking() {
   try { if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel(); } catch { /* no speech */ }
+}
+
+// Voice availability (v0.6.0): the app used to assume speech worked and
+// fail silently on a phone where it did not. unlockVoice() is called
+// from the Start Ride tap — a user gesture, the only moment iOS Safari
+// reliably lets speech warm up. voiceState is the HUD's source of truth:
+// `available` is false only when the API itself is missing; an empty
+// voice list at unlock time just means voices have not loaded yet.
+export const voiceState = { available: true, unlocked: false, voices: 0 };
+export function voiceAvailable() { return voiceState.available; }
+export function unlockVoice() {
+  if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') {
+    voiceState.available = false;
+    return false;
+  }
+  const loadVoices = () => (typeof speechSynthesis.getVoices === 'function' ? speechSynthesis.getVoices() : []);
+  const voices = loadVoices();
+  voiceState.voices = voices.length;
+  if (voices.length > 0) {
+    voiceState.available = true;
+    warmUp();
+    return true;
+  }
+  // iOS returns [] until the voiceschanged event fires: wait for it
+  // once, then warm up. Prompts still go through speak() meanwhile —
+  // they may be silent until voices arrive, but they are not lost.
+  if (typeof speechSynthesis.addEventListener === 'function') {
+    speechSynthesis.addEventListener('voiceschanged', () => {
+      const v = loadVoices();
+      voiceState.voices = v.length;
+      if (v.length > 0) { voiceState.available = true; warmUp(); }
+    }, { once: true });
+  }
+  return false;
+}
+// A short silent utterance: warms the speech engine so the first real
+// prompt is not swallowed, without the rider hearing a test phrase.
+function warmUp() {
+  try {
+    const u = new SpeechSynthesisUtterance('Voice guidance on');
+    u.lang = 'en-SG';
+    u.volume = 0;
+    u.rate = 1;
+    speechSynthesis.speak(u);
+    voiceState.unlocked = true;
+  } catch { /* warm-up failure must never break the ride */ }
 }
 
 // Prompt distances (metres before the turn), Google Maps / Waze style:
