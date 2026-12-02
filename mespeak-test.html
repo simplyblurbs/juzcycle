@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JuzCycle meSpeak test — free in-browser voice</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 24px; line-height: 1.5; }
+  button { display: block; width: 100%; font-size: 19px; padding: 18px; margin: 14px 0; border-radius: 12px; }
+  #log { white-space: pre-wrap; background: #f2f2f2; padding: 12px; border-radius: 8px; min-height: 120px; }
+  .note { color: #555; }
+</style>
+</head>
+<body>
+<h1>meSpeak test</h1>
+<p class="note">Free in-browser speech engine (eSpeak). It makes real audio on the phone itself — no server, no cost. Tap a button and listen. This is a test page only, not part of the app.</p>
+<p id="env">Loading voice…</p>
+<button id="btn-a">A — Speak a turn prompt (meSpeak playback)</button>
+<button id="btn-b">B — Speak it via raw audio data (own player)</button>
+<pre id="log"></pre>
+<script src="mespeak/mespeak.js"></script>
+<script>
+  const logEl = document.getElementById('log');
+  function log(msg) {
+    const t = new Date().toLocaleTimeString();
+    logEl.textContent += '[' + t + '] ' + msg + '\n';
+  }
+  meSpeak.loadConfig();
+  meSpeak.loadVoice('en-us.json', function(ok, msg) {
+    log('voice load: ' + (ok ? 'OK' : 'FAILED ' + msg));
+    document.getElementById('env').textContent =
+      'meSpeak ready: voice loaded=' + meSpeak.isVoiceLoaded('en/en-us') +
+      ' · canPlay=' + meSpeak.canPlay() + ' · ' + navigator.userAgent;
+  });
+  const PROMPT = 'Turn right in 200 metres onto Eastern Coastal Loop.';
+  document.getElementById('btn-a').addEventListener('click', () => {
+    log('A tapped');
+    try {
+      meSpeak.speak(PROMPT, { speed: 175 }, function(ok) { log('A: speak callback, success=' + ok); });
+      log('A: speak() called');
+    } catch (e) { log('A: THREW ' + e); }
+  });
+  document.getElementById('btn-b').addEventListener('click', () => {
+    log('B tapped');
+    try {
+      meSpeak.speak(PROMPT, { rawdata: 'array', speed: 175 }, function(ok, id, stream) {
+        const size = stream ? (stream.byteLength || stream.length || 0) : 0;
+        const kind = stream ? (stream.constructor ? stream.constructor.name : typeof stream) : 'none';
+        log('B: speak callback, success=' + ok + ', stream type=' + kind + ', size=' + size);
+        if (!ok || !stream) return;
+        let buf = null;
+        if (stream instanceof ArrayBuffer) buf = stream;
+        else if (stream.buffer instanceof ArrayBuffer) buf = stream.buffer;
+        else if (Array.isArray(stream)) buf = new Uint8Array(stream).buffer;
+        if (!buf) { log('B: cannot use stream of type ' + kind); return; }
+        const AC = window.AudioContext || window.webkitAudioContext;
+        const ctx = new AC();
+        if (ctx.state === 'suspended') ctx.resume();
+        ctx.decodeAudioData(buf.slice(0), function(decoded) {
+          const d = decoded.getChannelData(0);
+          let peak = 0;
+          for (let i = 0; i < d.length; i += 10) { const v = Math.abs(d[i]); if (v > peak) peak = v; }
+          log('B: decoded ' + decoded.duration.toFixed(2) + ' s, peak=' + peak.toFixed(3) + ' (0 = silent), playing now');
+          const src = ctx.createBufferSource();
+          src.buffer = decoded; src.connect(ctx.destination); src.start();
+        }, function(e) { log('B: decode FAILED ' + e); });
+      });
+      log('B: speak() called (generating audio…)');
+    } catch (e) { log('B: THREW ' + e); }
+  });
+</script>
+</body>
+</html>
