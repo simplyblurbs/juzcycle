@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.6.3)
+# Cycling App — Singapore (v0.6.4)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.6.3-blue)
+![Version](https://img.shields.io/badge/version-v0.6.4-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -135,6 +135,41 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.6.4 release notes
+
+- **Voice guidance: the confirmation is no longer cancelled by the
+  app itself, and it no longer waits on a timer.** v0.6.3 still
+  stayed silent on the rider's iPhone in both Chrome and Safari.
+  Two causes, both fixed. First, proven against a real speech
+  engine: the silent prime was still playing when the confirmation
+  was due 400 ms later, so `speak()` cancelled it — and the cancel
+  ate the confirmation too, on every toggle and every Start Ride.
+  `speak()` now never cancels before speaking; utterances queue
+  instead, and `cancel()` lives only in `stopSpeaking()`. Second,
+  the confirmation fired from a `setTimeout` after the tap, and
+  iOS silently denies audio that is not started synchronously
+  inside the tap — which also explains the Safari failure, since
+  Safari loads voices synchronously. The prime and the audible
+  confirmation are now both spoken in the tap's own call stack
+  (the engine queues them; the confirmation plays when the prime
+  ends, ~0.8 s after the tap), and the timer path is deleted
+  entirely. The GPS-fix retry only fires when the tap-time speak
+  was never attempted, so it cannot double-speak. Kept from
+  v0.6.3: no voices gate, `voiceschanged` bookkeeping only, the
+  3 s "voice unavailable" HUD note, the heard probe, mute
+  respected. The turn prompts go through the same `speak()` with
+  no cancel and no gate, and the harness checks they still fire
+  after the confirmation (200 m heads-up, at the turn, after
+  unmute, after reroute) — the confirmation unlocks speech for
+  the whole ride, not just the toggle. Static suite 377/0,
+  browser harness 226/0, zero app console errors. Verified
+  against the real speech API with zero voices loaded: the prime
+  and the confirmation are issued 4 ms apart with no cancel and
+  no 'canceled' event. The sandbox speech engine never fires
+  onstart/onend even for a bare page with no app code, so
+  audibility on a real phone is still only proven by the rider's
+  phone.
 
 ## v0.6.3 release notes
 
