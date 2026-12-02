@@ -63,15 +63,19 @@ export function tokenIsFresh(state, nowMs = Date.now()) {
 
 // POST email + password -> { token, expiryMs }. Throws on any failure;
 // callers treat that as "OneMap unavailable" (the app falls back).
-export async function refreshToken(env, fetchImpl = fetch) {
+// The token fetch runs through the same 5 s fetchWithTimeout as search
+// (v0.6.0): with no timeout a cold start hung ~36 s while the app gives
+// up after 3 s — the proxy must fail fast so the app falls back to
+// Photon instead of stalling. timeoutMs is a testing seam only.
+export async function refreshToken(env, fetchImpl = fetch, timeoutMs = ONEMAP_TIMEOUT_MS) {
   if (!env?.ONEMAP_EMAIL || !env?.ONEMAP_PASSWORD) {
     throw new Error('OneMap credentials not configured');
   }
-  const res = await fetchImpl(ONEMAP_TOKEN_URL, {
+  const res = await fetchWithTimeout(ONEMAP_TOKEN_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: env.ONEMAP_EMAIL, password: env.ONEMAP_PASSWORD }),
-  });
+  }, timeoutMs, fetchImpl);
   if (!res.ok) throw new Error(`OneMap token request failed: ${res.status}`);
   const json = await res.json();
   const expiryMs = parseExpiry(json.expiry_timestamp);
