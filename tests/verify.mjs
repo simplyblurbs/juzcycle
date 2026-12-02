@@ -1,4 +1,4 @@
-// Static verification for Cycling App v0.6.4 — no browser needed.
+// Static verification for Cycling App v0.6.5 — no browser needed.
 // Checks: JS syntax, GeoJSON validity + feature counts, UI hooks present
 // in index.html, A* routing (contracted OSM graph + display-layer fallback)
 // produces 3 profiles with path-mix bars, turn-by-turn, GPX export shape,
@@ -20,7 +20,7 @@ const check = (name, ok, detail = '') => {
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 
 // 1. JS syntax (node --check, no execution of app code)
-for (const f of ['js/app.js','js/router.js','js/weather.js','js/gpx.js','js/voice.js','js/reroute.js','js/address.js','config/regions.js','regions/sg/index.js','scripts/serve.mjs','scripts/build-osm-graph.mjs','scripts/check-data-freshness.mjs']) {
+for (const f of ['js/app.js','js/router.js','js/weather.js','js/gpx.js','js/voice.js','js/reroute.js','js/address.js','js/rides.js','config/regions.js','regions/sg/index.js','scripts/serve.mjs','scripts/build-osm-graph.mjs','scripts/check-data-freshness.mjs']) {
   try { execSync(`node --check ${path.join(root, f)}`, { stdio: 'pipe' }); check(`syntax ${f}`, true); }
   catch (e) { check(`syntax ${f}`, false, e.message); }
 }
@@ -63,6 +63,7 @@ for (const [name, hay, needle] of [
   ['top icon share', html, 'id="share-btn"'],
   ['top icon install', html, 'id="install-btn"'],
   ['top icon feedback', html, 'id="feedback-btn"'],
+  ['top icon my rides', html, 'id="rides-btn"'],
   ['FAB rain', html, 'id="fab-rain"'],
   ['FAB locate', html, 'id="fab-locate"'],
   ['FAB compass', html, 'id="fab-compass"'],
@@ -303,7 +304,7 @@ check('app uses the combined OneMap + Photon search', app.includes('createCombin
 check('app reads a ?onemapProxy= testing override', app.includes("get('onemapProxy')"));
 check('OneMap credited in ATTRIBUTION.md', read('ATTRIBUTION.md').includes('OneMap (Singapore Land Authority)'));
 check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land Authority)') && app.includes('Cloudflare Worker proxy'));
-check('app version is v0.6.4', app.includes("version: '0.6.4'"));
+check('app version is v0.6.5', app.includes("version: '0.6.5'"));
 
 // OneMap module unit tests (pure modules — no browser needed).
 const { formatOneMapLabel, parseOneMapResults, mergeAddressResults, createOneMapSearch, createCombinedAddressSearch } = await import('../js/address.js');
@@ -733,12 +734,62 @@ const { routeToGpx } = await import('../js/gpx.js');
 const gpx = routeToGpx(contractedRoutes.safest.coords, 'Test route');
 check('gpx valid shape', gpx.includes('<gpx') && gpx.includes('<trkpt') && gpx.includes('</gpx>'));
 
+// 6b. Ride summary + My Rides history (v0.6.5, Juz 2026-12-02): when a
+// ride ends, one finish card (destination, date/time, distance, time,
+// avg speed, small route map, Share + Export GPX only) replaces the
+// ride HUD; finished rides persist in localStorage (bounded) and list
+// in My Rides, one row each with a GPX link; tapping a row re-opens
+// its summary card. The old standalone plan-view Export GPX is gone —
+// the finish card is the only export path.
+const ridesJs = read('js/rides.js');
+check('rides module cached offline by the service worker', read('sw.js').includes('./js/rides.js'));
+check('rides history button in the top bar', html.includes('id="rides-btn"'));
+check('no standalone Export GPX button in the plan view (relocated to the finish card)', !app.includes('id="export-gpx"'));
+check('finish card has Share + Export GPX (the only export path)', app.includes('id="share-ride"') && app.includes('id="export-ride-gpx"'));
+check('finish card shows destination + date + small route map', app.includes('ride-map') && app.includes('trackSvg(ride.track)'));
+check('finish card stats come from the real ride (distance, elapsed, avg)', app.includes('fmtElapsed(ride.elapsedMs)') && app.includes('avgSpeedKmh(ride.distKm, ride.elapsedMs)'));
+check('finish no longer auto-downloads GPX', !fnSpan('finishRide').includes('download(`ride-'));
+check('history list renders one row per ride with a GPX link', app.includes('renderRidesList') && app.includes('ride-row-gpx'));
+check('history row re-opens the summary card', app.includes('renderRideSummary(ride, { fromHistory: true })'));
+check('Share uses navigator.share with the GPX file where supported, clipboard fallback', app.includes('navigator.canShare') && app.includes('clipboard.writeText'));
+check('rides storage is bounded (max rides + max points + compact track)', ridesJs.includes('MAX_RIDES = 20') && ridesJs.includes('MAX_POINTS = 500') && ridesJs.includes('MIN_POINT_GAP_M = 10'));
+check('GPX is regenerated from the stored track, never stored as a string', ridesJs.includes('rideToTrackPoints') && !ridesJs.includes('trackToGpx'));
+check('rides storage key is versioned', ridesJs.includes("RIDES_KEY = 'juzcycle-rides-v1'"));
+
+// Rides module unit tests (pure module — no browser needed).
+const { compactTrack, rideToTrackPoints, loadRides, saveRide, fmtElapsed, avgSpeedKmh, trackSvg, formatRideDate, rideSummaryText, RIDES_KEY, MAX_RIDES, MAX_POINTS } = await import('../js/rides.js');
+{
+  check('fmtElapsed: seconds / minutes / hours', fmtElapsed(18000) === '18 s' && fmtElapsed(12 * 60000) === '12 min' && fmtElapsed(77 * 60000) === '1 h 17 m');
+  check('avgSpeedKmh: 20.7 km in 77 min is 16.1 km/h', Math.abs(avgSpeedKmh(20.7, 77 * 60000) - 16.1) < 0.1);
+  check('avgSpeedKmh guards zero time', avgSpeedKmh(5, 0) === 0);
+  const fakeStore = (() => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, v) }; })();
+  const mkRide = (id, distKm) => ({ id, dest: 'East Coast Park Area F', startedAt: 1700000000000, endedAt: 1700003600000, distKm, elapsedMs: 3600000, track: [[103.8, 1.3, 1700000000000], [103.81, 1.301, 1700000060000]] });
+  check('history round-trips through storage', (() => { saveRide(mkRide('a', 12.3), fakeStore); const rs = loadRides(fakeStore); return rs.length === 1 && rs[0].id === 'a' && rs[0].distKm === 12.3; })());
+  check('history newest first', (() => { saveRide(mkRide('b', 5), fakeStore); const rs = loadRides(fakeStore); return rs[0].id === 'b' && rs[1].id === 'a'; })());
+  check('history is capped at MAX_RIDES', (() => { for (let i = 0; i < 25; i++) saveRide(mkRide(`r${i}`, i), fakeStore); return loadRides(fakeStore).length === MAX_RIDES; })());
+  check('history survives a corrupt store (returns [])', (() => { const bad = (() => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, v) }; })(); bad.setItem(RIDES_KEY, '{not json'); return loadRides(bad).length === 0; })());
+  check('compactTrack decimates points under 10 m apart', (() => {
+    const track = [];
+    for (let i = 0; i < 8; i++) track.push({ lat: 1.3, lng: 103.8 + i * 0.00001, time: new Date(1700000000000 + i * 1000).toISOString() }); // ~1.1 m apart, max ~7.8 m from the first
+    track.push({ lat: 1.31, lng: 103.9, time: new Date(1700000008000).toISOString() });
+    return compactTrack(track).length === 2; // first + the far point only
+  })());
+  const longTrack = Array.from({ length: 3000 }, (_, i) => ({ lat: 1.3 + i * 0.0001, lng: 103.8 + i * 0.0001, time: new Date(1700000000000 + i * 1000).toISOString() }));
+  check('compactTrack caps at MAX_POINTS', compactTrack(longTrack).length <= MAX_POINTS + 1);
+  check('compactTrack keeps first and last points', (() => { const c = compactTrack(longTrack); return c[0][0] === 103.8 && Math.abs(c[c.length - 1][0] - 104.0999) < 1e-6; })());
+  check('trackSvg draws a polyline for 2+ points', trackSvg([[103.8, 1.3, 0], [103.81, 1.301, 1000]]).includes('<polyline'));
+  check('trackSvg returns empty for fewer than 2 points', trackSvg([[103.8, 1.3, 0]]) === '' && trackSvg([]) === '');
+  check('rideToTrackPoints expands compact storage for GPX', (() => { const pts = rideToTrackPoints(mkRide('x', 1)); return pts.length === 2 && pts[0].lat === 1.3 && pts[0].lng === 103.8; })());
+  check('ride summary text names the destination + distance', rideSummaryText(mkRide('y', 12.3)).includes('East Coast Park Area F') && rideSummaryText(mkRide('y', 12.3)).includes('12.30 km'));
+  check('formatRideDate is a readable date + time', /\d{1,2} \w{3} \d{4} · \d{2}:\d{2}/.test(formatRideDate(1700000000000)));
+}
+
 // 7. Required files
 for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','sw.js','icons/icon-192.png','icons/icon-512.png','config/regions.js','regions/sg/index.js','regions/sg/data/routing.graph.json','regions/sg/data/mrt.geojson','regions/sg/data/wx.zones.geojson','vendor/maplibre/maplibre-gl.js','vendor/maplibre/maplibre-gl.css','styles/minimal.json','scripts/check-data-freshness.mjs','.github/workflows/weekly-data-check.yml'])
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.6.4', sw.includes('cycling-app-v0.6.4'));
+check('sw cache v0.6.5', sw.includes('cycling-app-v0.6.5'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);

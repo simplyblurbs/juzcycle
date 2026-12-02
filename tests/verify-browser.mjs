@@ -1,4 +1,4 @@
-// v0.6.2 headless browser check — mobile 390x844 + desktop 1280x800.
+// v0.6.5 headless browser check — mobile 390x844 + desktop 1280x800.
 // Requires Playwright Chromium (playwright-core):  npm i -D playwright-core
 // Run: node tests/verify-browser.mjs   (serves the app on :8123 first)
 // Exits 2 if Playwright is not installed (check not run, not passed).
@@ -241,7 +241,7 @@ try {
       };
     });
     console.log(`\n[${label} ${w}x${h}]`, JSON.stringify(state, null, 2));
-    ok(label, 'app booted v0.6.4', state?.version === '0.6.4');
+    ok(label, 'app booted v0.6.5', state?.version === '0.6.5');
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);
@@ -250,7 +250,7 @@ try {
     ok(label, 'weather temp 31°C (mocked avg)', state?.weatherTemp === 31, `temp=${state?.weatherTemp}`);
     ok(label, 'rain forecast detected (mocked)', (state?.rainAreas || []).length === 2, `rainAreas=${JSON.stringify(state?.rainAreas)}`);
     ok(label, 'bottom sheet peek', state?.sheet === 'peek');
-    ok(label, '5 top icons present', (state?.topIcons || []).length === 5, `icons=${JSON.stringify(state?.topIcons)}`);
+    ok(label, '6 top icons present', (state?.topIcons || []).length === 6, `icons=${JSON.stringify(state?.topIcons)}`);
     ok(label, 'theme toggle is icon-only (no text label)', state?.themeBtnText === '', `text=${JSON.stringify(state?.themeBtnText)}`);
     ok(label, 'Layers panel rows (19: master + 7 loops + 6 network + 5 fun)', state?.layerRows === 19, `rows=${state?.layerRows}`);
     ok(label, 'Plan a ride is the primary button on first paint', state?.planBtn);
@@ -396,7 +396,7 @@ try {
     ok(label, '3 route cards rendered', cards.n === 3);
     ok(label, 'path-mix bars rendered', cards.mixbars === 3);
     ok(label, 'turn-by-turn list rendered', cards.turns >= 2, `turns=${cards.turns}`);
-    ok(label, 'Start Ride + Export GPX present', cards.startRide && cards.exportGpx);
+    ok(label, 'Start Ride present, no standalone Export GPX (relocated to the finish card, v0.6.5)', cards.startRide && !cards.exportGpx);
     // v0.2.1: the planned route must be VISIBLE — sheet at half detent
     // (not covering the map) and the selected line fitted into the
     // uncovered map area, thick violet + white casing (Juz, 2026-11-30).
@@ -851,7 +851,7 @@ try {
     await page.waitForTimeout(600);
     const about = await page.evaluate(() => {
       const t = document.querySelector('#sheet-content')?.textContent || '';
-      return { version: t.includes('v0.6.4'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
+      return { version: t.includes('v0.6.5'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
     });
     ok(label, 'About sheet opens with version', about.version);
     ok(label, 'About sheet carries the full credits', about.osm && about.ofm && about.sgd, JSON.stringify(about));
@@ -1118,6 +1118,117 @@ try {
     await ctx.close();
   }
 
+  // v0.6.5: ride summary + My Rides history. Finish a real ride (GPS
+  // fixes along the route), check the finish card shows the real stats
+  // + a small route map, that the ride is saved in localStorage, that
+  // My Rides lists it after a reload, that a row re-opens the card,
+  // and that GPX exports from a history row. The old standalone
+  // plan-view Export GPX is gone — the finish card is the only path.
+  {
+    const { ctx, page, errors } = await newPage('rides-history', 390, 844);
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    // Plan view has Start Ride only — no Export GPX anywhere.
+    await page.click('#plan-ride-btn');
+    await page.waitForTimeout(600);
+    await page.fill('#plan-from', 'Orchard');
+    await page.waitForTimeout(600);
+    await page.click('#plan-from-sugg li');
+    await page.waitForTimeout(500);
+    await page.fill('#plan-to', 'East Coast Park');
+    await page.waitForTimeout(600);
+    await page.click('#plan-to-sugg li');
+    await page.waitForTimeout(500);
+    await page.click('#show-routes');
+    await page.waitForTimeout(3500);
+    const planBtns = await page.evaluate(() => ({ start: !!document.querySelector('#start-ride'), exportGpx: !!document.querySelector('#export-gpx') }));
+    ok('rides-history', 'plan view has Start Ride and no standalone Export GPX (v0.6.5)', planBtns.start && !planBtns.exportGpx, JSON.stringify(planBtns));
+    await page.click('#start-ride');
+    await page.waitForTimeout(1500);
+    // Walk the rider along the route so the ride has real distance +
+    // a track to draw on the summary map.
+    const walk = await page.evaluate(() => {
+      const st = window.__cyclingApp.state;
+      const route = st.routes[st.selectedRoute];
+      return { mid: route.coords[Math.floor(route.coords.length / 2)], dest: st.destination.coords };
+    });
+    const moveTo = async (coord) => { await ctx.setGeolocation({ latitude: coord[1], longitude: coord[0] }); await page.waitForTimeout(900); };
+    await moveTo(walk.mid);
+    await moveTo(walk.dest);
+    const before = await page.evaluate(() => {
+      const r = window.__cyclingApp.state.ride;
+      return { distKm: r.distKm, elapsedMs: Date.now() - r.start - r.pausedMs, track: r.track.length };
+    });
+    await page.click('#finish-ride');
+    await page.waitForTimeout(800);
+    const card = await page.evaluate(() => {
+      const txt = document.querySelector('#sheet-content')?.textContent || '';
+      const stats = [...document.querySelectorAll('.ride-stats b')].map((b) => b.textContent);
+      return {
+        saved: txt.includes('Ride saved'),
+        dest: txt.includes('East Coast Park'),
+        stats,
+        map: !!document.querySelector('.ride-map svg polyline'),
+        mapPts: document.querySelector('.ride-map svg polyline')?.getAttribute('points')?.split(' ').length || 0,
+        share: !!document.querySelector('#share-ride'),
+        exportGpx: !!document.querySelector('#export-ride-gpx'),
+        oldSave: !!document.querySelector('#save-gpx-again'),
+        done: !!document.querySelector('#ride-done'),
+      };
+    });
+    console.log('\n[rides-history]', JSON.stringify({ before, card }));
+    ok('rides-history', 'finish card renders with the destination + saved note', card.saved && card.dest, JSON.stringify(card));
+    ok('rides-history', 'finish card distance matches the real ride', card.stats[0] === `${before.distKm.toFixed(2)} km`, JSON.stringify({ card, before }));
+    ok('rides-history', 'finish card average matches distance/time', (() => { const avg = parseFloat(card.stats[2]); const expect = before.distKm / (before.elapsedMs / 3600000); return Math.abs(avg - expect) / expect < 0.25; })(), JSON.stringify({ card, before }));
+    ok('rides-history', 'finish card draws the small route map from the track', card.map && card.mapPts >= 2, JSON.stringify(card));
+    ok('rides-history', 'finish card has exactly Share + Export GPX (no old Save GPX)', card.share && card.exportGpx && !card.oldSave, JSON.stringify(card));
+    // History: the ride is stored, listed, and survives a reload.
+    const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('juzcycle-rides-v1') || '[]'));
+    ok('rides-history', 'finished ride is saved in localStorage', stored.length === 1 && stored[0].dest.includes('East Coast Park') && stored[0].distKm > 0, JSON.stringify(stored.map((s) => ({ dest: s.dest, distKm: s.distKm, pts: s.track.length }))));
+    await page.click('#rides-btn');
+    await page.waitForTimeout(600);
+    const list = await page.evaluate(() => ({
+      rows: document.querySelectorAll('.ride-row').length,
+      text: document.querySelector('#sheet-content')?.textContent || '',
+    }));
+    ok('rides-history', 'My Rides lists the finished ride', list.rows === 1 && list.text.includes('East Coast Park'), JSON.stringify(list));
+    await page.reload({ waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await page.click('#rides-btn');
+    await page.waitForTimeout(600);
+    const list2 = await page.evaluate(() => ({ rows: document.querySelectorAll('.ride-row').length, text: document.querySelector('#sheet-content')?.textContent || '' }));
+    ok('rides-history', 'history persists across reload', list2.rows === 1 && list2.text.includes('East Coast Park'), JSON.stringify(list2));
+    // Row tap re-opens the summary card.
+    await page.click('.ride-row-main');
+    await page.waitForTimeout(600);
+    const reopened = await page.evaluate(() => {
+      const txt = document.querySelector('#sheet-content')?.textContent || '';
+      return { dest: txt.includes('East Coast Park'), stats: [...document.querySelectorAll('.ride-stats b')].map((b) => b.textContent), share: !!document.querySelector('#share-ride'), exportGpx: !!document.querySelector('#export-ride-gpx') };
+    });
+    ok('rides-history', 'tapping a history row re-opens the summary card', reopened.dest && reopened.share && reopened.exportGpx && reopened.stats[0] === `${before.distKm.toFixed(2)} km`, JSON.stringify(reopened));
+    // GPX export from a history row downloads a .gpx file.
+    await page.click('#ride-done'); // back to the list
+    await page.waitForTimeout(600);
+    const dlPromise = page.waitForEvent('download', { timeout: 10000 });
+    await page.click('.ride-row-gpx');
+    const dl = await dlPromise;
+    ok('rides-history', 'GPX export from a history row downloads a .gpx file', dl.suggestedFilename().endsWith('.gpx'), dl.suggestedFilename());
+    // Share: stub navigator.share, check the summary text carries the ride.
+    await page.click('.ride-row-main');
+    await page.waitForTimeout(600);
+    await page.evaluate(() => {
+      window.__shared = null;
+      Object.defineProperty(navigator, 'share', { value: async (d) => { window.__shared = d; }, configurable: true });
+    });
+    await page.click('#share-ride');
+    await page.waitForTimeout(500);
+    const shared = await page.evaluate(() => window.__shared);
+    ok('rides-history', 'Share sends the ride summary (destination + distance)', !!shared && shared.text.includes('East Coast Park') && shared.text.includes('km'), JSON.stringify(shared));
+    const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
+    ok('rides-history', 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+    await ctx.close();
+  }
+
   // v0.6.0: Start Ride / Export GPX are hidden when no route exists —
   // the v0.5.0 buttons rendered unconditionally and started a ride to
   // nowhere. The routing graph is emptied so no profile can route.
@@ -1145,7 +1256,7 @@ try {
     }));
     console.log('\n[no-route]', JSON.stringify(noRoute));
     ok('no-route', 'no route found is stated, Start Ride hidden', noRoute.text.includes('No route found') && !noRoute.startRide, JSON.stringify(noRoute));
-    ok('no-route', 'Export GPX hidden when no route exists', !noRoute.exportGpx, JSON.stringify(noRoute));
+    ok('no-route', 'no Export GPX button in the plan view (relocated to the finish card, v0.6.5)', !noRoute.exportGpx, JSON.stringify(noRoute));
     const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
     ok('no-route', 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
     await ctx.close();
@@ -1166,7 +1277,7 @@ try {
       bounds: window.__cyclingApp?.map?.getBounds?.()?.toArray?.(),
     }));
     console.log('\n[basemap-fallback]', JSON.stringify(st));
-    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.6.4' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
+    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.6.5' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
     ok('basemap-fallback', 'fallback style is CARTO', (st.styleName || '').includes('Protomaps'), `style=${st.styleName}`);
     ok('basemap-fallback', 'app layers re-added after fallback', st.hasPcn);
     ok('basemap-fallback', 'island still fits after fallback', (st.zoom || 0) >= 8.5 && (st.zoom || 0) <= 10.5, `zoom=${st.zoom}`);
