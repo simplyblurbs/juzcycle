@@ -1033,7 +1033,8 @@ function bindVoiceToggle(btn) {
       // never fires, so the old gate made the toggle silent too.
       // The confirmation is primed first with a sacrificial silent
       // utterance (iOS swallows the first speak() after a gesture)
-      // and follows ~400 ms later. Speaks nothing when speech is
+      // and spoken synchronously in this tap (v0.6.4: a timer breaks
+      // the iOS gesture chain). Speaks nothing when speech is
       // unavailable.
       unlockVoice('Voice guidance on.');
       toast('Voice guidance on — spoken turn-by-turn while riding');
@@ -1118,10 +1119,10 @@ function noteRideFix(pos, accM) {
   state.ride.lastFixAt = Date.now();
   state.ride.gpsError = null;
   noteGpsFix(pos);
-  // Second chance for the Start Ride voice confirmation (v0.6.3): if
-  // it still has not played — voices arrived late, or the fix landed
-  // inside the 400 ms prime delay — speak it now, once. No-op when it
-  // already played or was never requested.
+  // Second chance for the Start Ride voice confirmation (v0.6.3,
+  // narrowed in v0.6.4): only if the tap-time speak was never
+  // attempted — normally the confirmation is already issued
+  // synchronously in the tap, so this is a no-op.
   retryVoiceConfirmation();
   setUserDot(pos, accM);
   updateGpsState();
@@ -1213,9 +1214,17 @@ function startRide(route) {
   // the only reliable moment to warm up the phone's speech engine —
   // iOS Safari can swallow the first speak() otherwise. v0.6.1 made
   // the confirmation itself the warm-up and Juz's iPhone heard
-  // nothing; v0.6.3 primes with a sacrificial silent utterance first
-  // and speaks the audible confirmation ~400 ms later, naming the
-  // destination on a planned ride. A free ride has no destination.
+  // nothing; v0.6.3 primed with a sacrificial silent utterance first
+  // and spoke the audible confirmation after a timer — and that timer
+  // broke the iOS gesture chain, so it never sounded on Safari or
+  // Chrome. v0.6.4 speaks both utterances synchronously in this tap,
+  // naming the destination on a planned ride (a free ride has no
+  // destination); the engine queues them, so the confirmation plays
+  // when the prime ends and the engine stays unlocked for the ride's
+  // turn prompts.
+  // v0.6.4: speak() never cancels before speaking — the confirmation
+  // queues behind the still-playing prime instead of being swallowed
+  // by a cancel() (proven on a real engine).
   // v0.6.3 also stopped gating speech on voices: on Juz's iPhone in
   // Chrome getVoices() stays empty and voiceschanged never fires, so
   // the confirmation waited forever. Speaking now never waits for
@@ -1690,7 +1699,7 @@ function aboutHtml() {
   const s = state.stats;
   const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
   return `<dl class="sheet-list">
-    <dt>Cycling App v0.6.3 — Singapore</dt>
+    <dt>Cycling App v0.6.4 — Singapore</dt>
     <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording, Singapore address search. No accounts, no tracking. Address search goes through a small proxy (OneMap) only when configured — otherwise it is keyless Photon — and typed searches carry no identity either way.</dd>
     <dt>Data (live counts)</dt>
     <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
@@ -1845,6 +1854,6 @@ async function boot() {
   }
   window.addEventListener('resize', () => { if (window.innerWidth > 560) setLayersOpen(true); });
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.6.3', map };
+  window.__cyclingApp = { state, region, version: '0.6.4', map };
 }
 document.addEventListener('DOMContentLoaded', boot);

@@ -24,16 +24,19 @@ export function setVoiceOn(on) {
   if (!on) stopSpeaking();
 }
 
-// Speak one prompt. Cancels the previous utterance first ONLY when
-// something is actually speaking — an unconditional cancel() immediately
-// before speak() can swallow the utterance on iOS Safari (v0.6.0).
+// Speak one prompt. Utterances queue naturally in speechSynthesis —
+// NEVER cancel() before speak(): v0.6.4 proved on a real engine that
+// the silent prime is still speaking when the confirmation is issued,
+// so the old conditional cancel() ate the confirmation and left the
+// engine stuck reporting speaking=true with no utterance at all.
+// Cancel lives only in stopSpeaking(), where silencing is the intent
+// and no utterance follows it.
 // Returns false when muted or when speech is unavailable — callers must
 // not treat a false return as an error.
 export function speak(text) {
   if (!isVoiceOn()) return false;
   if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') return false;
   try {
-    if (speechSynthesis.speaking) speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'en-SG';
     u.rate = 1;
@@ -68,26 +71,37 @@ export function stopSpeaking() {
 // voiceschanged now only updates the bookkeeping count
 // (voiceState.voices). The silent prime (first-utterance swallow)
 // stays as a secondary measure, also ungated.
+//
+// v0.6.4: never cancel() before speak(). Utterances queue in
+// speechSynthesis, and cancelling the still-speaking silent prime
+// just before the confirmation swallows the confirmation (proven on
+// a real engine: the prime errored 'canceled', the confirmation never
+// started, and the engine stayed stuck at speaking=true). The
+// confirmation now queues behind the prime — and behind any turn
+// prompt already speaking — instead of being skipped for it. The
+// prime and the confirmation are also both spoken synchronously in
+// the tap's call stack: iOS only allows audio initiated from the
+// user gesture, and a setTimeout breaks the gesture chain — the
+// v0.6.3 timer is why the confirmation never sounded on Safari
+// either (Safari loads voices synchronously, so the voices gate
+// cannot explain a Safari failure). The engine queues the
+// utterances, so the confirmation plays when the prime ends.
 export const voiceState = { available: true, unlocked: false, voices: 0, heard: false };
 export function voiceAvailable() { return voiceState.available; }
 
-// Delay between the sacrificial silent prime and the audible
-// confirmation: long enough for the engine to unlock, short enough
-// that the rider still connects the words to the tap.
-export const CONFIRM_DELAY_MS = 400;
 // How long to wait for voices after a confirmation was requested
 // before admitting voice may be unavailable (v0.6.3).
 export const VOICE_CHECK_DELAY_MS = 3000;
-let pendingConfirm = null; // confirmation text not yet spoken, if any
-let confirmTimer = null;
-let primePlaying = false; // true while the silent prime may be the utterance speaking
+// Confirmation requested but never issued at tap time (speak failed)
+// — the first GPS fix may retry it once. Normally null: the
+// confirmation is issued synchronously in the tap (v0.6.4).
+let pendingConfirm = null;
 let voicesCheckTimer = null;
 let voicesListenerArmed = false;
 let heardProbeTimer = null;
 let heardProbesDone = 0;
 
 function cancelPendingConfirm() {
-  if (confirmTimer != null) { clearTimeout(confirmTimer); confirmTimer = null; }
   pendingConfirm = null;
 }
 
@@ -155,7 +169,7 @@ function armHeardProbe() {
 // A short silent utterance: the sacrificial first speak() after a
 // user gesture, which iOS may swallow. Never breaks the ride if it
 // fails. Does not mark the engine unlocked — only the confirmation
-// (or a prompt already speaking) proves voice actually works.
+// proves voice actually works.
 function speakSilent() {
   if (!isVoiceOn()) return false;
   try {
@@ -163,52 +177,50 @@ function speakSilent() {
     u.lang = 'en-SG';
     u.volume = 0;
     u.rate = 1;
-    primePlaying = true;
-    u.onend = () => { primePlaying = false; };
-    u.onerror = () => { primePlaying = false; };
     speechSynthesis.speak(u);
     armHeardProbe();
     return true;
-  } catch { primePlaying = false; return false; }
+  } catch { return false; }
 }
 
 // Speak the pending confirmation now, if there is one. Returns true
-// when it was spoken. If something is speaking and it is not the
-// sacrificial prime, it is a turn prompt — voice demonstrably works,
-// so the confirmation is skipped rather than cutting the prompt off.
+// when it was spoken. Utterances queue (v0.6.4), so a turn prompt
+// already speaking is no reason to skip — the confirmation just plays
+// behind it.
 function playPendingConfirm() {
   const text = pendingConfirm;
   pendingConfirm = null;
   if (!text) return false;
   if (!isVoiceOn()) return false;
   if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') return false;
-  if (speechSynthesis.speaking && !primePlaying) { voiceState.unlocked = true; voiceState.heard = true; return false; }
   if (speak(text)) { voiceState.unlocked = true; return true; }
   return false;
 }
 
-// Sacrificial silent prime first, audible confirmation ~400 ms later.
-// A newer call supersedes any confirmation still pending.
+// Silent prime AND audible confirmation, both synchronously in the
+// tap's call stack (v0.6.4). iOS only allows audio initiated from the
+// user gesture — a setTimeout breaks the gesture chain and iOS
+// silently denies timer-initiated audio. The engine queues the
+// utterances, so the confirmation plays when the prime ends (~0.8 s
+// after the tap). A newer tap supersedes any confirmation that was
+// requested but never issued.
 function primeThenConfirm(text) {
   cancelPendingConfirm();
-  pendingConfirm = text;
   speakSilent();
-  confirmTimer = setTimeout(() => {
-    confirmTimer = null;
-    playPendingConfirm();
-  }, CONFIRM_DELAY_MS);
+  if (speak(text)) { voiceState.unlocked = true; }
+  else { pendingConfirm = text; } // tap-time speak never attempted — a later GPS fix may retry once
 }
 
-// Second chance for the confirmation (v0.6.3): if it still has not
-// played when a GPS fix arrives — the fix landed inside the 400 ms
-// window — speak it now instead of waiting. At most one playback: the
-// pending text is cleared as soon as it is spoken (or skipped for a
-// speaking prompt). Never gated on voices (v0.6.3): speaking does not
-// wait for getVoices(). Returns true when the confirmation was spoken.
+// Second chance for the confirmation (v0.6.3, narrowed in v0.6.4):
+// only when the tap-time speak was never attempted. Normally the
+// confirmation is issued synchronously in the tap, so there is
+// nothing to retry and this returns false. At most one playback: the
+// pending text is cleared as soon as it is spoken. Never gated on
+// voices: speaking does not wait for getVoices(). Returns true when
+// the confirmation was spoken.
 export function retryVoiceConfirmation() {
   if (!pendingConfirm) return false;
   if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') return false;
-  if (confirmTimer != null) { clearTimeout(confirmTimer); confirmTimer = null; }
   return playPendingConfirm();
 }
 
@@ -219,8 +231,9 @@ export function unlockVoice(confirmText) {
     return false;
   }
   // v0.6.3: speaking is never gated on voices (see the header note).
-  // The confirmation is spoken at once — prime first, then the
-  // audible text ~400 ms later — whether or not getVoices() has
+  // The confirmation is spoken synchronously in the tap — prime
+  // first, then the audible text at once (v0.6.4: no timer, so the
+  // iOS gesture chain stays intact) — whether or not getVoices() has
   // returned anything yet. A new request re-proves voice from scratch
   // and restarts the voices-arrival window.
   voiceState.available = true;
