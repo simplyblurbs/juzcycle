@@ -22,6 +22,19 @@
 <meta name="twitter:image" content="https://simplyblurbs.github.io/juzcycle/icons/icon-512.png">
 <!-- MapLibre is vendored locally (v0.2) so the app boots even when the
      CDN is unreachable; the CDN is only a fallback if the local file fails. -->
+<!-- Piper natural voice (v0.7.0): the voice engine loads lazily from
+     the CDN — the import map is what lets the app's dynamic import of
+     the bare '@jtsage/piper-tts-web' specifier (and its own import of
+     'onnxruntime-web') resolve. Nothing is fetched until the app
+     starts the background preload after first paint. -->
+<script type="importmap">
+{
+  "imports": {
+    "onnxruntime-web": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/+esm",
+    "@jtsage/piper-tts-web": "https://cdn.jsdelivr.net/npm/@jtsage/piper-tts-web@1.2.0/dist/piper-tts-web.js"
+  }
+}
+</script>
 <link href="vendor/maplibre/maplibre-gl.css" rel="stylesheet" onerror="var l=document.createElement('link');l.rel='stylesheet';l.href='https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css';document.head.appendChild(l)">
 <link rel="stylesheet" href="css/style.css">
 </head>
