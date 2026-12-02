@@ -11,7 +11,7 @@ import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm, turnBy
 import { getWeather, weatherPillText, rainAlertForRoute, uvWord, pm25Word, severityOf, SEVERITY_LABEL, cachedLabel } from './weather.js';
 import { trackToGpx, download } from './gpx.js';
 import { compactTrack, rideToTrackPoints, rideSummaryText, fmtElapsed, avgSpeedKmh, trackSvg, formatRideDate, loadRides, saveRide } from './rides.js';
-import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking, speak, unlockVoice, voiceAvailable, retryVoiceConfirmation } from './voice.js';
+import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking, speak, unlockVoice, voiceAvailable, retryVoiceConfirmation, preloadPiperVoice, voiceStatus, onVoiceStatusChange, voiceState } from './voice.js';
 import { createRerouteTracker, isAutoRerouteOn, setAutoRerouteOn } from './reroute.js';
 import { createCombinedAddressSearch, dedupeAgainstLocal, pickTypedMatch, ADDRESS_MIN_CHARS, ADDRESS_DEBOUNCE_MS } from './address.js';
 
@@ -1014,10 +1014,27 @@ function updatePinArrow() {
 }
 
 // Voice guidance toggle (Plan view + ride HUD share one persisted choice).
-function voiceToggleLabel() { return isVoiceOn() ? '🔊 Voice guidance on' : '🔇 Voice guidance off'; }
+// Honest about Piper (v0.7.0): while the natural voice is still
+// downloading, the toggle says so — it never claims a ready voice it
+// doesn't have yet. The label refreshes on its own when Piper's state
+// changes (background load) as well as on tap.
+const voiceToggleSyncs = new Set();
+function refreshVoiceToggles() {
+  for (const entry of [...voiceToggleSyncs]) {
+    if (!entry.btn.isConnected) { voiceToggleSyncs.delete(entry); continue; }
+    entry.sync();
+  }
+}
+onVoiceStatusChange(() => refreshVoiceToggles());
+function voiceToggleLabel() {
+  if (!isVoiceOn()) return '🔇 Voice guidance off';
+  if (voiceStatus().piper === 'loading') return '🔊 Voice guidance on — voice loading…';
+  return '🔊 Voice guidance on';
+}
 function bindVoiceToggle(btn) {
   if (!btn) return;
   const sync = () => { btn.textContent = voiceToggleLabel(); btn.setAttribute('aria-pressed', String(isVoiceOn())); };
+  voiceToggleSyncs.add({ btn, sync });
   sync();
   btn.onclick = () => {
     setVoiceOn(!isVoiceOn());
@@ -1361,7 +1378,7 @@ function doReroute(pos) {
   // view and, with the old one-shot zoom flag, never re-zoomed — the
   // rider stayed wide for the rest of the ride. Follow + zoomToRider
   // keep the rider centred at street level instead.
-  speak('Rerouting');
+  speak('Rerouting', 'reroute:once');
   toast('Rerouted — new route from your position');
   return true;
 }
@@ -1406,6 +1423,7 @@ function syncVoiceNote() {
   const note = $('#voice-note');
   if (!note || !state.ride) return;
   note.hidden = voiceAvailable();
+  refreshVoiceToggles(); // the toggle label follows Piper loading/ready too (v0.7.0)
 }
 
 function tickRide() {
@@ -1755,7 +1773,7 @@ function aboutHtml() {
   const s = state.stats;
   const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
   return `<dl class="sheet-list">
-    <dt>Cycling App v0.6.5 — Singapore</dt>
+    <dt>Cycling App v0.7.0 — Singapore</dt>
     <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording, Singapore address search. No accounts, no tracking. Address search goes through a small proxy (OneMap) only when configured — otherwise it is keyless Photon — and typed searches carry no identity either way.</dd>
     <dt>Data (live counts)</dt>
     <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
@@ -1910,7 +1928,17 @@ async function boot() {
     }, (err) => { toast(gpsErrorText(err)); }, { timeout: 10000, maximumAge: 5000 });
   }
   window.addEventListener('resize', () => { if (window.innerWidth > 560) setLayersOpen(true); });
+  // v0.7.0: warm up the Piper voice in the background once the app is
+  // idle after first paint — never at Start Ride (Juz measured a
+  // noticeable pause before first speech on the v8 test page: ~90 MB
+  // download + engine load + first synthesis). The ride never waits on
+  // it: the banner shows at once and voice joins in once ready.
+  const schedulePiperPreload = () => {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(() => preloadPiperVoice(), { timeout: 3000 });
+    else setTimeout(() => preloadPiperVoice(), 1500);
+  };
+  schedulePiperPreload();
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.6.5', map };
+  window.__cyclingApp = { state, region, version: '0.7.0', map, voice: voiceState };
 }
 document.addEventListener('DOMContentLoaded', boot);

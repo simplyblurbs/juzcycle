@@ -1,9 +1,30 @@
-// Voice turn-by-turn guidance — Web Speech API (speechSynthesis), the
-// phone's built-in speech. No downloads, no network, works offline once
-// the app is installed. Pure module: no DOM access except speechSynthesis
-// and localStorage, so it is unit-testable in node and stub-testable in
-// the headless browser harness (audio cannot be heard headless — the
-// harness stubs speechSynthesis and asserts on the utterances issued).
+// Voice turn-by-turn guidance — Piper natural voice first (v0.7.0),
+// the phone's built-in speech (speechSynthesis) as fallback.
+//
+// Piper runs on the phone (WASM + a neural voice model), $0, no
+// server, no account. The v8 proof page proved it speaks naturally on
+// Juz's iPhone speaker (en_GB-alba-medium, "the lady's voice is also
+// more natural"), where speechSynthesis is silent. First load
+// downloads ~90 MB (engine + voice); the library caches the voice
+// files in the Origin Private File System, so later loads are instant
+// and work offline. The engine files come from the CDN and the service
+// worker caches them for offline use too. speechSynthesis stays as
+// the fallback: other phones, offline first use, or any Piper failure
+// — the ride never breaks because voice did.
+//
+// Loading is lazy and never blocks the app: the app starts it in the
+// background once idle after first paint (v0.7.0 — Juz measured a
+// noticeable pause before first speech on the v8 test page, which is
+// exactly the first-load delay). The Start Ride confirmation and the
+// first turn prompt never wait on voice loading: the text banner
+// shows at once and voice joins in once ready. The voice toggle
+// honestly shows loading vs ready.
+//
+// Pure module except for speechSynthesis, AudioContext, localStorage
+// and the dynamic Piper import, so it is unit-testable in node and
+// stub-testable in the headless browser harness (audio cannot be heard
+// headless — the harness stubs speechSynthesis and mocks the Piper
+// CDN, and asserts on the utterances issued and the audio produced).
 //
 // Honest limits (also shown in the ride HUD, never claimed otherwise):
 // on iPhone Safari / PWA, speech and GPS can pause when the screen locks
@@ -24,16 +45,196 @@ export function setVoiceOn(on) {
   if (!on) stopSpeaking();
 }
 
-// Speak one prompt. Utterances queue naturally in speechSynthesis —
-// NEVER cancel() before speak(): v0.6.4 proved on a real engine that
-// the silent prime is still speaking when the confirmation is issued,
-// so the old conditional cancel() ate the confirmation and left the
-// engine stuck reporting speaking=true with no utterance at all.
-// Cancel lives only in stopSpeaking(), where silencing is the intent
-// and no utterance follows it.
-// Returns false when muted or when speech is unavailable — callers must
-// not treat a false return as an error.
-export function speak(text) {
+// ---- Piper natural voice (v0.7.0) ----
+// 'idle' — never started; 'loading' — engine/voice downloading;
+// 'ready' — speaking; 'failed' — load or synthesis failed (fallback
+// carries on); 'unsupported' — no module import / no AudioContext.
+export const PIPER_VOICE_ID = 'en_GB-alba-medium';
+const PIPER_MAX_QUEUE = 5; // a stale backlog must never speak turn prompts minutes late
+let piperSession = null;
+let piperLoadPromise = null;
+let piperAudioCtx = null;
+let piperSource = null;   // the BufferSource playing now (for stop)
+let piperGeneration = 0;  // bumped by stopSpeaking: discards in-flight synthesis
+let piperBusy = false;    // queue worker running
+const piperQueue = [];    // pending {text, group, enqueuedAtPerf}
+const piperStatusListeners = new Set();
+
+function piperReady() { return voiceState.piper === 'ready' && !!piperSession; }
+export function piperStatus() { return voiceState.piper; }
+export function voiceEngine() { return piperReady() ? 'piper' : 'speech'; }
+export function voiceStatus() {
+  return { on: isVoiceOn(), engine: voiceEngine(), piper: voiceState.piper, available: voiceState.available };
+}
+export function onVoiceStatusChange(fn) {
+  if (typeof fn === 'function') piperStatusListeners.add(fn);
+  return () => piperStatusListeners.delete(fn);
+}
+function setPiperState(s) {
+  if (voiceState.piper === s) return;
+  voiceState.piper = s;
+  voiceState.engine = piperReady() ? 'piper' : 'speech';
+  // Piper definitively failed and there is no built-in speech API at
+  // all: no voice can work — say so (the HUD note), instead of
+  // claiming voice works. When the built-in API exists, the 3 s
+  // voices check (armVoicesCheck) decides availability instead.
+  if (s === 'failed' && typeof speechSynthesis === 'undefined') voiceState.available = false;
+  for (const fn of piperStatusListeners) { try { fn(s); } catch { /* listener must never break voice */ } }
+}
+
+// Start loading Piper in the background (v0.7.0): engine + voice,
+// ~90 MB on first use, cached on-device after. Never blocks the app:
+// the caller schedules this at idle after first paint. Idempotent —
+// one load at a time. Skipped when voice is off (no point downloading
+// 90 MB the rider muted). Any failure lands in 'failed' and the
+// built-in voice carries on; nothing here ever throws to the caller.
+export function preloadPiperVoice() {
+  ensurePiperLoading();
+  return piperLoadPromise;
+}
+export function ensurePiperLoading() {
+  if (voiceState.piper !== 'idle' || piperLoadPromise) return piperLoadPromise;
+  if (!isVoiceOn()) return null;
+  piperLoadPromise = loadPiper().catch(() => null);
+  return piperLoadPromise;
+}
+async function loadPiper() {
+  setPiperState('loading');
+  try {
+    const tts = await import('@jtsage/piper-tts-web');
+    const reader = new tts.CachedFileReader({});
+    const session = new tts.TtsSession({ voiceId: PIPER_VOICE_ID, fileReader: reader });
+    await session.waitReady;
+    piperSession = session;
+    setPiperState('ready');
+  } catch {
+    // CDN unreachable, tab memory pressure, old browser — fall back
+    // silently to the built-in voice. The ride never waits on this.
+    piperSession = null;
+    setPiperState('failed');
+  }
+  return piperSession;
+}
+
+// Synchronous audio unlock in a user tap (v0.7.0, from the v8 proof
+// page): iOS only allows audio started from the user gesture, so the
+// AudioContext is created/resumed and unlocked here, in the tap's call
+// stack, before any async work. A silent oscillator blip — a no-op if
+// it fails. No empty speechSynthesis utterance: the built-in path has
+// its own silent prime, and an empty utterance would pollute the
+// utterance log the harness asserts on.
+function unlockAudioContextSync() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!piperAudioCtx) piperAudioCtx = new AC();
+    if (piperAudioCtx.state !== 'running') piperAudioCtx.resume().catch(() => {});
+    const osc = piperAudioCtx.createOscillator();
+    const gain = piperAudioCtx.createGain();
+    gain.gain.value = 0; // silent
+    osc.connect(gain); gain.connect(piperAudioCtx.destination);
+    osc.start(); osc.stop(piperAudioCtx.currentTime + 0.1);
+  } catch { /* no audio context — built-in speech still works */ }
+}
+function getPiperAudioCtx() {
+  if (!piperAudioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    piperAudioCtx = new AC();
+  }
+  return piperAudioCtx;
+}
+
+// Prompt queue (v0.7.0): Piper synthesis takes ~2-4 s, so prompts queue
+// in order and never overlap — one synthesis + playback at a time.
+// A newer prompt for the same turn supersedes a pending older one (a
+// 50 m prompt replaces a queued 200 m one for that turn); the prompt
+// already playing is never cut off. Keys come from createVoiceGuide:
+// `turn:<idx>:far|near|now`, `cross:<i>:once`, `arrive:once`.
+function promptGroup(key) {
+  if (typeof key !== 'string' || !key) return null;
+  const parts = key.split(':');
+  if (parts.length < 2) return null;
+  return parts.slice(0, -1).join(':');
+}
+function enqueuePiper(text, key) {
+  const group = promptGroup(key);
+  if (group) {
+    for (let i = piperQueue.length - 1; i >= 0; i--) {
+      if (piperQueue[i].group === group) piperQueue.splice(i, 1);
+    }
+  }
+  piperQueue.push({ text, group, enqueuedAtPerf: performance.now() });
+  while (piperQueue.length > PIPER_MAX_QUEUE) piperQueue.shift();
+  pumpPiperQueue();
+}
+async function pumpPiperQueue() {
+  if (piperBusy) return;
+  piperBusy = true;
+  try {
+    while (piperQueue.length > 0 && isVoiceOn()) {
+      const item = piperQueue.shift();
+      const gen = piperGeneration;
+      if (!piperReady()) { speakBuiltIn(item.text); continue; }
+      try {
+        const synthStart = performance.now();
+        const wav = await piperSession.predict(item.text);
+        if (gen !== piperGeneration || !isVoiceOn()) continue; // muted/stopped mid-synthesis
+        const synthMs = Math.round(performance.now() - synthStart);
+        const ctx = getPiperAudioCtx();
+        const buf = await ctx.decodeAudioData(await wav.arrayBuffer());
+        if (gen !== piperGeneration || !isVoiceOn()) continue;
+        const d = buf.getChannelData(0);
+        let peak = 0;
+        for (let i = 0; i < d.length; i += 10) { const v = Math.abs(d[i]); if (v > peak) peak = v; }
+        if (ctx.state !== 'running') { try { await ctx.resume(); } catch { /* suspended: playback stalls, the banner still shows */ } }
+        const src = ctx.createBufferSource();
+        src.buffer = buf; src.connect(ctx.destination);
+        piperSource = src;
+        const delayMs = Math.round(performance.now() - item.enqueuedAtPerf);
+        voiceState.lastPiperDelayMs = delayMs;
+        voiceState.lastPiperSynthMs = synthMs;
+        voiceState.lastPiperPeak = Math.round(peak * 1000) / 1000;
+        if (voiceState.firstPiperDelayMs == null) voiceState.firstPiperDelayMs = delayMs;
+        voiceState.piperSyntheses++;
+        // Wait for playback to end so prompts never overlap — with a
+        // timeout fallback (duration + 2 s) so a stalled audio clock
+        // (headless, suspended context) can never wedge the queue.
+        await new Promise((resolve) => {
+          let done = false;
+          const finish = () => { if (!done) { done = true; resolve(); } };
+          src.onended = finish;
+          src.start();
+          setTimeout(finish, Math.max(1000, buf.duration * 1000 + 2000));
+        });
+        piperSource = null;
+      } catch {
+        if (gen !== piperGeneration || !isVoiceOn()) continue; // stopped while this prompt was in flight
+        // Any Piper failure — synthesis, decode, playback — falls back
+        // silently to the built-in voice for this prompt, and the engine
+        // is marked failed so the next prompt doesn't retry a broken
+        // engine mid-ride. The ride itself never breaks on voice.
+        piperSession = null;
+        setPiperState('failed');
+        speakBuiltIn(item.text);
+      }
+    }
+  } finally {
+    piperBusy = false;
+  }
+}
+
+// Speak one prompt. Piper first when ready (queued, never overlapping);
+// the built-in voice synchronously when Piper is not ready — so the
+// confirmation at Start Ride and the toggle is still issued in the tap
+// on phones where Piper hasn't loaded yet. Returns false when muted or
+// when no voice is available — callers must not treat a false return
+// as an error.
+export function speak(text, key) {
+  if (!isVoiceOn()) return false;
+  if (piperReady()) { enqueuePiper(text, key); return true; }
+  return speakBuiltIn(text);
+}
+function speakBuiltIn(text) {
   if (!isVoiceOn()) return false;
   if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') return false;
   try {
@@ -49,6 +250,12 @@ export function stopSpeaking() {
   // A pending confirmation is silenced too: pausing or finishing a
   // ride must never let "Voice guidance on" speak afterwards.
   cancelPendingConfirm();
+  // Piper: stop the prompt playing now and drop the queued ones. The
+  // generation bump discards a synthesis already in flight.
+  piperGeneration++;
+  piperQueue.length = 0;
+  try { if (piperSource) piperSource.stop(); } catch { /* already ended */ }
+  piperSource = null;
   try { if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel(); } catch { /* no speech */ }
 }
 
@@ -57,11 +264,11 @@ export function stopSpeaking() {
 // on a phone where it did not. unlockVoice() is called from the Start
 // Ride tap — a user gesture, the only moment iOS Safari reliably lets
 // speech warm up. voiceState is the HUD's source of truth.
-// `available` is false when the speech API itself is missing, or when
-// no voices have arrived a reasonable time after a confirmation was
-// requested (v0.6.3) — it is never left claiming voice works when
-// nothing has ever been heard. `heard` means an utterance was actually
-// observed playing.
+// `available` is false when neither voice works: Piper has
+// definitively failed AND the built-in speech is missing or never
+// produced a voice. While Piper is loading, voice may still join —
+// the HUD must not claim it is unavailable yet.
+// `heard` means a built-in utterance was actually observed playing.
 //
 // v0.6.3: speaking is NEVER gated on voices. speechSynthesis.speak()
 // uses the default voice when none is set, so there is nothing to wait
@@ -86,7 +293,24 @@ export function stopSpeaking() {
 // either (Safari loads voices synchronously, so the voices gate
 // cannot explain a Safari failure). The engine queues the
 // utterances, so the confirmation plays when the prime ends.
-export const voiceState = { available: true, unlocked: false, voices: 0, heard: false };
+//
+// v0.7.0: Piper is the first voice. When it is ready the confirmation
+// goes through Piper — queued, not synchronous, because synthesis
+// takes ~2-4 s; the banner/toast shows the text at once and voice
+// joins in once the audio is ready. When Piper is not ready yet the
+// built-in path below still speaks the confirmation synchronously in
+// the tap, exactly as v0.6.4 did.
+export const voiceState = {
+  available: true, unlocked: false, voices: 0, heard: false,
+  engine: 'speech', piper: 'idle',
+  // Piper prompt timings (v0.7.0, measured in the harness): delay from
+  // speak() to playback start. firstPiperDelayMs is the cold first
+  // synthesis (includes ONNX warmup); lastPiperDelayMs is the most
+  // recent (warm) one. lastPiperPeak is the peak amplitude of the last
+  // decoded Piper buffer (0 = silent).
+  lastPiperDelayMs: null, firstPiperDelayMs: null, lastPiperSynthMs: null,
+  lastPiperPeak: null, piperSyntheses: 0,
+};
 export function voiceAvailable() { return voiceState.available; }
 
 // How long to wait for voices after a confirmation was requested
@@ -137,6 +361,10 @@ function armVoicesCheck() {
     try {
       if (typeof speechSynthesis === 'undefined') return;
       if (voiceState.heard) return; // engine was observed speaking — voice works
+      // Piper in play (loading or ready) means voice may still join —
+      // don't declare the built-in voice unavailable while the natural
+      // voice is on its way (v0.7.0).
+      if (voiceState.piper === 'loading' || voiceState.piper === 'ready') return;
       refreshVoiceCount();
       if (voiceState.voices === 0) voiceState.available = false;
     } catch { /* never break the ride */ }
@@ -226,16 +454,37 @@ export function retryVoiceConfirmation() {
 
 export function unlockVoice(confirmText) {
   if (!isVoiceOn()) return false;
+  // Synchronous audio unlock in the tap (v0.7.0, from the v8 proof
+  // page): the AudioContext is created/resumed here, in the tap's call
+  // stack, before any async work — iOS only allows audio started from
+  // the user gesture.
+  unlockAudioContextSync();
+  // The tap is the moment the rider asked for voice — start the Piper
+  // download now if it hasn't started (e.g. voice was off at boot).
+  ensurePiperLoading();
+  if (piperReady()) {
+    // Natural voice is ready: the confirmation goes through Piper.
+    // Synthesis takes ~2-4 s, so it is queued, not spoken synchronously
+    // — the banner/toast shows the text at once, and voice joins in
+    // once the audio is ready. The ride never waits on it.
+    voiceState.available = true;
+    voiceState.unlocked = true;
+    if (confirmText) speak(confirmText);
+    return true;
+  }
   if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') {
-    voiceState.available = false;
+    // No built-in speech and Piper not ready yet: voice may still join
+    // when Piper finishes loading — don't declare it unavailable unless
+    // Piper has definitively failed.
+    if (voiceState.piper === 'failed' || voiceState.piper === 'unsupported') voiceState.available = false;
     return false;
   }
-  // v0.6.3: speaking is never gated on voices (see the header note).
-  // The confirmation is spoken synchronously in the tap — prime
-  // first, then the audible text at once (v0.6.4: no timer, so the
-  // iOS gesture chain stays intact) — whether or not getVoices() has
-  // returned anything yet. A new request re-proves voice from scratch
-  // and restarts the voices-arrival window.
+  // Built-in path (v0.6.4, unchanged): prime + confirmation spoken
+  // synchronously in the tap. Speaking is never gated on voices (see
+  // the header note): on Juz's iPhone in Chrome getVoices() stays empty
+  // and voiceschanged never fires, so the confirmation waited forever
+  // before v0.6.3. A new request re-proves voice from scratch and
+  // restarts the voices-arrival window.
   voiceState.available = true;
   voiceState.heard = false;
   refreshVoiceCount();
@@ -324,19 +573,20 @@ export function createVoiceGuide(coords, turns, crossings = []) {
     // Arrival: within ARRIVE_M of the end of the route.
     if (!arrived && (totalKm - alongKm) * 1000 <= ARRIVE_M) {
       arrived = true;
-      speak('You have arrived');
+      speak('You have arrived', 'arrive:once');
       return { next: null, arrived: true, offRoute: false };
     }
     // Advance past turns the rider has already passed (e.g. after a GPS
     // gap) without speaking stale prompts for them.
     while (idx < guideTurns.length && (guideTurns[idx].km - alongKm) * 1000 < -20) idx++;
     // Bridge / underpass heads-ups, once each, as the rider approaches.
-    for (const c of cross) {
+    for (let ci = 0; ci < cross.length; ci++) {
+      const c = cross[ci];
       if (!c.spoken) {
         const aheadM = (c.alongKm - alongKm) * 1000;
         if (aheadM >= 0 && aheadM <= CROSSING_M) {
           c.spoken = true;
-          speak(c.kind === 'underpass' ? 'Underpass ahead' : 'Bridge ahead');
+          speak(c.kind === 'underpass' ? 'Underpass ahead' : 'Bridge ahead', `cross:${ci}:once`);
         }
       }
     }
@@ -345,9 +595,9 @@ export function createVoiceGuide(coords, turns, crossings = []) {
       const remM = (step.km - alongKm) * 1000;
       const s = spoken[idx];
       const short = shortText(step);
-      if (remM <= VOICE_NOW_M && !s.now) { s.now = true; speak(`${short} now`); }
-      else if (remM <= VOICE_NEAR_M && !s.near) { s.near = true; speak(`In 50 metres, ${lowerFirst(short)}`); }
-      else if (remM <= VOICE_FAR_M && !s.far) { s.far = true; speak(`In 200 metres, ${lowerFirst(short)}`); }
+      if (remM <= VOICE_NOW_M && !s.now) { s.now = true; speak(`${short} now`, `turn:${idx}:now`); }
+      else if (remM <= VOICE_NEAR_M && !s.near) { s.near = true; speak(`In 50 metres, ${lowerFirst(short)}`, `turn:${idx}:near`); }
+      else if (remM <= VOICE_FAR_M && !s.far) { s.far = true; speak(`In 200 metres, ${lowerFirst(short)}`, `turn:${idx}:far`); }
     }
     return { next: nextInfo(alongKm), arrived, offRoute: false };
   }
