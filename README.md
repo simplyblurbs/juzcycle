@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.5.0)
+# Cycling App — Singapore (v0.6.0)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.5.0-blue)
+![Version](https://img.shields.io/badge/version-v0.6.0-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -135,6 +135,36 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.6.0 release notes
+
+- **Navigation reliability rebuild.** A first real-phone trial ride
+  failed end to end: the ride ran 54 minutes with the timer ticking
+  and the distance stuck at 0.44 km, no live turn-by-turn, no voice,
+  and the app never asked for location permission. The causes were
+  all in the app, not the phone: the GPS watch swallowed its errors
+  silently, routes planned from a Singapore-centre default when no
+  fix existed, a typed postcode could never resolve without tapping
+  a suggestion, and voice had never been unlocked from a user
+  gesture. Fixed: GPS errors now toast and stick in the ride HUD
+  ("Waiting for GPS…" / "GPS lost — last fix Ns ago" with what to
+  do); the app asks for location explicitly at GO time and, when
+  permission is denied, tells the rider exactly where to turn it
+  back on, per browser (iOS Chrome names both switches — the
+  site setting and iOS Settings → Chrome → Location); Plan view
+  refuses to route without a real fix or an explicitly picked start;
+  typing a postcode or address and pressing Enter (or Show routes)
+  now resolves it with no tap; Start Ride zooms to the rider,
+  follows the dot, and shows a persistent turn banner; the compass
+  asks for Motion & Orientation permission from the Start Ride tap
+  and drives heading-up follow; voice warms up from that tap and
+  reports "voice unavailable" instead of failing silently. The
+  OneMap proxy's token fetch now has the same 5 s timeout as search
+  (a cold start once hung ~36 s while the app gives up after 3 s).
+  Works on iOS Safari, iOS Chrome and Android Chrome — nothing is
+  Safari-only. Static suite 336/0, browser harness 185/0, zero app
+  console errors. Real-phone proof (the actual iOS prompts, live
+  GPS, hearing voice) still needs a rider's phone.
 
 ## v0.5.0 release notes
 
