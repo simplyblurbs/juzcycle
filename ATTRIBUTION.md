@@ -1,6 +1,6 @@
 # Attribution
 
-Cycling App v0.6.1 is free, open-source software (MIT). It stands on the
+Cycling App v0.6.2 is free, open-source software (MIT). It stands on the
 following work — please keep these credits in any fork or redistribution.
 
 ## Map & geospatial data

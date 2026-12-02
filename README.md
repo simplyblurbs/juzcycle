@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.6.1)
+# Cycling App — Singapore (v0.6.2)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.6.1-blue)
+![Version](https://img.shields.io/badge/version-v0.6.2-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -135,6 +135,26 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.6.2 release notes
+
+- **Navigation UX: tight ride zoom + big green pin.** The
+  reference zooms right in during navigation with a big green pin
+  for the rider; ours stayed wide with a tiny blue dot — and the
+  rider confirmed it on v0.6.1, so it was a live bug, not stale
+  cache. Cause: `fitRoute()` in Start Ride cancelled the zoom
+  ease at once, and the one-shot zoom flag meant a reroute
+  re-widened the map for the rest of the ride. Now rides hold
+  zoom 17 centred on the rider (re-asserted on every fix while
+  follow is on), the rider is a large green pin with a heading
+  arrow and an accuracy ring, and a dotted line joins the rider
+  to the route when off it by more than 25 m. Manual pan or
+  pinch pauses follow; the locate button re-engages it. Also
+  fixed: a slow pan mid-ride could fire the long-press pin drop
+  and replace the ride HUD with the inspector — pin drops and
+  the inspector are now disabled while riding. Static suite
+  358/0, browser harness 204/0, zero app console errors. The
+  real-phone feel still needs the rider's test.
 
 ## v0.6.1 release notes
 
