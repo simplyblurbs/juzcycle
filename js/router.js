@@ -18,6 +18,33 @@ export function haversineKm(a, b) {
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a[1])) * Math.cos(toRad(b[1])) * Math.sin(dLng / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(h));
 }
+
+// Nearest point on a polyline (v0.6.2): the dotted "where you are vs the
+// route" connector the reference app draws when the rider is off the
+// line. Equirectangular metres are plenty accurate over Singapore-scale
+// distances (same projection as the voice guide's projectOntoRoute).
+// Returns { point: [lng, lat], distM } or null when coords has < 2 points.
+export function nearestPointOnRoute(pos, coords) {
+  if (!pos || !coords || coords.length < 2) return null;
+  const lat0 = pos[1];
+  const kx = 111320 * Math.cos((lat0 * Math.PI) / 180);
+  const ky = 110540;
+  const px = pos[0] * kx, py = pos[1] * ky;
+  let best = null;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const ax = coords[i][0] * kx, ay = coords[i][1] * ky;
+    const bx = coords[i + 1][0] * kx, by = coords[i + 1][1] * ky;
+    const dx = bx - ax, dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+    const qx = ax + t * dx, qy = ay + t * dy;
+    const d = Math.hypot(px - qx, py - qy);
+    if (best == null || d < best.distM) {
+      best = { point: [qx / kx, qy / ky], distM: d };
+    }
+  }
+  return best;
+}
 const key = (c) => `${c[0].toFixed(5)},${c[1].toFixed(5)}`;
 
 // OSM way class -> juzcycle surface. PCN-flagged edges are offroad first.

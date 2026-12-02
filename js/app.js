@@ -7,7 +7,7 @@
 // turn-by-turn via the phone's built-in speech).
 import { getRegion } from '../config/regions.js';
 import { loadRegionData, searchIndex, layerStats, curatedRoutes, lineLengthKm, boundsOf } from '../regions/sg/index.js';
-import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm, turnByTurn } from './router.js';
+import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm, turnByTurn, nearestPointOnRoute } from './router.js';
 import { getWeather, weatherPillText, rainAlertForRoute, uvWord, pm25Word, severityOf, SEVERITY_LABEL, cachedLabel } from './weather.js';
 import { trackToGpx, routeToGpx, download } from './gpx.js';
 import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking, speak, unlockVoice, voiceAvailable } from './voice.js';
@@ -222,10 +222,29 @@ function addLayers() {
   src('highlight-src', { type: 'FeatureCollection', features: [] });
   line('highlight-casing', 'highlight-src', { 'line-color': casingColor(), 'line-width': 9, 'line-opacity': 0.9 });
   line('highlight', 'highlight-src', { 'line-color': '#0b6e4f', 'line-width': 5, 'line-opacity': 0.95 });
-  // User dot.
+  // User dot. Small blue dot off-ride; during a ride updateRideMarker()
+  // swaps it for a big green pin with a white centre (v0.6.2, reference
+  // style — the 8px blue dot was barely visible at ride zoom on a phone).
   src('user-src', { type: 'FeatureCollection', features: [] });
   if (!map.getLayer('user-dot')) map.addLayer({ id: 'user-dot', type: 'circle', source: 'user-src',
     paint: { 'circle-radius': 8, 'circle-color': '#2563eb', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
+  if (!map.getLayer('user-dot-core')) map.addLayer({ id: 'user-dot-core', type: 'circle', source: 'user-src',
+    paint: { 'circle-radius': 0, 'circle-color': '#ffffff', 'circle-stroke-width': 0 } });
+  // GPS accuracy ring (v0.6.2): a faint fill of the fix's accuracy
+  // circle, so the rider can see at a glance how much to trust the dot.
+  src('user-acc-src', { type: 'FeatureCollection', features: [] });
+  if (!map.getLayer('user-accuracy')) map.addLayer({ id: 'user-accuracy', type: 'fill', source: 'user-acc-src',
+    paint: { 'fill-color': '#16a34a', 'fill-opacity': 0.10 } });
+  if (!map.getLayer('user-accuracy-line')) map.addLayer({ id: 'user-accuracy-line', type: 'line', source: 'user-acc-src',
+    paint: { 'line-color': '#16a34a', 'line-width': 1, 'line-opacity': 0.35 } });
+  // Dotted connector from the rider to the nearest point on the route
+  // when off the line (v0.6.2, as the reference shows), with a dot on
+  // the route at the near end.
+  src('offroute-src', { type: 'FeatureCollection', features: [] });
+  if (!map.getLayer('offroute-line')) map.addLayer({ id: 'offroute-line', type: 'line', source: 'offroute-src', filter: ['==', '$type', 'LineString'],
+    paint: { 'line-color': '#15211b', 'line-width': 2, 'line-dasharray': [1, 2], 'line-opacity': 0.7 } });
+  if (!map.getLayer('offroute-pt')) map.addLayer({ id: 'offroute-pt', type: 'circle', source: 'offroute-src', filter: ['==', '$type', 'Point'],
+    paint: { 'circle-radius': 5, 'circle-color': '#7c3aed', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
   // Heading arrow on the user dot (v0.6.0): a triangle rotated by the
   // compass/GPS heading, so the rider can see which way they face. The
   // image loads async from a data URL; if it fails, the dot still shows
@@ -243,7 +262,7 @@ function addLayers() {
       } catch { /* arrow is decorative; the dot still works */ }
     };
     img.onerror = () => {};
-    img.src = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M12 2 L19 20 L12 16 L5 20 Z" fill="#2563eb" stroke="#ffffff" stroke-width="1.5"/></svg>');
+    img.src = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M12 2 L19 20 L12 16 L5 20 Z" fill="#16a34a" stroke="#ffffff" stroke-width="1.5"/></svg>');
   }
   applyLayers();
   // Tap targets: hit areas first so thin lines are easy to tap.
@@ -641,6 +660,9 @@ function renderPeek() {
 
 // ---------- Inspector ----------
 function showInspector(item) {
+  // Never mid-ride (v0.6.2): a map tap on a path/park/MRT would replace
+  // the ride HUD with the inspector — same hole as dropPin above.
+  if (state.ride) return;
   const d = item.coords ? haversineKm(state.userPos, item.coords) : null;
   const badge = item.sheltered === true ? '<span class="badge sheltered">Sheltered</span>' : item.sheltered === false ? '<span class="badge">Open-air</span>' : '';
   let fact = '';
@@ -908,15 +930,24 @@ function visiblePad() {
     ? { top: 90, bottom: 40, left: 300, right: 560 }
     : { top: 90, bottom: Math.round(window.innerHeight * 0.5) + 24, left: 16, right: 16 };
 }
-// Zoom to the rider once per ride, on the first fixes (v0.6.0): the map
-// used to stay at the whole-island fit after Start Ride, so the rider
-// never saw themselves at street level. Re-issued while the zoom is
-// still low (a fix mid-ease can cancel it); once the map is at street
-// level the flag sticks, so a rider who zooms out later is left alone.
+// Ride camera (v0.6.2): the reference zooms tight during navigation
+// (about a 50 m scale bar on a phone). v0.6.0 eased to zoom 16 once, but
+// the ease was killed at once by fitRoute() in startRide, and the
+// one-shot zoomedToRider flag meant a later fitRoute (after any reroute)
+// left the map wide for the rest of the ride — Juz's 11:37 ride showed
+// exactly that at zoom ~15 with a live fix and a live banner. So the
+// ride camera now belongs to the rider: no whole-route fit during a
+// ride, and the tight zoom re-asserts on every fix while follow is on.
+// RIDE_ZOOM 17 reads like the reference on a phone; the flag sticks
+// once the map is within half a zoom of it, so the watch's panTo can
+// take over centring without fighting the ease.
+const RIDE_ZOOM = 17;
+const RIDE_ZOOM_OK = 16.5;
 function zoomToRider(pos) {
-  if (!map || !state.ride || state.ride.zoomedToRider) return;
-  if (map.getZoom() >= 15.5) { state.ride.zoomedToRider = true; return; }
-  map.easeTo({ center: pos, zoom: 16, padding: visiblePad(), duration: 800 });
+  if (!map || !state.ride || !state.follow) return;
+  if (map.getZoom() >= RIDE_ZOOM_OK) { state.ride.zoomedToRider = true; return; }
+  state.ride.zoomedToRider = false;
+  map.easeTo({ center: pos, zoom: RIDE_ZOOM, padding: visiblePad(), duration: 800 });
 }
 function drawRoutes() {
   if (!map || !state.routes) return;
@@ -955,6 +986,12 @@ function drawRoutes() {
 // ---------- Dropped pin + offscreen arrow ----------
 let pinMarker = null;
 function dropPin(coords) {
+  // Never mid-ride (v0.6.2): a slow pan or a resting finger fires the
+  // 600 ms long-press, and dropping a pin replaces the ride HUD (timer,
+  // banner, Finish button) with the inspector — the ride then runs
+  // invisibly. The reference guards route interactions the same way
+  // while navigating.
+  if (state.ride) return;
   state.pin = coords;
   if (pinMarker) pinMarker.remove();
   pinMarker = new maplibregl.Marker({ color: '#c62828' }).setLngLat(coords).addTo(map);
@@ -1071,14 +1108,15 @@ function handleGpsError(err, inRide) {
 }
 // A fix arrived during a ride: record it, clear any GPS error, refresh
 // the dot (and its heading arrow) and the live GPS status line.
-function noteRideFix(pos) {
+function noteRideFix(pos, accM) {
   if (!state.ride) return;
   state.ride.lastFixAt = Date.now();
   state.ride.gpsError = null;
   noteGpsFix(pos);
-  setUserDot(pos);
+  setUserDot(pos, accM);
   updateGpsState();
   zoomToRider(pos);
+  updateOffRouteLine(pos);
 }
 // Live GPS status in the ride HUD (v0.6.0): the line is always visible
 // during a ride and refreshes every second from tickRide, so a rider
@@ -1186,9 +1224,12 @@ function startRide(route) {
   // Already have a fix: zoom to the rider at once instead of waiting
   // for the next one (v0.6.0).
   if (state.gpsFixed) zoomToRider(state.userPos);
-  // Riding a planned route: keep the route fitted in the visible map above
-  // the half sheet, same as the plan view (Juz, 2026-11-30).
-  if (route) fitRoute();
+  // No fitRoute() here (v0.6.2): fitting the whole route after the zoom
+  // ease killed the ease at once and left the map wide (Juz's 11:37
+  // ride, zoom ~15 with a live fix). The plan view keeps its whole-route
+  // fit; during a ride the camera belongs to the rider and the route
+  // stays visible ahead at street level.
+  updateRideMarker();
   // Voice guidance for the planned route (v0.2.1): spoken turn-by-turn
   // from live GPS distance to the next turn. Free rides have no route,
   // so no guide — the HUD toggle still controls the persisted choice.
@@ -1210,14 +1251,14 @@ function startRide(route) {
     navigator.geolocation.getCurrentPosition((p) => {
       if (!state.ride) return;
       if (p.coords.heading != null && Number.isFinite(p.coords.heading)) state.gpsHeading = p.coords.heading;
-      noteRideFix([p.coords.longitude, p.coords.latitude]);
+      noteRideFix([p.coords.longitude, p.coords.latitude], p.coords.accuracy);
     }, (err) => { if (state.ride) handleGpsError(err, true); }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
     state.ride.watchId = navigator.geolocation.watchPosition((p) => {
       const pos = [p.coords.longitude, p.coords.latitude];
       if (!state.ride) return;
       const movedM = state.ride.lastPos ? haversineKm(state.ride.lastPos, pos) * 1000 : 0;
       if (p.coords.heading != null && Number.isFinite(p.coords.heading)) state.gpsHeading = p.coords.heading;
-      noteRideFix(pos);
+      noteRideFix(pos, p.coords.accuracy);
       if (state.ride.lastPos) state.ride.distKm += movedM / 1000;
       state.ride.lastPos = pos;
       state.ride.track.push({ lat: pos[1], lng: pos[0], time: new Date().toISOString(), ele: p.coords.altitude });
@@ -1295,7 +1336,10 @@ function doReroute(pos) {
   state.ride.voice = createVoiceGuide(r.coords, turns, crossings);
   state.ride.reroutedAt = Date.now();
   drawRoutes();
-  fitRoute();
+  // No fitRoute() here (v0.6.2): it yanked the map to the whole-route
+  // view and, with the old one-shot zoom flag, never re-zoomed — the
+  // rider stayed wide for the rest of the ride. Follow + zoomToRider
+  // keep the rider centred at street level instead.
   speak('Rerouting');
   toast('Rerouted — new route from your position');
   return true;
@@ -1360,6 +1404,8 @@ function finishRide() {
   download(`ride-${new Date().toISOString().slice(0, 10)}.gpx`, gpx);
   const avg = elapsedMin > 0 ? (r.distKm / (elapsedMin / 60)).toFixed(1) : '0.0';
   state.ride = null;
+  updateRideMarker(); // back to the small blue dot off-ride
+  updateOffRouteLine(null); // no route, no connector
   $('#fab-compass').hidden = true;
   $('#fab-record').hidden = true;
   document.getElementById('record-dot')?.setAttribute('fill', '#c62828');
@@ -1404,6 +1450,18 @@ function initFabs() {
       : 'Rain zones off');
   });
   $('#fab-locate').addEventListener('click', () => {
+    // During a ride the locate FAB toggles ride follow directly (v0.6.2):
+    // re-engaging it re-zooms to the rider instead of starting a second
+    // GPS watch alongside the ride watch.
+    if (state.ride) {
+      if (state.follow) { pauseRideFollow(); return; }
+      state.follow = true;
+      $('#fab-locate').classList.add('following');
+      $('#fab-locate').setAttribute('aria-label', 'Stop following my location');
+      if (state.userPos) zoomToRider(state.userPos);
+      toast('Following your location');
+      return;
+    }
     if (state.follow) { stopFollow(); return; }
     if (!navigator.geolocation) { toast('Geolocation is not available'); return; }
     navigator.geolocation.getCurrentPosition((p) => {
@@ -1438,7 +1496,7 @@ function startFollow() {
     state.followWatch = navigator.geolocation.watchPosition((p) => {
       const pos = [p.coords.longitude, p.coords.latitude];
       noteGpsFix(pos);
-      setUserDot(pos);
+      setUserDot(pos, p.coords.accuracy);
       if (map) map.panTo(pos, { animate: false });
     }, (err) => { toast(gpsErrorText(err), 6000); stopFollow(); }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 });
   }
@@ -1451,9 +1509,30 @@ function stopFollow() {
   if (state.followWatch != null && navigator.geolocation) navigator.geolocation.clearWatch(state.followWatch);
   state.followWatch = null;
 }
-function setUserDot(pos) {
+// Manual pan / pinch / rotate during a ride (v0.6.2, as the reference
+// does): the rider takes the map, so follow pauses — the ride keeps
+// running, the dot keeps moving, and the locate FAB re-engages follow
+// (and re-zooms). Deliberately separate from stopFollow(): the ride
+// watch must keep running, and no second watch is started.
+function pauseRideFollow() {
+  if (!state.ride || !state.follow) return;
+  state.follow = false;
+  $('#fab-locate').classList.remove('following');
+  $('#fab-locate').setAttribute('aria-label', 'Follow my location');
+  toast('Follow paused — tap ⌖ to follow again');
+}
+function setUserDot(pos, accM) {
   if (!map || !map.getSource('user-src')) return;
   map.getSource('user-src').setData({ type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: pos }, properties: {} }] });
+  // GPS accuracy ring (v0.6.2): a faint circle of the fix's accuracy,
+  // capped so a bad fix never paints a giant blob over the map.
+  const accSrc = map.getSource('user-acc-src');
+  if (accSrc) {
+    const r = Number.isFinite(accM) && accM > 0 ? Math.min(accM, 250) : 0;
+    accSrc.setData(r > 0
+      ? { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Polygon', coordinates: [circlePolygon(pos, r)] }, properties: {} }] }
+      : { type: 'FeatureCollection', features: [] });
+  }
   // Heading arrow (v0.6.0): a triangle on the dot pointing where the
   // rider faces. No heading, no arrow — the dot still shows.
   const arrowSrc = map.getSource('user-arrow-src');
@@ -1461,6 +1540,50 @@ function setUserDot(pos) {
     const h = currentHeading();
     arrowSrc.setData({ type: 'FeatureCollection', features: h == null ? [] : [{ type: 'Feature', geometry: { type: 'Point', coordinates: pos }, properties: { heading: h } }] });
   }
+}
+// Circle polygon in metres around [lng, lat] (equirectangular, fine at
+// Singapore scale) for the accuracy ring.
+function circlePolygon(center, radiusM, n = 32) {
+  const kx = 111320 * Math.cos((center[1] * Math.PI) / 180);
+  const ky = 110540;
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * 2 * Math.PI;
+    pts.push([center[0] + (Math.cos(a) * radiusM) / kx, center[1] + (Math.sin(a) * radiusM) / ky]);
+  }
+  pts.push(pts[0]);
+  return pts;
+}
+// Ride marker (v0.6.2): a big green pin with a white centre during a
+// ride, the small blue dot otherwise. Called on ride start/finish; the
+// paint is a property of ride state, not of each fix.
+function updateRideMarker() {
+  if (!map) return;
+  const riding = !!state.ride;
+  try {
+    if (map.getLayer('user-dot')) {
+      map.setPaintProperty('user-dot', 'circle-radius', riding ? 14 : 8);
+      map.setPaintProperty('user-dot', 'circle-color', riding ? '#16a34a' : '#2563eb');
+    }
+    if (map.getLayer('user-dot-core')) map.setPaintProperty('user-dot-core', 'circle-radius', riding ? 5 : 0);
+  } catch { /* marker paint is decorative; the dot still shows */ }
+}
+// Dotted connector to the route (v0.6.2): when the rider is visibly off
+// the route line, draw the reference's dotted line from the rider to the
+// nearest point on the route, with a dot at the near end. Hidden on the
+// route, on a free ride, and when the ride ends.
+function updateOffRouteLine(pos) {
+  const src = map?.getSource('offroute-src');
+  if (!src) return;
+  const coords = state.ride?.route?.coords;
+  const empty = { type: 'FeatureCollection', features: [] };
+  if (!pos || !coords?.length) { src.setData(empty); return; }
+  const near = nearestPointOnRoute(pos, coords);
+  if (!near || near.distM <= 25) { src.setData(empty); return; }
+  src.setData({ type: 'FeatureCollection', features: [
+    { type: 'Feature', geometry: { type: 'LineString', coordinates: [pos, near.point] }, properties: {} },
+    { type: 'Feature', geometry: { type: 'Point', coordinates: near.point }, properties: {} },
+  ] });
 }
 
 // Compass heading (v0.6.0): iOS Safari needs an explicit permission
@@ -1540,7 +1663,7 @@ function aboutHtml() {
   const s = state.stats;
   const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
   return `<dl class="sheet-list">
-    <dt>Cycling App v0.6.1 — Singapore</dt>
+    <dt>Cycling App v0.6.2 — Singapore</dt>
     <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording, Singapore address search. No accounts, no tracking. Address search goes through a small proxy (OneMap) only when configured — otherwise it is keyless Photon — and typed searches carry no identity either way.</dd>
     <dt>Data (live counts)</dt>
     <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
@@ -1680,15 +1803,21 @@ async function boot() {
     }
   }, { passive: true });
   canvas.addEventListener('touchend', () => { clearTimeout(touchTimer); touchTimer = null; });
+  // A manual pan, pinch or rotate during a ride pauses follow (v0.6.2):
+  // programmatic camera moves carry no originalEvent, so only the
+  // rider's own gestures pause it — the ride watch never pauses itself.
+  for (const ev of ['dragstart', 'rotatestart', 'zoomstart']) {
+    map.on(ev, (e) => { if (state.ride && state.follow && e.originalEvent) pauseRideFollow(); });
+  }
   if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition((p) => {
       noteGpsFix([p.coords.longitude, p.coords.latitude]);
-      setUserDot(state.userPos);
+      setUserDot(state.userPos, p.coords.accuracy);
       updatePeek();
     }, (err) => { toast(gpsErrorText(err)); }, { timeout: 10000, maximumAge: 5000 });
   }
   window.addEventListener('resize', () => { if (window.innerWidth > 560) setLayersOpen(true); });
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.6.1', map };
+  window.__cyclingApp = { state, region, version: '0.6.2', map };
 }
 document.addEventListener('DOMContentLoaded', boot);
