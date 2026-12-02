@@ -197,6 +197,18 @@ body.fabs-left .fabs{right:auto;left:14px}
 .live-dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#c62828;margin-right:6px;animation:pulse 1.4s infinite}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 
+/* Ride summary card + My Rides history (v0.6.5) — one card, two
+   buttons; the history is one list, one row per ride. */
+.ride-map{margin:10px 0 12px;border:1px solid var(--card-border);border-radius:12px;overflow:hidden;background:var(--chip)}
+.ride-map-svg{display:block}
+.ride-row{display:flex;align-items:center;gap:8px;border-top:1px solid var(--card-border);padding:6px 0}
+.ride-row:first-child{border-top:0}
+.ride-row-main{flex:1;min-width:0;border:0;background:transparent;color:var(--ink);text-align:left;padding:8px 4px}
+.ride-row-main b{display:block;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ride-row-main span{display:block;font-size:12px;color:var(--muted);margin-top:2px}
+.ride-row-gpx{flex:0 0 auto;min-height:36px;padding:0 12px;border:1px solid var(--card-border);border-radius:999px;background:var(--chip);color:var(--accent);font-size:13px;font-weight:700}
+.ride-empty{margin:12px 0}
+
 /* Toast */
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--dockh) + 76px + env(safe-area-inset-bottom));z-index:40;max-width:calc(100vw - 32px);background:var(--ink);color:var(--bg);border-radius:999px;padding:10px 16px;font-size:14px;font-weight:600;box-shadow:var(--shadow)}
 .toast[hidden]{display:none}
@@ -221,4 +233,4 @@ textarea.feedback{width:100%;min-height:110px;border:1px solid var(--card-border
   .brand-name{font-size:15px}
   .layers{width:calc(100vw - 24px)}
 }
-@media (max-width:390px){ .brand-name{display:none} .brand{padding:0 10px} }
+@media (max-width:390px){ .brand-name{display:none} .brand{padding:0 10px} /* Six top icons now (v0.6.5 adds My Rides): shrink them slightly so the row still fits a 360px phone even when the Install button shows. */ .icon-row{gap:6px} .icon-btn{width:40px;height:40px} }
