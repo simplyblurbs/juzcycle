@@ -9,7 +9,8 @@ import { getRegion } from '../config/regions.js';
 import { loadRegionData, searchIndex, layerStats, curatedRoutes, lineLengthKm, boundsOf } from '../regions/sg/index.js';
 import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm, turnByTurn, nearestPointOnRoute } from './router.js';
 import { getWeather, weatherPillText, rainAlertForRoute, uvWord, pm25Word, severityOf, SEVERITY_LABEL, cachedLabel } from './weather.js';
-import { trackToGpx, routeToGpx, download } from './gpx.js';
+import { trackToGpx, download } from './gpx.js';
+import { compactTrack, rideToTrackPoints, rideSummaryText, fmtElapsed, avgSpeedKmh, trackSvg, formatRideDate, loadRides, saveRide } from './rides.js';
 import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking, speak, unlockVoice, voiceAvailable, retryVoiceConfirmation } from './voice.js';
 import { createRerouteTracker, isAutoRerouteOn, setAutoRerouteOn } from './reroute.js';
 import { createCombinedAddressSearch, dedupeAgainstLocal, pickTypedMatch, ADDRESS_MIN_CHARS, ADDRESS_DEBOUNCE_MS } from './address.js';
@@ -848,7 +849,6 @@ function planRoute(dest, fromCoords) {
     ${turnsHtml}
     ${sel ? `<div class="sticky-actions">
       <button class="cta" id="start-ride">Start Ride</button>
-      <button class="cta secondary" id="export-gpx">Export GPX</button>
     </div>` : ''}`;
   if (results) results.innerHTML = html;
   else {
@@ -877,15 +877,12 @@ function planRoute(dest, fromCoords) {
   bindCards();
   bindVoiceToggle($('#voice-toggle'));
   bindRerouteToggle($('#reroute-toggle'));
-  // Start Ride / Export GPX only exist when a route was found (v0.6.0):
-  // offering "Start Ride" with no route started a ride to nowhere.
+  // Start Ride only exists when a route was found (v0.6.0): offering
+  // "Start Ride" with no route started a ride to nowhere. The old
+  // standalone Export GPX button lived here too — it moved into the
+  // finish card in v0.6.5, so the card is the only export path.
   const startBtn = $('#start-ride');
   if (startBtn) startBtn.onclick = () => startRide(routes[state.selectedRoute]);
-  const gpxBtn = $('#export-gpx');
-  if (gpxBtn) gpxBtn.onclick = () => {
-    const r = routes[state.selectedRoute];
-    if (r) download(`route-${dest.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.gpx`, routeToGpx(r.coords, `Route to ${dest.name}`));
-  };
   drawRoutes();
   fitRoute();
 }
@@ -1387,7 +1384,7 @@ function renderRecordView() {
     <p class="hint">Voice guidance works best with the screen on — if the screen locks or the browser goes to the background, speech and GPS can pause.</p>
     <div class="cta-row">
       <button class="cta secondary" id="pause-ride">Pause</button>
-      <button class="cta" id="finish-ride">Finish &amp; download GPX</button>
+      <button class="cta" id="finish-ride">Finish ride</button>
     </div>`;
   bindVoiceToggle($('#voice-toggle-ride'));
   bindRerouteToggle($('#reroute-toggle-ride'));
@@ -1434,11 +1431,20 @@ function finishRide() {
   if (r.watchId != null && navigator.geolocation) navigator.geolocation.clearWatch(r.watchId);
   clearTimeout(r._t);
   if (r.voice) r.voice.stop(); // stop any spoken prompt immediately
-  const elapsedMin = Math.max(1, Math.round((Date.now() - r.start - r.pausedMs) / 60000));
+  const elapsedMs = Math.max(0, Date.now() - r.start - r.pausedMs);
   const track = r.track.length ? r.track : [{ lat: state.userPos[1], lng: state.userPos[0], time: new Date().toISOString() }];
-  const gpx = trackToGpx(track, 'Cycling ride');
-  download(`ride-${new Date().toISOString().slice(0, 10)}.gpx`, gpx);
-  const avg = elapsedMin > 0 ? (r.distKm / (elapsedMin / 60)).toFixed(1) : '0.0';
+  // The finished ride, from the real ride data — no auto-download any
+  // more (v0.6.5): GPX is an explicit button on the summary card now.
+  const ride = {
+    id: `${r.start}`,
+    dest: state.destination?.name || 'Free ride',
+    startedAt: r.start,
+    endedAt: Date.now(),
+    distKm: r.distKm,
+    elapsedMs,
+    track: compactTrack(track),
+  };
+  saveRide(ride); // bounded history in localStorage (v0.6.5)
   state.ride = null;
   updateRideMarker(); // back to the small blue dot off-ride
   updateOffRouteLine(null); // no route, no connector
@@ -1452,27 +1458,77 @@ function finishRide() {
     state.follow = false;
     $('#fab-locate').classList.remove('following');
   }
+  renderRideSummary(ride, { justFinished: true });
+}
+// Ride summary card (v0.6.5): the finish card for a just-finished ride,
+// and the detail view when a history row is tapped. One card, two
+// buttons — Share and Export GPX. GPX is regenerated from the stored
+// track on export, never stored as a string.
+function renderRideSummary(ride, { justFinished = false, fromHistory = false } = {}) {
+  const avg = avgSpeedKmh(ride.distKm, ride.elapsedMs);
+  const mapHtml = trackSvg(ride.track);
+  const gpxName = `ride-${new Date(ride.startedAt).toISOString().slice(0, 10)}.gpx`;
+  const gpxText = () => trackToGpx(rideToTrackPoints(ride), `Ride to ${ride.dest}`);
   $('#sheet-content').innerHTML = `
-    <h2>Ride saved</h2>
+    <div class="sheet-head"><h2>${justFinished ? 'Ride saved' : esc(ride.dest)}</h2></div>
+    <p class="ride-sub">${justFinished ? `${esc(ride.dest)} · ` : ''}${formatRideDate(ride.startedAt)}</p>
+    ${mapHtml ? `<div class="ride-map">${mapHtml}</div>` : ''}
     <div class="ride-stats">
-      <div><b>${r.distKm.toFixed(2)} km</b><span>Distance</span></div>
-      <div><b>${elapsedMin} min</b><span>Time</span></div>
-      <div><b>${avg} km/h</b><span>Average</span></div>
+      <div><b>${ride.distKm.toFixed(2)} km</b><span>Distance</span></div>
+      <div><b>${fmtElapsed(ride.elapsedMs)}</b><span>Time</span></div>
+      <div><b>${avg.toFixed(1)} km/h</b><span>Average</span></div>
     </div>
-    <p class="hint">GPX downloaded. Share the summary, or save the GPX again.</p>
+    ${justFinished ? '<p class="hint">Ride saved — find it in My Rides any time.</p>' : ''}
     <div class="cta-row">
-      <button class="cta" id="share-ride">Share ride</button>
-      <button class="cta secondary" id="save-gpx-again">Save GPX</button>
+      <button class="cta" id="share-ride">Share</button>
+      <button class="cta secondary" id="export-ride-gpx">Export GPX</button>
     </div>
     <button class="link-btn" id="ride-done">Done</button>`;
   setDetent('half');
   $('#share-ride').onclick = async () => {
-    const text = `Cycling ride: ${r.distKm.toFixed(2)} km in ${elapsedMin} min (avg ${avg} km/h) — Cycling App Singapore`;
-    if (navigator.share) { try { await navigator.share({ title: 'Cycling ride', text }); } catch { /* dismissed */ } }
-    else { try { await navigator.clipboard.writeText(text); toast('Ride summary copied'); } catch { toast('Sharing not available'); } }
+    const text = rideSummaryText(ride);
+    if (navigator.share) {
+      try {
+        // Share the GPX file itself where the device supports it
+        // (iOS/Android share sheet → Strava, Files, AirDrop…); text
+        // only where it doesn't.
+        if (navigator.canShare) {
+          const file = new File([gpxText()], gpxName, { type: 'application/gpx+xml' });
+          if (navigator.canShare({ files: [file] })) { await navigator.share({ title: 'Cycling ride', text, files: [file] }); return; }
+        }
+        await navigator.share({ title: 'Cycling ride', text });
+      } catch { /* dismissed */ }
+    } else {
+      try { await navigator.clipboard.writeText(text); toast('Ride summary copied'); }
+      catch { toast('Sharing not available'); }
+    }
   };
-  $('#save-gpx-again').onclick = () => download(`ride-${new Date().toISOString().slice(0, 10)}.gpx`, gpx);
-  $('#ride-done').onclick = () => renderPeek();
+  $('#export-ride-gpx').onclick = () => download(gpxName, gpxText());
+  $('#ride-done').onclick = () => { if (fromHistory) renderRidesList(); else renderPeek(); };
+}
+// My Rides history (v0.6.5): one row per finished ride, newest first.
+// Tapping a row re-opens its summary card; the GPX link exports that
+// ride. One icon-only button in the top bar opens it — no other new
+// buttons anywhere.
+function renderRidesList() {
+  const rides = loadRides();
+  const rows = rides.map((ride) => `
+    <div class="ride-row">
+      <button class="ride-row-main" data-ride="${esc(ride.id)}">
+        <b>${esc(ride.dest)}</b>
+        <span>${formatRideDate(ride.startedAt)} · ${ride.distKm.toFixed(2)} km · ${fmtElapsed(ride.elapsedMs)}</span>
+      </button>
+      <button class="ride-row-gpx" data-ride="${esc(ride.id)}" aria-label="Export ${esc(ride.dest)} as GPX">GPX</button>
+    </div>`).join('');
+  showInfoSheet('My Rides', rides.length ? `<div class="rides-list">${rows}</div>` : '<p class="hint ride-empty">No rides yet — finish a ride and it will appear here.</p>', 'half');
+  document.querySelectorAll('.ride-row-main').forEach((b) => b.onclick = () => {
+    const ride = loadRides().find((x) => x.id === b.dataset.ride);
+    if (ride) renderRideSummary(ride, { fromHistory: true });
+  });
+  document.querySelectorAll('.ride-row-gpx').forEach((b) => b.onclick = () => {
+    const ride = loadRides().find((x) => x.id === b.dataset.ride);
+    if (ride) download(`ride-${new Date(ride.startedAt).toISOString().slice(0, 10)}.gpx`, trackToGpx(rideToTrackPoints(ride), `Ride to ${ride.dest}`));
+  });
 }
 
 // ---------- FABs ----------
@@ -1699,7 +1755,7 @@ function aboutHtml() {
   const s = state.stats;
   const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
   return `<dl class="sheet-list">
-    <dt>Cycling App v0.6.4 — Singapore</dt>
+    <dt>Cycling App v0.6.5 — Singapore</dt>
     <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording, Singapore address search. No accounts, no tracking. Address search goes through a small proxy (OneMap) only when configured — otherwise it is keyless Photon — and typed searches carry no identity either way.</dd>
     <dt>Data (live counts)</dt>
     <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
@@ -1762,6 +1818,7 @@ function initTopBar() {
       state.deferredPrompt = null;
     } else showInfoSheet('Install app', installHtml());
   };
+  $('#rides-btn').onclick = () => renderRidesList();
   $('#feedback-btn').onclick = () => {
     showInfoSheet('Feedback', feedbackHtml());
     $('#feedback-send').onclick = () => {
@@ -1854,6 +1911,6 @@ async function boot() {
   }
   window.addEventListener('resize', () => { if (window.innerWidth > 560) setLayersOpen(true); });
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.6.4', map };
+  window.__cyclingApp = { state, region, version: '0.6.5', map };
 }
 document.addEventListener('DOMContentLoaded', boot);
