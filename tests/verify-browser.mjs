@@ -1,4 +1,4 @@
-// v0.5.0 headless browser check — mobile 390x844 + desktop 1280x800.
+// v0.6.0 headless browser check — mobile 390x844 + desktop 1280x800.
 // Requires Playwright Chromium (playwright-core):  npm i -D playwright-core
 // Run: node tests/verify-browser.mjs   (serves the app on :8123 first)
 // Exits 2 if Playwright is not installed (check not run, not passed).
@@ -57,8 +57,8 @@ const browser = await chromium.launch(CHROME ? { executablePath: CHROME, args: [
 
 const appUrl = (withOnemap) => withOnemap ? 'http://localhost:8123/?onemapProxy=https://onemap.test' : 'http://localhost:8123/';
 
-async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock', photonMode = 'mock', onemapMode = 'mock' } = {}) {
-  const ctx = await browser.newContext({ viewport: { width: w, height: h }, permissions: ['geolocation'] });
+async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock', photonMode = 'mock', onemapMode = 'mock', geoPermission = true, userAgent } = {}) {
+  const ctx = await browser.newContext({ viewport: { width: w, height: h }, permissions: geoPermission ? ['geolocation'] : [], ...(userAgent ? { userAgent } : {}) });
   const page = await ctx.newPage();
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'serviceWorker', {
@@ -215,7 +215,7 @@ try {
       };
     });
     console.log(`\n[${label} ${w}x${h}]`, JSON.stringify(state, null, 2));
-    ok(label, 'app booted v0.5.0', state?.version === '0.5.0');
+    ok(label, 'app booted v0.6.0', state?.version === '0.6.0');
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);
@@ -328,7 +328,10 @@ try {
     const addrOnly = await page.evaluate(() => [...document.querySelectorAll('#suggestions li[data-kind="Address"]')].map((li) => li.textContent));
     ok(label, 'address-only query shows Photon results', addrOnly.some((t) => t.includes('333 Orchard Road') && t.includes('238867')), JSON.stringify(addrOnly));
     await page.screenshot({ path: path.join(shotsDir, `${label}-search-address.png`) });
-    await page.click('#suggestions li[data-kind="Address"]');
+    // Click the 333 row itself: OneMap's first fixture is ION Orchard,
+    // so the first address row is not the 333 one — the mock fixtures
+    // are unranked, and in production OneMap ranks by relevance.
+    await page.click('#suggestions li[data-kind="Address"]:has-text("333 Orchard Road")');
     await page.waitForTimeout(1200);
     const picked = await page.evaluate(() => ({
       dest: window.__cyclingApp.state.destination,
@@ -438,6 +441,11 @@ try {
     }));
     ok(label, 'record view in sheet with timer', ride.timer);
     ok(label, 'Compass + Record FABs appear while riding', ride.compassVisible && ride.recordVisible, JSON.stringify(ride));
+    // v0.6.0: the ride HUD shows the live GPS state from the start — no
+    // fix has arrived yet in the harness, so it must say it is waiting
+    // rather than showing a silent 0.00 km.
+    const gpsWaiting = await page.evaluate(() => ({ hidden: document.querySelector('#gps-state')?.hidden, text: document.querySelector('#gps-state')?.textContent || '' }));
+    ok(label, 'ride HUD shows the GPS waiting state at ride start', gpsWaiting.hidden === false && /Waiting for GPS|unavailable|denied/i.test(gpsWaiting.text), JSON.stringify(gpsWaiting));
     if (label === 'mobile') {
       // v0.2.1 voice guidance (harness only — speechSynthesis is stubbed
       // in newPage, so the utterances issued are the assertion surface).
@@ -490,6 +498,31 @@ try {
       };
       ok(label, 'voice guide built for the ride (turns present)', voicePlan.nTurns >= 3, `turns=${voicePlan.nTurns}`);
       await moveTo(voicePlan.p250);
+      // v0.6.0: the ride watch itself moves the user dot and the HUD
+      // shows a live fix age — the v0.5.0 ride had neither (Juz's trial
+      // ran 54 min on one stale fix with no dot and no follow).
+      const gpsLive = await page.evaluate((p250) => {
+        const dotCoords = (() => {
+          try {
+            const d = window.__cyclingApp.map.getSource('user-src')?._data;
+            if (d?.features?.length) return d.features[0].geometry.coordinates;
+          } catch {}
+          try { return window.__cyclingApp.map.queryRenderedFeatures({ layers: ['user-dot'] })[0]?.geometry?.coordinates || null; } catch { return null; }
+        })();
+        return {
+          gps: document.querySelector('#gps-state')?.textContent || '',
+          dot: dotCoords,
+          follow: window.__cyclingApp.state.follow,
+        };
+      }, voicePlan.p250);
+      ok(label, 'ride HUD shows a live GPS fix age after the first fix', /GPS · fix \d+s ago/.test(gpsLive.gps), JSON.stringify(gpsLive));
+      ok(label, 'ride watch moves the user dot to the fix', !!gpsLive.dot && Math.abs(gpsLive.dot[0] - voicePlan.p250[0]) < 0.001 && Math.abs(gpsLive.dot[1] - voicePlan.p250[1]) < 0.001, JSON.stringify(gpsLive));
+      ok(label, 'ride follow is on from Start Ride', gpsLive.follow === true, JSON.stringify(gpsLive));
+      // v0.6.0: Start Ride zooms the map to the rider — the v0.5.0 map
+      // stayed at the whole-island fit (Juz's 10:20 screenshot).
+      await page.waitForTimeout(1000);
+      const rideZoom = await page.evaluate(() => window.__cyclingApp.map.getZoom());
+      ok(label, 'map zooms to the rider on Start Ride', rideZoom >= 15, `zoom=${rideZoom}`);
       let sc = await speechCalls();
       ok(label, 'no voice prompt 250 m before the first turn', !sc.some((t) => t.includes('200 metres')), JSON.stringify(sc));
       await moveTo(voicePlan.p150);
@@ -627,6 +660,34 @@ try {
       ok(label, 'toggle off still warns off-route', offBanner.includes('Off route'), offBanner);
       await page.click('#reroute-toggle-ride');
       await page.waitForTimeout(300);
+      // v0.6.0 compass: a deviceorientation event (absolute alpha) sets
+      // the heading and the arrow on the user dot; moving then rotates
+      // the map heading-up.
+      await page.evaluate(() => {
+        let ev;
+        try { ev = new DeviceOrientationEvent('deviceorientation', { absolute: true, alpha: 90, beta: 0, gamma: 0 }); }
+        catch { ev = new Event('deviceorientation'); ev.absolute = true; ev.alpha = 90; }
+        window.dispatchEvent(ev);
+      });
+      await page.waitForTimeout(300);
+      const headingState = await page.evaluate(() => {
+        const st = window.__cyclingApp.state;
+        let arrow = null;
+        try { arrow = window.__cyclingApp.map.getSource('user-arrow-src')?._data?.features?.[0]?.properties?.heading ?? null; } catch {}
+        return { heading: st.heading, watching: st.headingWatching, arrow };
+      });
+      ok(label, 'compass heading tracked from deviceorientation', headingState.heading === 270 && headingState.watching === true, JSON.stringify(headingState));
+      ok(label, 'user dot carries the heading arrow', headingState.arrow === 270, JSON.stringify(headingState));
+      await moveTo(offPt2);
+      const bearing = await page.evaluate(() => window.__cyclingApp.map.getBearing());
+      // MapLibre normalises bearing to [-180, 180], so 270° reads as -90°.
+      const bearingDiff = Math.abs(((bearing - 270 + 540) % 360) - 180);
+      ok(label, 'map follows heading-up while riding', bearingDiff < 5, `bearing=${bearing}`);
+      // v0.6.0 GPS lost: fake a 20 s-old fix and the HUD must say so.
+      await page.evaluate(() => { window.__cyclingApp.state.ride.lastFixAt = Date.now() - 20000; });
+      await page.waitForTimeout(1300);
+      const lost = await page.evaluate(() => document.querySelector('#gps-state')?.textContent || '');
+      ok(label, 'GPS lost state shows fix age and what to do', lost.includes('GPS lost') && lost.includes('foreground'), lost);
       // Arrival.
       await moveTo(voicePlan.dest);
       sc = await speechCalls();
@@ -650,7 +711,7 @@ try {
     await page.waitForTimeout(600);
     const about = await page.evaluate(() => {
       const t = document.querySelector('#sheet-content')?.textContent || '';
-      return { version: t.includes('v0.4.0'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
+      return { version: t.includes('v0.6.0'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
     });
     ok(label, 'About sheet opens with version', about.version);
     ok(label, 'About sheet carries the full credits', about.osm && about.ofm && about.sgd, JSON.stringify(about));
@@ -704,6 +765,159 @@ try {
     await ctx.close();
   }
 
+  // v0.6.0: a typed postcode resolves in the Plan view on Enter and on
+  // Show routes, without tapping a suggestion — the v0.5.0 Plan view
+  // only matched the local index (no postcodes) and had no Enter key.
+  {
+    const { ctx, page, errors } = await newPage('plan-postcode', 390, 844);
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await page.click('#plan-ride-btn');
+    await page.waitForTimeout(600);
+    await page.fill('#plan-from', 'Orchard');
+    await page.waitForTimeout(600);
+    await page.click('#plan-from-sugg li');
+    await page.waitForTimeout(500);
+    await page.fill('#plan-to', '238863');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(3500);
+    const viaEnter = await page.evaluate(() => ({
+      n: document.querySelectorAll('.route-card').length,
+      dest: window.__cyclingApp.state.destination,
+      origin: document.querySelector('#plan-origin-state')?.textContent || '',
+    }));
+    console.log('\n[plan-postcode Enter]', JSON.stringify(viaEnter));
+    ok('plan-postcode', 'typed postcode resolves on Enter without tapping a suggestion', viaEnter.n === 3 && viaEnter.dest?.kind === 'Address', JSON.stringify(viaEnter));
+    ok('plan-postcode', 'Plan view shows the GPS origin state', /GPS not fixed yet/.test(viaEnter.origin), viaEnter.origin);
+    await page.click('#plan-close');
+    await page.waitForTimeout(500);
+    await page.evaluate(() => { window.__cyclingApp.state.destination = null; });
+    await page.click('#plan-ride-btn');
+    await page.waitForTimeout(600);
+    await page.fill('#plan-from', 'Orchard');
+    await page.waitForTimeout(600);
+    await page.click('#plan-from-sugg li');
+    await page.waitForTimeout(500);
+    await page.fill('#plan-to', '238867');
+    await page.click('#show-routes');
+    await page.waitForTimeout(3500);
+    const viaButton = await page.evaluate(() => ({
+      n: document.querySelectorAll('.route-card').length,
+      dest: window.__cyclingApp.state.destination,
+    }));
+    console.log('[plan-postcode Show routes]', JSON.stringify(viaButton));
+    ok('plan-postcode', 'typed postcode resolves on Show routes without tapping a suggestion', viaButton.n === 3 && viaButton.dest?.kind === 'Address', JSON.stringify(viaButton));
+    const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
+    ok('plan-postcode', 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+    await ctx.close();
+  }
+
+  // Shared Plan-flow helper: pick an explicit start and destination,
+  // show routes, start the ride.
+  const planRideAndStart = async (page) => {
+    await page.click('#plan-ride-btn');
+    await page.waitForTimeout(600);
+    await page.fill('#plan-from', 'Orchard');
+    await page.waitForTimeout(600);
+    await page.click('#plan-from-sugg li');
+    await page.waitForTimeout(500);
+    await page.fill('#plan-to', 'East Coast Park');
+    await page.waitForTimeout(600);
+    await page.click('#plan-to-sugg li');
+    await page.waitForTimeout(500);
+    await page.click('#show-routes');
+    await page.waitForTimeout(3500);
+    await page.click('#start-ride');
+    await page.waitForTimeout(2500);
+  };
+
+  // v0.6.0: denied location permission surfaces in the ride HUD instead
+  // of a silent 0.00 km ride — the v0.5.0 watch swallowed the error.
+  {
+    const { ctx, page, errors } = await newPage('gps-denied', 390, 844, { geoPermission: false });
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await page.click('#plan-ride-btn');
+    await page.waitForTimeout(600);
+    await page.fill('#plan-from', 'Orchard');
+    await page.waitForTimeout(600);
+    await page.click('#plan-from-sugg li');
+    await page.waitForTimeout(500);
+    await page.fill('#plan-to', 'East Coast Park');
+    await page.waitForTimeout(600);
+    await page.click('#plan-to-sugg li');
+    await page.waitForTimeout(500);
+    await page.click('#show-routes');
+    await page.waitForTimeout(3500);
+    await page.click('#start-ride');
+    await page.waitForTimeout(2500);
+    const denied = await page.evaluate(() => ({
+      gpsState: document.querySelector('#gps-state')?.textContent || '',
+      gpsHidden: document.querySelector('#gps-state')?.hidden,
+      timer: !!document.querySelector('#ride-time'),
+      dist: document.querySelector('#ride-dist')?.textContent || '',
+    }));
+    console.log('\n[gps-denied]', JSON.stringify(denied));
+    ok('gps-denied', 'denied GPS surfaces in the ride HUD (not a silent 0.00 km ride)', denied.gpsHidden === false && /denied|unavailable/i.test(denied.gpsState) && /site settings|While Using the App/i.test(denied.gpsState), JSON.stringify(denied));
+    ok('gps-denied', 'ride timer still runs while GPS is denied', denied.timer, JSON.stringify(denied));
+    await ctx.close();
+  }
+
+  // v0.6.0: on iOS the denied state names the exact recovery path —
+  // Chrome needs BOTH its own site permission and the iOS system one
+  // (either off kills GPS with no prompt); Safari needs Settings →
+  // Safari → Location → Ask. Verified with iPhone Chrome and iPhone
+  // Safari UAs (the harness runs desktop Chromium; the UA selects the text).
+  for (const [browserName, ua, expected] of [
+    ['Chrome', 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/125.0.6422.80 Mobile/15E148 Safari/604.1', ['Site settings → Location → Allow', 'Settings → Chrome → Location → While Using the App']],
+    ['Safari', 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1', ['Settings → Safari → Location → Ask']],
+  ]) {
+    const { ctx, page } = await newPage('gps-denied-ios', 390, 844, { geoPermission: false, userAgent: ua });
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await planRideAndStart(page);
+    const deniedIos = await page.evaluate(() => ({
+      gpsState: document.querySelector('#gps-state')?.textContent || '',
+      gpsHidden: document.querySelector('#gps-state')?.hidden,
+    }));
+    console.log(`\n[gps-denied-ios ${browserName}]`, JSON.stringify(deniedIos));
+    ok('gps-denied-ios', `iOS ${browserName}: denied GPS names the exact recovery path`, deniedIos.gpsHidden === false && expected.every((s) => deniedIos.gpsState.includes(s)), JSON.stringify(deniedIos));
+    await ctx.close();
+  }
+
+  // v0.6.0: Start Ride / Export GPX are hidden when no route exists —
+  // the v0.5.0 buttons rendered unconditionally and started a ride to
+  // nowhere. The routing graph is emptied so no profile can route.
+  {
+    const { ctx, page, errors } = await newPage('no-route', 390, 844);
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await page.evaluate(() => { window.__cyclingApp.state.graph = new Map(); });
+    await page.click('#plan-ride-btn');
+    await page.waitForTimeout(600);
+    await page.fill('#plan-from', 'Orchard');
+    await page.waitForTimeout(600);
+    await page.click('#plan-from-sugg li');
+    await page.waitForTimeout(500);
+    await page.fill('#plan-to', 'East Coast Park');
+    await page.waitForTimeout(600);
+    await page.click('#plan-to-sugg li');
+    await page.waitForTimeout(500);
+    await page.click('#show-routes');
+    await page.waitForTimeout(2500);
+    const noRoute = await page.evaluate(() => ({
+      text: document.querySelector('#plan-results')?.textContent || '',
+      startRide: !!document.querySelector('#start-ride'),
+      exportGpx: !!document.querySelector('#export-gpx'),
+    }));
+    console.log('\n[no-route]', JSON.stringify(noRoute));
+    ok('no-route', 'no route found is stated, Start Ride hidden', noRoute.text.includes('No route found') && !noRoute.startRide, JSON.stringify(noRoute));
+    ok('no-route', 'Export GPX hidden when no route exists', !noRoute.exportGpx, JSON.stringify(noRoute));
+    const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
+    ok('no-route', 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+    await ctx.close();
+  }
+
   // Basemap fallback: OpenFreeMap style fails -> CARTO fallback loads.
   {
     const { ctx, page, errors } = await newPage('basemap-fallback', 390, 844, { ofmMode: 'fail' });
@@ -719,7 +933,7 @@ try {
       bounds: window.__cyclingApp?.map?.getBounds?.()?.toArray?.(),
     }));
     console.log('\n[basemap-fallback]', JSON.stringify(st));
-    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.4.0' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
+    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.6.0' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
     ok('basemap-fallback', 'fallback style is CARTO', (st.styleName || '').includes('Protomaps'), `style=${st.styleName}`);
     ok('basemap-fallback', 'app layers re-added after fallback', st.hasPcn);
     ok('basemap-fallback', 'island still fits after fallback', (st.zoom || 0) >= 8.5 && (st.zoom || 0) <= 10.5, `zoom=${st.zoom}`);

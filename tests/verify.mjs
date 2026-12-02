@@ -1,4 +1,4 @@
-// Static verification for Cycling App v0.4.0 — no browser needed.
+// Static verification for Cycling App v0.6.0 — no browser needed.
 // Checks: JS syntax, GeoJSON validity + feature counts, UI hooks present
 // in index.html, A* routing (contracted OSM graph + display-layer fallback)
 // produces 3 profiles with path-mix bars, turn-by-turn, GPX export shape,
@@ -139,7 +139,9 @@ check('crossing markers only for crossings on the route line (50 m, not 500 m)',
 // turn, with a persisted mute toggle.
 const voice = read('js/voice.js');
 check('voice uses the phone built-in speech (speechSynthesis)', voice.includes('speechSynthesis'));
-check('voice cancels the previous utterance before speaking (no overlap)', voice.indexOf('speechSynthesis.cancel()') !== -1 && voice.indexOf('speechSynthesis.cancel()') < voice.indexOf('speechSynthesis.speak('));
+check('voice cancels only when something is speaking (an unconditional cancel swallows utterances on iOS)', voice.includes('if (speechSynthesis.speaking) speechSynthesis.cancel()'));
+check('voice unlocks speech from a user gesture with a silent warm-up', voice.includes('unlockVoice') && voice.includes('u.volume = 0'));
+check('voice surfaces an unavailable state instead of failing silently', voice.includes('voiceAvailable') && voice.includes('voiceState'));
 check('voice choice is persisted, default on', voice.includes("PREF_KEY = 'juzcycle-voice'") && voice.includes("getItem(PREF_KEY) !== 'off'"));
 check('voice prompts at 200 m / 50 m / at the turn', voice.includes('VOICE_FAR_M = 200') && voice.includes('VOICE_NEAR_M = 50') && voice.includes('VOICE_NOW_M = 12'));
 check('voice speaks arrival', voice.includes('You have arrived'));
@@ -188,7 +190,7 @@ check('stale Photon responses are ignored (request sequence)', address.includes(
 check('Photon results are cached in memory', address.includes('cache.has(key)'));
 check('address module cached offline by the service worker', read('sw.js').includes('./js/address.js'));
 check('dock search appends an Addresses group below local hits', app.includes('Addresses</li>') && app.includes("state.addressResults"));
-check('Plan From/To suggestions include addresses too', app.includes('addrItems') && app.includes('Addresses</li>'));
+check('Plan From/To suggestions include addresses too', app.includes('planAddr') && app.includes('Addresses</li>'));
 check('Photon strings are escaped before rendering', app.includes('suggItemHtml'));
 check('Photon credited in ATTRIBUTION.md', read('ATTRIBUTION.md').includes('Photon (komoot)'));
 check('About sheet credits Photon + notes searches go to komoot', app.includes('Photon (komoot)') && app.includes('photon.komoot.io'));
@@ -286,7 +288,7 @@ check('app uses the combined OneMap + Photon search', app.includes('createCombin
 check('app reads a ?onemapProxy= testing override', app.includes("get('onemapProxy')"));
 check('OneMap credited in ATTRIBUTION.md', read('ATTRIBUTION.md').includes('OneMap (Singapore Land Authority)'));
 check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land Authority)') && app.includes('Cloudflare Worker proxy'));
-check('app version is v0.5.0', app.includes("version: '0.5.0'"));
+check('app version is v0.6.0', app.includes("version: '0.6.0'"));
 
 // OneMap module unit tests (pure modules — no browser needed).
 const { formatOneMapLabel, parseOneMapResults, mergeAddressResults, createOneMapSearch, createCombinedAddressSearch } = await import('../js/address.js');
@@ -394,6 +396,92 @@ const { parseExpiry, tokenIsFresh, refreshToken, searchWithToken, mapOneMapResul
   check('worker passes a 429 through as 429', (await handleRequest(req('https://proxy.test/search?q=orchard'), env, { fetchImpl: upstream429, state: { token: '', expiryMs: 0 }, nowMs })).status === 429);
   const upstreamDown = async () => { throw new Error('boom'); };
   check('worker returns 502 (never a stack trace) when upstream throws', (await handleRequest(req('https://proxy.test/search?q=orchard'), env, { fetchImpl: upstreamDown, state: { token: 't', expiryMs: nowMs + 2 * 3600_000 }, nowMs })).status === 502);
+}
+// Navigation reliability (v0.6.0, Juz 2026-12-02): the first real-phone
+// trial failed completely — silent GPS, routing from the Singapore
+// centre, typed postcodes dead-ending, a ~36 s OneMap cold start, voice
+// never proven, no follow, Start Ride with no route. Each fix is
+// checked here (static + unit) or in the browser harness.
+check('ride watch has a real error callback + timeout/maximumAge', app.includes('}, (err) => handleGpsError(err, true), { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 })'));
+check('boot GPS failure surfaces instead of being swallowed', app.includes("}, (err) => { toast(gpsErrorText(err)); }, { timeout: 10000, maximumAge: 5000 })"));
+check('GPS fix is tracked and the centre is never an origin', app.includes('gpsFixed: false') && app.includes('const from = fromCoords || (state.gpsFixed ? state.userPos : null)'));
+check('Plan view shows the origin state', app.includes('id="plan-origin-state"') && app.includes('GPS not fixed yet'));
+check('Plan view offers My location only after a real fix', app.includes("q === '' && state.gpsFixed"));
+check('doPlan consumes address results (awaits the search when needed)', app.includes('await resolveTyped(toInput') && app.includes('await addressSearch.search(q)'));
+check('Plan inputs handle Enter like Show routes', app.includes("fromInput.addEventListener('keydown'") && app.includes("toInput.addEventListener('keydown'"));
+check('Start Ride / Export GPX only render when a route exists', app.includes('${sel ? `<div class="sticky-actions">') && app.includes('if (startBtn) startBtn.onclick'));
+check('Start Ride enables follow', app.includes('state.follow = true;') && app.includes("$('#fab-locate').classList.add('following')"));
+check('ride watch moves the user dot from its fixes', app.includes('noteGpsFix(pos);') && app.includes('setUserDot(pos);'));
+check('ride HUD shows a persistent GPS state line', app.includes('id="gps-state"') && app.includes('Waiting for GPS'));
+check('ride banner keeps a persistent Continue — X to go state', app.includes('Continue</b> — ${d} to go'));
+check('ride HUD has a voice-unavailable note', app.includes('id="voice-note"'));
+check('voice unlock is called from Start Ride', app.includes('unlockVoice();'));
+check('Start Ride asks for location explicitly at GO time', app.includes('maximumAge: 0'));
+check('ride HUD shows a live GPS fix age', app.includes('GPS · fix ${ageS}s ago'));
+check('ride HUD shows a GPS-lost state with what to do', app.includes('GPS lost — last fix') && app.includes('Bring the app to the foreground'));
+check('GPS staleness threshold is 15 s', app.includes('GPS_STALE_S = 15'));
+check('Start Ride requests motion/orientation permission (iOS)', app.includes('DeviceOrientationEvent') && app.includes('requestPermission'));
+check('compass heading wires deviceorientationabsolute + webkitCompassHeading', app.includes('deviceorientationabsolute') && app.includes('webkitCompassHeading'));
+check('GPS course is the heading fallback', app.includes('gpsHeading') && app.includes('p.coords.heading'));
+check('map follows heading-up during a ride', app.includes('map.rotateTo(h, { animate: false })'));
+check('user dot carries a heading arrow', app.includes("id: 'user-arrow'") && app.includes("'icon-rotate': ['get', 'heading']"));
+check('denied GPS names the exact iOS recovery path (Settings → browser → Location → While Using the App)', app.includes('While Using the App') && app.includes('locationRecoveryText'));
+check('Chrome-on-iOS recovery covers Chrome’s own site permission too', app.includes('Site settings → Location → Allow'));
+check('Start Ride zooms the map to the rider (street level)', app.includes('zoomToRider') && app.includes('zoom: 16'));
+check('recovery path names the actual browser (iOS Chrome vs Safari)', app.includes('CriOS') && app.includes('Settings → ${browser} → Location'));
+check('denied state is tracked and shown in the Plan view too', app.includes('gpsDenied') && app.includes('state.gpsDenied = true'));
+check('denied toast stays up longer (9 s) than other GPS errors', app.includes('err?.code === 1 ? 9000 : 6000'));
+check('motion permission prompt is iOS-only; heading listeners register on every browser', app.includes('if (ios && DOE') && app.includes('startHeadingWatch();'));
+check('worker token fetch fails fast (5 s timeout)', workerJs.includes('fetchWithTimeout(ONEMAP_TOKEN_URL'));
+// v0.6.0 unit tests (pure modules — no browser needed).
+const { pickTypedMatch } = await import('../js/address.js');
+const { refreshToken: refreshToken6 } = await import('../workers/onemap-proxy/worker.js');
+const voiceMod = await import('../js/voice.js');
+{
+  // pickTypedMatch: local first, remote fallback, My location/empty -> null.
+  const local = [
+    { name: 'East Coast Park Area C', kind: 'Park', coords: [103.91, 1.302] },
+    { name: 'Orchard MRT Station', kind: 'MRT', coords: [103.8317, 1.304] },
+  ];
+  const remote = [{ name: 'Lucky Plaza · 238863 · Orchard Road', kind: 'Address', coords: [103.866, 1.304] }];
+  check('pickTypedMatch prefers the local hit', pickTypedMatch('east coast', local, remote)?.name === 'East Coast Park Area C');
+  check('pickTypedMatch falls back to the address result for a postcode', pickTypedMatch('238863', local, remote)?.coords[0] === 103.866);
+  check('pickTypedMatch keeps the item kind (Address survives the fallback)', pickTypedMatch('238863', local, remote)?.kind === 'Address');
+  check('pickTypedMatch keeps the local item kind too', pickTypedMatch('east coast', local, remote)?.kind === 'Park');
+  check('pickTypedMatch returns null when nothing matches anywhere', pickTypedMatch('zzz no such place', local, []) === null);
+  check('pickTypedMatch returns null for My location', pickTypedMatch('My location', local, remote) === null);
+  check('pickTypedMatch returns null for empty text', pickTypedMatch('  ', local, remote) === null);
+  // Worker token timeout: a token fetch that never resolves must fail
+  // fast — the old code hung ~36 s on a cold start.
+  const env6 = { ONEMAP_EMAIL: 'a@example.com', ONEMAP_PASSWORD: 'pw' };
+  const neverFetch = (url, opts) => new Promise((_, reject) => {
+    opts?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+  });
+  const t0 = Date.now();
+  let timedOut = false;
+  try { await refreshToken6(env6, neverFetch, 50); } catch { timedOut = true; }
+  check('refreshToken fails fast when the token fetch hangs', timedOut && Date.now() - t0 < 2000, `ms=${Date.now() - t0}`);
+  // Voice unlock (node has no speechSynthesis unless injected).
+  check('unlockVoice reports unavailable with no speech API', voiceMod.unlockVoice() === false && voiceMod.voiceAvailable() === false);
+  const spoken = [];
+  let cancels = 0;
+  globalThis.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; this.lang = ''; this.volume = 1; this.rate = 1; } };
+  globalThis.speechSynthesis = {
+    speaking: false,
+    getVoices: () => [{ name: 'Samantha (English (Singapore))' }],
+    speak: (u) => { spoken.push(u); },
+    cancel: () => { cancels++; },
+    addEventListener: () => {},
+  };
+  check('unlockVoice warms up silently when a voice exists', voiceMod.unlockVoice() === true && voiceMod.voiceAvailable() === true && spoken.length === 1 && spoken[0].volume === 0, `spoken=${spoken.length} vol=${spoken[0]?.volume}`);
+  const cancelsBefore = cancels;
+  voiceMod.speak('In 200 metres, turn left');
+  check('speak() does not cancel when nothing is speaking', cancels === cancelsBefore && spoken.length === 2, `cancels=${cancels} spoken=${spoken.length}`);
+  globalThis.speechSynthesis.speaking = true;
+  voiceMod.speak('Turn left now');
+  check('speak() cancels only when something is speaking', cancels === cancelsBefore + 1 && spoken.length === 3, `cancels=${cancels} spoken=${spoken.length}`);
+  delete globalThis.speechSynthesis;
+  delete globalThis.SpeechSynthesisUtterance;
 }
 // Tracker unit tests (pure module, fake clock — no browser needed).
 const { createRerouteTracker } = await import('../js/reroute.js');
@@ -510,7 +598,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.5.0', sw.includes('cycling-app-v0.5.0'));
+check('sw cache v0.6.0', sw.includes('cycling-app-v0.6.0'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
