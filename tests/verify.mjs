@@ -1,4 +1,4 @@
-// Static verification for Cycling App v0.6.3 — no browser needed.
+// Static verification for Cycling App v0.6.4 — no browser needed.
 // Checks: JS syntax, GeoJSON validity + feature counts, UI hooks present
 // in index.html, A* routing (contracted OSM graph + display-layer fallback)
 // produces 3 profiles with path-mix bars, turn-by-turn, GPX export shape,
@@ -139,11 +139,11 @@ check('crossing markers only for crossings on the route line (50 m, not 500 m)',
 // turn, with a persisted mute toggle.
 const voice = read('js/voice.js');
 check('voice uses the phone built-in speech (speechSynthesis)', voice.includes('speechSynthesis'));
-check('voice cancels only when something is speaking (an unconditional cancel swallows utterances on iOS)', voice.includes('if (speechSynthesis.speaking) speechSynthesis.cancel()'));
+check('voice never cancels before speaking (v0.6.4: cancel-then-speak swallows the utterance — utterances queue instead, cancel lives only in stopSpeaking)', (voice.match(/speechSynthesis\.cancel\(\)/g) || []).length === 1 && voice.includes('export function stopSpeaking()'));
 check('voice unlocks speech from a user gesture with a silent warm-up when no confirmation text is given', voice.includes('unlockVoice') && voice.includes('u.volume = 0'));
 check('Start Ride speaks an audible confirmation naming the destination (a silent prime goes first, then the confirmation)', app.includes('unlockVoice(destName ? `Voice guidance on. Riding to ${destName}.` : \'Voice guidance on.\')'));
 check('toggling voice on speaks an audible confirmation', app.includes("unlockVoice('Voice guidance on.')"));
-check('voice confirmation is primed: silent utterance first, audible confirmation ~400 ms later', voice.includes('primeThenConfirm') && voice.includes('CONFIRM_DELAY_MS = 400') && voice.includes('speakSilent()'));
+check('voice confirmation is spoken synchronously in the tap (v0.6.4: prime then confirmation in one call stack, no timer — a timer breaks the iOS gesture chain)', voice.includes('speakSilent();\n  if (speak(text))') && !voice.includes('CONFIRM_DELAY_MS') && !voice.includes('confirmTimer'));
 check('first GPS fix is a second chance for a confirmation that has not played', voice.includes('export function retryVoiceConfirmation()') && app.includes('retryVoiceConfirmation()'));
 check('muting, pausing or finishing cancels a pending confirmation', (voice.match(/cancelPendingConfirm\(\)/g) || []).length >= 2);
 // v0.6.3: speaking is never gated on voices — on Juz's iPhone in
@@ -154,7 +154,7 @@ check('muting, pausing or finishing cancels a pending confirmation', (voice.matc
 check('voice confirmation is never gated on the voice list', !voice.includes('voices.length > 0') && !voice.includes('once: true'));
 check('voiceschanged only updates voice bookkeeping, never gates speaking', voice.includes("addEventListener('voiceschanged'") && voice.includes('refreshVoiceCount()'));
 check('voice state turns unavailable when voices never arrive after a confirmation', voice.includes('VOICE_CHECK_DELAY_MS = 3000') && voice.includes('if (voiceState.heard) return'));
-check('a speaking turn prompt is never cut off for the confirmation', voice.includes('speechSynthesis.speaking && !primePlaying'));
+check('confirmation is never skipped when a prompt is speaking (v0.6.4: it queues behind it)', !voice.includes('primePlaying') && voice.includes('function playPendingConfirm()'));
 check('ride HUD syncs the voice-unavailable note every second', app.includes('syncVoiceNote()') && app.includes('note.hidden = voiceAvailable()'));
 check('voice surfaces an unavailable state instead of failing silently', voice.includes('voiceAvailable') && voice.includes('voiceState'));
 check('voice choice is persisted, default on', voice.includes("PREF_KEY = 'juzcycle-voice'") && voice.includes("getItem(PREF_KEY) !== 'off'"));
@@ -303,7 +303,7 @@ check('app uses the combined OneMap + Photon search', app.includes('createCombin
 check('app reads a ?onemapProxy= testing override', app.includes("get('onemapProxy')"));
 check('OneMap credited in ATTRIBUTION.md', read('ATTRIBUTION.md').includes('OneMap (Singapore Land Authority)'));
 check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land Authority)') && app.includes('Cloudflare Worker proxy'));
-check('app version is v0.6.3', app.includes("version: '0.6.3'"));
+check('app version is v0.6.4', app.includes("version: '0.6.4'"));
 
 // OneMap module unit tests (pure modules — no browser needed).
 const { formatOneMapLabel, parseOneMapResults, mergeAddressResults, createOneMapSearch, createCombinedAddressSearch } = await import('../js/address.js');
@@ -494,15 +494,17 @@ const voiceMod = await import('../js/voice.js');
   check('speak() does not cancel when nothing is speaking', cancels === cancelsBefore && spoken.length === 2, `cancels=${cancels} spoken=${spoken.length}`);
   globalThis.speechSynthesis.speaking = true;
   voiceMod.speak('Turn left now');
-  check('speak() cancels only when something is speaking', cancels === cancelsBefore + 1 && spoken.length === 3, `cancels=${cancels} spoken=${spoken.length}`);
-  // v0.6.3 prime-then-confirm: the silent prime goes first (it is the
-  // utterance iOS may swallow), the audible confirmation follows
-  // ~400 ms later — exactly once, naming the destination.
+  check('speak() never cancels before speaking, even when something is speaking (v0.6.4: utterances queue)', cancels === cancelsBefore && spoken.length === 3, `cancels=${cancels} spoken=${spoken.length}`);
+  // v0.6.4 prime-then-confirm, synchronous: the silent prime goes
+  // first (it is the utterance iOS may swallow) and the audible
+  // confirmation is issued in the same call stack — exactly once,
+  // naming the destination. No timer: a timer breaks the iOS gesture
+  // chain and the confirmation never sounds.
   globalThis.speechSynthesis.speaking = false;
   const nBeforeConfirm = spoken.length;
-  check('unlockVoice primes silently first', voiceMod.unlockVoice('Voice guidance on. Riding to East Coast Park Area C.') === true && spoken.length === nBeforeConfirm + 1 && spoken[spoken.length - 1].volume === 0, `spoken=${spoken.length} vol=${spoken[spoken.length - 1]?.volume}`);
+  check('unlockVoice issues prime + confirmation synchronously in the tap (no wait)', voiceMod.unlockVoice('Voice guidance on. Riding to East Coast Park Area C.') === true && spoken.length === nBeforeConfirm + 2 && spoken[nBeforeConfirm].volume === 0 && spoken[nBeforeConfirm + 1].text === 'Voice guidance on. Riding to East Coast Park Area C.' && spoken[nBeforeConfirm + 1].volume === 1, `spoken=${spoken.length}`);
   await new Promise((r) => setTimeout(r, 500));
-  check('unlockVoice speaks the audible confirmation once, after the prime', spoken.length === nBeforeConfirm + 2 && spoken[spoken.length - 1].text === 'Voice guidance on. Riding to East Coast Park Area C.' && spoken[spoken.length - 1].volume === 1, `spoken=${spoken.length} last=${spoken[spoken.length - 1]?.text} vol=${spoken[spoken.length - 1]?.volume}`);
+  check('no double-speak: nothing further is issued after the wait', spoken.length === nBeforeConfirm + 2, `spoken=${spoken.length}`);
   // Muted: nothing is spoken — not even the silent prime.
   globalThis.localStorage = { getItem: () => 'off', setItem: () => {} };
   const nBeforeMute = spoken.length;
@@ -513,7 +515,7 @@ const voiceMod = await import('../js/voice.js');
   // Empty voices (Juz's iPhone in Chrome): getVoices() stays [] and
   // voiceschanged NEVER fires. v0.6.3: speaking is never gated on
   // voices — the confirmation is spoken at once anyway, prime first,
-  // then the audible text ~400 ms later.
+  // then the audible text in the same call stack (v0.6.4).
   let deferredVoices = [];
   let deferredListeners = [];
   globalThis.speechSynthesis = {
@@ -524,9 +526,9 @@ const voiceMod = await import('../js/voice.js');
     addEventListener: (_type, fn) => { deferredListeners.push(fn); },
   };
   const nBeforeNoVoices = spoken.length;
-  check('unlockVoice speaks at once with no voices loaded (no gate)', voiceMod.unlockVoice('Voice guidance on.') === true && spoken.length === nBeforeNoVoices + 1 && spoken[spoken.length - 1].volume === 0, `spoken=${spoken.length} vol=${spoken[spoken.length - 1]?.volume}`);
+  check('unlockVoice speaks at once with no voices loaded (no gate, no wait)', voiceMod.unlockVoice('Voice guidance on.') === true && spoken.length === nBeforeNoVoices + 2 && spoken[nBeforeNoVoices].volume === 0 && spoken[nBeforeNoVoices + 1].text === 'Voice guidance on.' && spoken[nBeforeNoVoices + 1].volume === 1, `spoken=${spoken.length}`);
   await new Promise((r) => setTimeout(r, 500));
-  check('confirmation is spoken exactly once with no voices and no voiceschanged', spoken.length === nBeforeNoVoices + 2 && spoken[spoken.length - 1].text === 'Voice guidance on.' && spoken[spoken.length - 1].volume === 1, `spoken=${spoken.length} last=${spoken[spoken.length - 1]?.text}`);
+  check('confirmation is spoken exactly once with no voices and no voiceschanged', spoken.length === nBeforeNoVoices + 2, `spoken=${spoken.length}`);
   // voiceschanged arriving later is bookkeeping only — it must not
   // speak anything again.
   deferredVoices = [{ name: 'Samantha (English (Singapore))' }];
@@ -534,39 +536,51 @@ const voiceMod = await import('../js/voice.js');
   deferredListeners.forEach((fn) => fn());
   await new Promise((r) => setTimeout(r, 500));
   check('voiceschanged arriving later speaks nothing new', spoken.length === nBeforeBookkeeping, `spoken=${spoken.length}`);
-  // A turn prompt already speaking is never cut off for the confirmation:
-  // the prime has ended (its onend fired) and a prompt is speaking when
-  // the delayed confirmation fires.
+  // A turn prompt already speaking no longer skips the confirmation
+  // (v0.6.4): utterances queue, so the confirmation plays behind the
+  // prompt instead of being dropped for it. Both are already issued
+  // synchronously by the tap, so nothing more arrives during the wait.
   deferredVoices = [];
   voiceMod.unlockVoice('Voice guidance on. Riding to East Coast Park Area C.');
-  spoken[spoken.length - 1].onend?.(); // the prime finished
   globalThis.speechSynthesis.speaking = true; // a turn prompt is speaking
   const nBeforeGuard = spoken.length;
   await new Promise((r) => setTimeout(r, 500));
-  check('confirmation never cuts off a speaking turn prompt', spoken.length === nBeforeGuard, `spoken=${spoken.length}`);
+  check('confirmation is issued even while a turn prompt is speaking (never skipped, queues behind it)', spoken.length === nBeforeGuard && spoken[spoken.length - 1].text === 'Voice guidance on. Riding to East Coast Park Area C.', `spoken=${spoken.length} last=${spoken[spoken.length - 1]?.text}`);
   globalThis.speechSynthesis.speaking = false;
   // While the silent prime itself is still playing, the confirmation
-  // goes ahead — the prime is sacrificial and may be cancelled for it.
+  // is already issued — it queues behind the prime, which is sacrificial.
   deferredVoices = [];
   voiceMod.unlockVoice('Voice guidance on.');
   globalThis.speechSynthesis.speaking = true; // the prime itself is playing
   const nBeforePrimeSpeaking = spoken.length;
   await new Promise((r) => setTimeout(r, 500));
-  check('confirmation still plays while only the silent prime is speaking', spoken.length === nBeforePrimeSpeaking + 1 && spoken[spoken.length - 1].text === 'Voice guidance on.', `spoken=${spoken.length} last=${spoken[spoken.length - 1]?.text}`);
+  check('confirmation is issued while only the silent prime is speaking', spoken.length === nBeforePrimeSpeaking && spoken[spoken.length - 1].text === 'Voice guidance on.', `spoken=${spoken.length} last=${spoken[spoken.length - 1]?.text}`);
   globalThis.speechSynthesis.speaking = false;
-  // First GPS fix is a second chance: a confirmation still pending
-  // (timer not yet fired) plays at once, and the timer must not speak
-  // it a second time. The retry is never gated on voices either.
+  // The confirmation is issued synchronously in the tap, so there is
+  // normally nothing to retry — and the retry must never double-speak.
+  // The retry is never gated on voices either.
   deferredVoices = [];
   const nBeforeRetry = spoken.length;
   voiceMod.unlockVoice('Voice guidance on. Riding to East Coast Park Area C.');
-  check('retryVoiceConfirmation speaks the pending confirmation at once, with no voices loaded', voiceMod.retryVoiceConfirmation() === true && spoken.length === nBeforeRetry + 2 && spoken[spoken.length - 1].text === 'Voice guidance on. Riding to East Coast Park Area C.', `spoken=${spoken.length}`);
+  check('retryVoiceConfirmation is a no-op when the confirmation was already issued in the tap', voiceMod.retryVoiceConfirmation() === false && spoken.length === nBeforeRetry + 2, `spoken=${spoken.length}`);
   await new Promise((r) => setTimeout(r, 500));
-  check('retry does not double-speak the confirmation when the timer fires', spoken.length === nBeforeRetry + 2, `spoken=${spoken.length}`);
+  check('no double-speak after the wait', spoken.length === nBeforeRetry + 2, `spoken=${spoken.length}`);
+  // Tap-time speak failed: the confirmation stays pending for one
+  // retry on the first GPS fix, and only once.
+  const workingSpeak = globalThis.speechSynthesis.speak;
+  globalThis.speechSynthesis.speak = () => { throw new Error('no engine'); };
+  const nBeforeFailedTap = spoken.length;
+  voiceMod.unlockVoice('Voice guidance on. Riding to East Coast Park Area F.');
+  globalThis.speechSynthesis.speak = workingSpeak;
+  check('a confirmation whose tap-time speak failed is not lost', spoken.length === nBeforeFailedTap, `spoken=${spoken.length}`);
+  check('retry speaks the never-issued confirmation once', voiceMod.retryVoiceConfirmation() === true && spoken.length === nBeforeFailedTap + 1 && spoken[spoken.length - 1].text === 'Voice guidance on. Riding to East Coast Park Area F.', `spoken=${spoken.length} last=${spoken[spoken.length - 1]?.text}`);
+  check('a second retry does not double-speak', voiceMod.retryVoiceConfirmation() === false && spoken.length === nBeforeFailedTap + 1, `spoken=${spoken.length}`);
   // Pausing/finishing cancels a pending confirmation: it must never
-  // speak after the ride is over.
+  // speak after the ride is over. Normally nothing is pending — the
+  // confirmation is issued synchronously in the tap — this guards the
+  // never-issued fallback.
   voiceMod.unlockVoice('Voice guidance on.');
-  const nBeforeStop = spoken.length; // the prime already spoken
+  const nBeforeStop = spoken.length; // prime + confirmation already spoken synchronously
   voiceMod.stopSpeaking();
   await new Promise((r) => setTimeout(r, 500));
   check('stopSpeaking cancels a pending confirmation', spoken.length === nBeforeStop, `spoken=${spoken.length}`);
@@ -724,7 +738,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.6.3', sw.includes('cycling-app-v0.6.3'));
+check('sw cache v0.6.4', sw.includes('cycling-app-v0.6.4'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);

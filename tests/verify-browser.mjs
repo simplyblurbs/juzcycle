@@ -241,7 +241,7 @@ try {
       };
     });
     console.log(`\n[${label} ${w}x${h}]`, JSON.stringify(state, null, 2));
-    ok(label, 'app booted v0.6.3', state?.version === '0.6.3');
+    ok(label, 'app booted v0.6.4', state?.version === '0.6.4');
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);
@@ -464,31 +464,39 @@ try {
     // switched on — the rider hears at once that voice works, without
     // starting a ride. Switching it off speaks nothing. v0.6.3: the
     // confirmation is primed first with a sacrificial silent utterance
-    // (iOS swallows the first speak() after a gesture), so it follows
-    // ~400 ms later — the waits below cover the delay.
+    // (iOS swallows the first speak() after a gesture). v0.6.4: both
+    // utterances are issued synchronously in the tap — no timer, so
+    // the iOS gesture chain stays intact.
     await page.click('#voice-toggle');
     await page.waitForTimeout(300);
     let sc0 = await speechCalls();
     ok(label, 'toggling voice off speaks nothing', !sc0.some((t) => t.includes('Voice guidance on')), JSON.stringify(sc0));
+    const beforeToggleOn = (await speechCalls()).length;
     await page.click('#voice-toggle');
+    const syncOn = await speechCalls();
+    ok(label, 'toggle-on issues prime + confirmation synchronously in the tap (v0.6.4: no timer)', syncOn.length === beforeToggleOn + 2 && syncOn[syncOn.length - 2] === 'Voice guidance on' && syncOn[syncOn.length - 1] === 'Voice guidance on.', JSON.stringify(syncOn.slice(beforeToggleOn)));
     await page.waitForTimeout(700);
     sc0 = await speechCalls();
     const utt0 = await speechUtterances();
     ok(label, 'toggling voice on speaks an audible confirmation', sc0.some((t) => t === 'Voice guidance on.'), JSON.stringify(sc0));
     ok(label, 'toggle-on confirmation is preceded by a silent prime', utt0.length >= 2 && utt0[utt0.length - 1].text === 'Voice guidance on.' && utt0[utt0.length - 2].text === 'Voice guidance on' && utt0[utt0.length - 2].volume === 0, JSON.stringify(utt0.slice(-3)));
+    ok(label, 'toggle-on issues no cancel (v0.6.4: cancel-then-speak swallows the confirmation)', !sc0.slice(beforeToggleOn).includes('[cancel]'), JSON.stringify(sc0.slice(beforeToggleOn)));
     const beforeStart = (await speechCalls()).length;
     const beforeStartUtt = (await speechUtterances()).length;
-    await page.click('#start-ride');
-    await page.waitForTimeout(1500);
-    // v0.6.3: Start Ride primes silently first, then speaks exactly one
-    // audible confirmation naming the destination — two new utterances,
-    // prime (volume 0) then confirmation.
     const destName = await page.evaluate(() => window.__cyclingApp.state.destination?.name);
+    await page.click('#start-ride');
+    const syncStart = await speechCalls();
+    ok(label, 'Start Ride issues prime + confirmation synchronously in the tap (v0.6.4: no timer)', syncStart.length === beforeStart + 2 && syncStart[syncStart.length - 2] === 'Voice guidance on' && syncStart[syncStart.length - 1] === `Voice guidance on. Riding to ${destName}.`, JSON.stringify(syncStart.slice(beforeStart)));
+    await page.waitForTimeout(1500);
+    // v0.6.4: Start Ride primes silently first, then speaks exactly one
+    // audible confirmation naming the destination — two new utterances,
+    // prime (volume 0) then confirmation, both issued synchronously.
     const afterStart = await speechCalls();
     const afterStartUtt = await speechUtterances();
     const newUtt = afterStartUtt.slice(beforeStartUtt);
     ok(label, 'Start Ride speaks an audible confirmation naming the destination', afterStart.length === beforeStart + 2 && afterStart[beforeStart + 1] === `Voice guidance on. Riding to ${destName}.`, JSON.stringify(afterStart.slice(beforeStart)));
     ok(label, 'Start Ride primes silently before the confirmation', newUtt.length === 2 && newUtt[0].text === 'Voice guidance on' && newUtt[0].volume === 0 && newUtt[1].text === `Voice guidance on. Riding to ${destName}.`, JSON.stringify(newUtt));
+    ok(label, 'Start Ride confirmation issues no cancel (v0.6.4)', !afterStart.slice(beforeStart).includes('[cancel]'), JSON.stringify(afterStart.slice(beforeStart)));
     const ride = await page.evaluate(() => ({
       timer: !!document.querySelector('#ride-time'),
       compassVisible: !document.querySelector('#fab-compass').hidden,
@@ -628,12 +636,14 @@ try {
       await moveTo(voicePlan.p2_40);
       sc = await speechCalls();
       ok(label, 'muted voice speaks nothing', sc.length === beforeMute, `before=${beforeMute} after=${sc.length}`);
+      const beforeHudOn = (await speechCalls()).length;
       await page.click('#voice-toggle-ride');
       await page.waitForTimeout(700);
       sc = await speechCalls();
       const uttHud = await page.evaluate(() => window.__speechUtterances.slice());
       ok(label, 'HUD toggle back on speaks an audible confirmation', sc.some((t) => t === 'Voice guidance on.'), JSON.stringify(sc.slice(-3)));
       ok(label, 'HUD toggle-on confirmation is preceded by a silent prime', uttHud.length >= 2 && uttHud[uttHud.length - 1].text === 'Voice guidance on.' && uttHud[uttHud.length - 2].text === 'Voice guidance on' && uttHud[uttHud.length - 2].volume === 0, JSON.stringify(uttHud.slice(-3)));
+      ok(label, 'HUD toggle-on issues no cancel (v0.6.4)', !sc.slice(beforeHudOn).includes('[cancel]'), JSON.stringify(sc.slice(beforeHudOn)));
       await moveTo(voicePlan.p3_150);
       sc = await speechCalls();
       ok(label, 'unmuted voice speaks again', sc.length > beforeMute && sc.some((t) => t.includes('In 200 metres')), JSON.stringify(sc.slice(-3)));
@@ -841,7 +851,7 @@ try {
     await page.waitForTimeout(600);
     const about = await page.evaluate(() => {
       const t = document.querySelector('#sheet-content')?.textContent || '';
-      return { version: t.includes('v0.6.3'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
+      return { version: t.includes('v0.6.4'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
     });
     ok(label, 'About sheet opens with version', about.version);
     ok(label, 'About sheet carries the full credits', about.osm && about.ofm && about.sgd, JSON.stringify(about));
@@ -1094,12 +1104,17 @@ try {
     await page.waitForTimeout(3500);
     await page.click('#voice-toggle');
     await page.waitForTimeout(300);
+    const beforeNoVoicesOn = await page.evaluate(() => window.__speechCalls.length);
     await page.click('#voice-toggle');
+    const syncNoVoices = await page.evaluate(() => window.__speechCalls.slice());
+    ok('voice-no-voices-toggle', 'toggle-on issues prime + confirmation synchronously with no voices loaded (v0.6.4: no timer)', syncNoVoices.length === beforeNoVoicesOn + 2 && syncNoVoices[syncNoVoices.length - 2] === 'Voice guidance on' && syncNoVoices[syncNoVoices.length - 1] === 'Voice guidance on.', JSON.stringify(syncNoVoices.slice(beforeNoVoicesOn)));
     await page.waitForTimeout(700);
     const utt = await page.evaluate(() => window.__speechUtterances.slice());
+    const callsNoVoices = await page.evaluate(() => window.__speechCalls.slice());
     console.log('\n[voice-no-voices-toggle]', JSON.stringify(utt));
     ok('voice-no-voices-toggle', 'toggle-on speaks the confirmation with no voices loaded', utt.length === 2 && utt[1].text === 'Voice guidance on.', JSON.stringify(utt));
     ok('voice-no-voices-toggle', 'toggle-on confirmation is preceded by a silent prime', utt[0].text === 'Voice guidance on' && utt[0].volume === 0 && utt[1].volume === 1, JSON.stringify(utt));
+    ok('voice-no-voices-toggle', 'toggle-on issues no cancel with no voices loaded (v0.6.4)', !callsNoVoices.slice(beforeNoVoicesOn).includes('[cancel]'), JSON.stringify(callsNoVoices.slice(beforeNoVoicesOn)));
     await ctx.close();
   }
 
@@ -1151,7 +1166,7 @@ try {
       bounds: window.__cyclingApp?.map?.getBounds?.()?.toArray?.(),
     }));
     console.log('\n[basemap-fallback]', JSON.stringify(st));
-    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.6.3' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
+    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.6.4' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
     ok('basemap-fallback', 'fallback style is CARTO', (st.styleName || '').includes('Protomaps'), `style=${st.styleName}`);
     ok('basemap-fallback', 'app layers re-added after fallback', st.hasPcn);
     ok('basemap-fallback', 'island still fits after fallback', (st.zoom || 0) >= 8.5 && (st.zoom || 0) <= 10.5, `zoom=${st.zoom}`);
