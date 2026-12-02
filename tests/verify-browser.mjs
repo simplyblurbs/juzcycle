@@ -1,4 +1,4 @@
-// v0.6.5 headless browser check — mobile 390x844 + desktop 1280x800.
+// v0.7.0 headless browser check — mobile 390x844 + desktop 1280x800.
 // Requires Playwright Chromium (playwright-core):  npm i -D playwright-core
 // Run: node tests/verify-browser.mjs   (serves the app on :8123 first)
 // Exits 2 if Playwright is not installed (check not run, not passed).
@@ -186,6 +186,70 @@ async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock', photon
   return { ctx, page, errors };
 }
 
+// Piper natural voice (v0.7.0, harness only): the app loads the Piper
+// engine + voice from the CDN in the background after first paint, so
+// the harness serves those exact bytes from /tmp/piper-cdn (same set
+// the v8 proof page verified) because sandbox Chromium cannot reach
+// external hosts. If the files are missing they are downloaded once
+// with node fetch; if that fails too the Piper block is skipped with
+// a printed reason instead of failing the run.
+const PIPER_CDN_DIR = '/tmp/piper-cdn';
+const PIPER_CDN_FILES = [
+  ['piper-tts-web.js', 'https://cdn.jsdelivr.net/npm/@jtsage/piper-tts-web@1.2.0/dist/piper-tts-web.js'],
+  ['piper-CLXk3wTk.js', 'https://cdn.jsdelivr.net/npm/@jtsage/piper-tts-web@1.2.0/dist/piper-CLXk3wTk.js'],
+  ['ort-esm.mjs', 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/+esm'],
+  ['piper_phonemize.wasm', 'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize.wasm'],
+  ['piper_phonemize.data', 'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize.data'],
+  ['ort-wasm-simd-threaded.jsep.wasm', 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.jsep.wasm'],
+  ['ort-wasm-simd-threaded.wasm', 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.wasm'],
+  ['ort-wasm-simd-threaded.jsep.mjs', 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.jsep.mjs'],
+  ['ort-wasm-simd-threaded.mjs', 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort-wasm-simd-threaded.mjs'],
+  ['en_GB-alba-medium.onnx.json', 'https://huggingface.co/diffusionstudio/piper-voices/resolve/main/en/en_GB/alba/medium/en_GB-alba-medium.onnx.json'],
+  ['en_GB-alba-medium.onnx', 'https://huggingface.co/diffusionstudio/piper-voices/resolve/main/en/en_GB/alba/medium/en_GB-alba-medium.onnx'],
+];
+// Substring needles for route matching, in first-match order: the
+// .onnx.json needle must precede the .onnx one (it is a substring of it).
+const PIPER_ROUTE_MAP = [
+  ['piper-CLXk3wTk.js', 'piper-CLXk3wTk.js'],
+  ['piper-tts-web.js', 'piper-tts-web.js'],
+  ['onnxruntime-web@1.22.0/+esm', 'ort-esm.mjs'],
+  ['piper_phonemize.wasm', 'piper_phonemize.wasm'],
+  ['piper_phonemize.data', 'piper_phonemize.data'],
+  ['ort-wasm-simd-threaded.jsep.wasm', 'ort-wasm-simd-threaded.jsep.wasm'],
+  ['ort-wasm-simd-threaded.wasm', 'ort-wasm-simd-threaded.wasm'],
+  ['ort-wasm-simd-threaded.jsep.mjs', 'ort-wasm-simd-threaded.jsep.mjs'],
+  ['ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.mjs'],
+  ['en_GB-alba-medium.onnx.json', 'en_GB-alba-medium.onnx.json'],
+  ['en_GB-alba-medium.onnx', 'en_GB-alba-medium.onnx'],
+];
+async function ensurePiperCdn() {
+  fs.mkdirSync(PIPER_CDN_DIR, { recursive: true });
+  for (const [file, url] of PIPER_CDN_FILES) {
+    const p = path.join(PIPER_CDN_DIR, file);
+    if (fs.existsSync(p) && fs.statSync(p).size > 0) continue;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) { console.log(`[piper-voice] download failed ${res.status} ${url}`); return false; }
+      fs.writeFileSync(p, Buffer.from(await res.arrayBuffer()));
+    } catch (e) { console.log(`[piper-voice] download error ${url}: ${String(e).slice(0, 120)}`); return false; }
+  }
+  return true;
+}
+async function piperRoutes(page) {
+  const pmime = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm', '.data': 'application/octet-stream', '.onnx': 'application/octet-stream' };
+  const match = (url) => { for (const [needle, file] of PIPER_ROUTE_MAP) if (url.includes(needle)) return file; return null; };
+  await page.route('**/cdn.jsdelivr.net/**', (r) => {
+    const f = match(r.request().url());
+    if (!f) { console.log('[piper-voice] UNMAPPED jsdelivr:', r.request().url()); return r.abort(); }
+    return r.fulfill({ body: fs.readFileSync(path.join(PIPER_CDN_DIR, f)), contentType: pmime[path.extname(f)] || 'application/octet-stream' });
+  });
+  await page.route('**/huggingface.co/**', (r) => {
+    const f = match(r.request().url());
+    if (!f) { console.log('[piper-voice] UNMAPPED huggingface:', r.request().url()); return r.abort(); }
+    return r.fulfill({ body: fs.readFileSync(path.join(PIPER_CDN_DIR, f)), contentType: pmime[path.extname(f)] || 'application/octet-stream' });
+  });
+}
+
 const ok = (label, n, c, extra = '') => { console.log(c ? `PASS  [${label}] ${n}` : `FAIL  [${label}] ${n} ${extra}`); if (!c) fail++; };
 
 try {
@@ -241,7 +305,7 @@ try {
       };
     });
     console.log(`\n[${label} ${w}x${h}]`, JSON.stringify(state, null, 2));
-    ok(label, 'app booted v0.6.5', state?.version === '0.6.5');
+    ok(label, 'app booted v0.7.0', state?.version === '0.7.0');
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);
@@ -851,7 +915,7 @@ try {
     await page.waitForTimeout(600);
     const about = await page.evaluate(() => {
       const t = document.querySelector('#sheet-content')?.textContent || '';
-      return { version: t.includes('v0.6.5'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
+      return { version: t.includes('v0.7.0'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
     });
     ok(label, 'About sheet opens with version', about.version);
     ok(label, 'About sheet carries the full credits', about.osm && about.ofm && about.sgd, JSON.stringify(about));
@@ -1118,6 +1182,88 @@ try {
     await ctx.close();
   }
 
+  // v0.7.0: Piper natural voice — the voice module loads from the
+  // mocked CDN (same interception set as the v8 proof page) and speak()
+  // with a mocked Piper produces real, non-silent audio. Cold vs warm:
+  // the first synthesis (cold, includes ONNX warmup) takes longer than
+  // the second (warm). The confirmations here go through Piper, not
+  // the built-in stub, and the Start Ride confirmation never waits on
+  // voice loading (the banner shows at once — the main runs above
+  // already prove the built-in fallback path).
+  {
+    const label = 'piper-voice';
+    const cdnReady = await ensurePiperCdn();
+    if (!cdnReady) {
+      console.log(`\n[${label}] SKIP — Piper CDN files unavailable (no internet to download them)`);
+    } else {
+      const { ctx, page, errors } = await newPage(label, 390, 844);
+      await piperRoutes(page);
+      await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+      // Wait for the background preload to finish (engine + voice from
+      // the mocked CDN): the v8 probe measured 8-11 s headless.
+      let piperState = null;
+      for (let i = 0; i < 90; i++) {
+        await page.waitForTimeout(2000);
+        piperState = await page.evaluate(() => window.__cyclingApp?.voice?.piper);
+        if (piperState === 'ready' || piperState === 'failed') break;
+      }
+      console.log(`\n[${label}] piper state after preload: ${piperState}`);
+      ok(label, 'Piper voice module loads and becomes ready', piperState === 'ready', `piper=${piperState}`);
+      // Plan a route so the Plan-view voice toggle renders.
+      await page.click('#plan-ride-btn');
+      await page.waitForTimeout(600);
+      await page.fill('#plan-from', 'Orchard');
+      await page.waitForTimeout(600);
+      await page.click('#plan-from-sugg li');
+      await page.waitForTimeout(500);
+      await page.fill('#plan-to', 'East Coast Park');
+      await page.waitForTimeout(600);
+      await page.click('#plan-to-sugg li');
+      await page.waitForTimeout(500);
+      await page.click('#show-routes');
+      await page.waitForTimeout(3500);
+      const piperStats = () => page.evaluate(() => ({
+        n: window.__cyclingApp?.voice?.piperSyntheses,
+        first: window.__cyclingApp?.voice?.firstPiperDelayMs,
+        last: window.__cyclingApp?.voice?.lastPiperDelayMs,
+        synth: window.__cyclingApp?.voice?.lastPiperSynthMs,
+        peak: window.__cyclingApp?.voice?.lastPiperPeak,
+      }));
+      // Toggle off (voice starts on), then on — the confirmation is the
+      // first (cold) Piper synthesis.
+      await page.click('#voice-toggle');
+      await page.waitForTimeout(300);
+      await page.click('#voice-toggle');
+      let cold = null;
+      for (let i = 0; i < 30; i++) {
+        await page.waitForTimeout(2000);
+        cold = await piperStats();
+        if (cold.n >= 1 && cold.first != null) break;
+      }
+      console.log(`[${label}] cold confirmation:`, JSON.stringify(cold));
+      ok(label, 'speak() with mocked Piper produces audio (cold first synthesis)', cold.n >= 1 && cold.first != null && cold.first > 0, JSON.stringify(cold));
+      ok(label, 'cold Piper audio is non-silent', (cold.peak || 0) > 0.05, JSON.stringify(cold));
+      // Second confirmation (warm): toggle off, then on again.
+      await page.click('#voice-toggle');
+      await page.waitForTimeout(300);
+      await page.click('#voice-toggle');
+      let warm = null;
+      for (let i = 0; i < 30; i++) {
+        await page.waitForTimeout(2000);
+        warm = await piperStats();
+        if (warm.n >= 2 && warm.last != null) break;
+      }
+      console.log(`[${label}] warm confirmation:`, JSON.stringify(warm));
+      ok(label, 'second Piper synthesis is faster than the cold first (warm < cold)', warm.n >= 2 && warm.last != null && warm.last < cold.first, `warm=${warm.last} cold=${cold.first}`);
+      // The confirmations went through Piper, not the built-in stub.
+      const sc = await page.evaluate(() => window.__speechCalls.slice());
+      ok(label, 'Piper confirmations do not fall back to built-in speech', !sc.some((t) => t === 'Voice guidance on.'), JSON.stringify(sc.slice(-3)));
+      const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test|jsdelivr|huggingface/i.test(e));
+      ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+      await ctx.close();
+    }
+  }
+
   // v0.6.5: ride summary + My Rides history. Finish a real ride (GPS
   // fixes along the route), check the finish card shows the real stats
   // + a small route map, that the ride is saved in localStorage, that
@@ -1277,7 +1423,7 @@ try {
       bounds: window.__cyclingApp?.map?.getBounds?.()?.toArray?.(),
     }));
     console.log('\n[basemap-fallback]', JSON.stringify(st));
-    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.6.5' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
+    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.7.0' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
     ok('basemap-fallback', 'fallback style is CARTO', (st.styleName || '').includes('Protomaps'), `style=${st.styleName}`);
     ok('basemap-fallback', 'app layers re-added after fallback', st.hasPcn);
     ok('basemap-fallback', 'island still fits after fallback', (st.zoom || 0) >= 8.5 && (st.zoom || 0) <= 10.5, `zoom=${st.zoom}`);

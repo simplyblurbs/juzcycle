@@ -1,4 +1,4 @@
-// Static verification for Cycling App v0.6.5 — no browser needed.
+// Static verification for Cycling App v0.7.0 — no browser needed.
 // Checks: JS syntax, GeoJSON validity + feature counts, UI hooks present
 // in index.html, A* routing (contracted OSM graph + display-layer fallback)
 // produces 3 profiles with path-mix bars, turn-by-turn, GPX export shape,
@@ -137,14 +137,16 @@ check('unselected routes are thin dim grey', app.includes("'#94a3b8'"));
 check('crossing markers only for crossings on the route line (50 m, not 500 m)', app.includes('return d < 0.05'));
 // Voice guidance (v0.2.1, Juz 2026-11-30): spoken turn-by-turn via the
 // phone's built-in speech, triggered by live GPS distance to the next
-// turn, with a persisted mute toggle.
+// turn, with a persisted mute toggle. v0.7.0: Piper natural voice first
+// (proven on Juz's iPhone by the v8 test page), built-in speech as
+// fallback — the module below is Piper-first, speech-second.
 const voice = read('js/voice.js');
 check('voice uses the phone built-in speech (speechSynthesis)', voice.includes('speechSynthesis'));
 check('voice never cancels before speaking (v0.6.4: cancel-then-speak swallows the utterance — utterances queue instead, cancel lives only in stopSpeaking)', (voice.match(/speechSynthesis\.cancel\(\)/g) || []).length === 1 && voice.includes('export function stopSpeaking()'));
 check('voice unlocks speech from a user gesture with a silent warm-up when no confirmation text is given', voice.includes('unlockVoice') && voice.includes('u.volume = 0'));
 check('Start Ride speaks an audible confirmation naming the destination (a silent prime goes first, then the confirmation)', app.includes('unlockVoice(destName ? `Voice guidance on. Riding to ${destName}.` : \'Voice guidance on.\')'));
 check('toggling voice on speaks an audible confirmation', app.includes("unlockVoice('Voice guidance on.')"));
-check('voice confirmation is spoken synchronously in the tap (v0.6.4: prime then confirmation in one call stack, no timer — a timer breaks the iOS gesture chain)', voice.includes('speakSilent();\n  if (speak(text))') && !voice.includes('CONFIRM_DELAY_MS') && !voice.includes('confirmTimer'));
+check('built-in voice confirmation is spoken synchronously in the tap (v0.6.4: prime then confirmation in one call stack, no timer — a timer breaks the iOS gesture chain)', voice.includes('speakSilent();\n  if (speak(text))') && !voice.includes('CONFIRM_DELAY_MS') && !voice.includes('confirmTimer'));
 check('first GPS fix is a second chance for a confirmation that has not played', voice.includes('export function retryVoiceConfirmation()') && app.includes('retryVoiceConfirmation()'));
 check('muting, pausing or finishing cancels a pending confirmation', (voice.match(/cancelPendingConfirm\(\)/g) || []).length >= 2);
 // v0.6.3: speaking is never gated on voices — on Juz's iPhone in
@@ -169,6 +171,26 @@ check('HUD says voice works best with the screen on', app.includes('works best w
 check('no claim voice works with the screen locked / in background', !/works with the screen locked|keeps speaking|continues in the background|works in the background/i.test(app + voice));
 check('voice module cached offline by the service worker', read('sw.js').includes('./js/voice.js'));
 check('turn steps carry their route position for voice triggers', read('js/router.js').includes('coord: coords[i]'));
+// Piper natural voice (v0.7.0, Juz 2026-12-02): the v8 proof page
+// proved Piper speaks naturally on his iPhone speaker, where
+// speechSynthesis is silent. Piper first, built-in speech as fallback;
+// the first-load pause Juz measured is why the preload runs in the
+// background at app idle, never at Start Ride.
+check('voice tries Piper first (natural voice, en_GB-alba-medium), falls back to built-in speech', voice.includes('en_GB-alba-medium') && voice.includes('TtsSession') && voice.includes('speechSynthesis'));
+// v0.7.0 regression: the guide's off-route branch briefly returned
+// offRoute: false (a one-word rewrite slip), which silently disabled the
+// wrong-turn alert, vibrate, "Rerouting" and the reroute itself — the
+// browser harness's 8 reroute checks caught it, but the static suite
+// did not. Pin the literal so it can never slip through again.
+check('voice guide reports offRoute: true when the projection is beyond OFF_ROUTE_M', voice.includes('if (proj.offM > OFF_ROUTE_M) return { next: nextInfo(proj.alongKm), arrived, offRoute: true }'));
+check('Piper preloads in the background at app idle, never at Start Ride', voice.includes('export function preloadPiperVoice()') && app.includes('requestIdleCallback') && app.includes('preloadPiperVoice()'));
+check('voice toggle honestly shows loading vs ready', app.includes('voice loading') && voice.includes('onVoiceStatusChange'));
+check('Piper prompts queue in order without overlap, stale prompts for a turn are dropped', voice.includes('piperQueue') && voice.includes('pumpPiperQueue') && voice.includes('promptGroup'));
+check('Piper failure falls back silently to built-in speech, never breaks the ride', voice.includes("setPiperState('failed')") && voice.includes('speakBuiltIn(item.text)'));
+check('first-prompt delay is measured cold vs warm (harness)', voice.includes('firstPiperDelayMs') && voice.includes('lastPiperDelayMs') && voice.includes('lastPiperPeak'));
+check('import map pins the Piper library versions', read('index.html').includes('@jtsage/piper-tts-web@1.2.0') && read('index.html').includes('onnxruntime-web@1.22.0'));
+check('service worker caches the Piper engine files for offline use', read('sw.js').includes('cdn.jsdelivr.net'));
+check('voice module exposes its state for the harness', app.includes('voice: voiceState'));
 // Automatic rerouting (v0.3.0, Juz 2026-11-30): when the rider goes
 // off-route, warn at once (vibrate + banner), then after a sustained
 // excursion re-run the offline A* from live GPS to the same
@@ -182,7 +204,7 @@ check('reroute choice is persisted, default on', reroute.includes("PREF_KEY = 'j
 check('reroute toggle in Plan view + ride HUD', app.includes('id="reroute-toggle"') && app.includes('id="reroute-toggle-ride"'));
 check('wrong-turn alert vibrates where supported', app.includes('navigator.vibrate(200)'));
 check('reroute re-plans from live GPS on the same selected profile', app.includes('routeAllProfiles(state.graph, pos, state.destination.coords') && app.includes('routes[state.selectedRoute]'));
-check('reroute speaks "Rerouting" and rebuilds the voice guide', app.includes("speak('Rerouting')") && app.includes('createVoiceGuide(r.coords, turns, crossings)'));
+check('reroute speaks "Rerouting" and rebuilds the voice guide', app.includes("speak('Rerouting', 'reroute:once')") && app.includes('createVoiceGuide(r.coords, turns, crossings)'));
 check('rerouted route is redrawn + fitted in the visible map', app.includes('drawRoutes();\n  fitRoute();') || (app.includes('doReroute') && app.includes('fitRoute()')));
 check('reroute module cached offline by the service worker', read('sw.js').includes('./js/reroute.js'));
 // Address search (v0.4.0, Juz 2026-12-01): Photon, keyless, OPTIONAL
@@ -304,7 +326,7 @@ check('app uses the combined OneMap + Photon search', app.includes('createCombin
 check('app reads a ?onemapProxy= testing override', app.includes("get('onemapProxy')"));
 check('OneMap credited in ATTRIBUTION.md', read('ATTRIBUTION.md').includes('OneMap (Singapore Land Authority)'));
 check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land Authority)') && app.includes('Cloudflare Worker proxy'));
-check('app version is v0.6.5', app.includes("version: '0.6.5'"));
+check('app version is v0.7.0', app.includes("version: '0.7.0'"));
 
 // OneMap module unit tests (pure modules — no browser needed).
 const { formatOneMapLabel, parseOneMapResults, mergeAddressResults, createOneMapSearch, createCombinedAddressSearch } = await import('../js/address.js');
@@ -477,8 +499,14 @@ const voiceMod = await import('../js/voice.js');
   let timedOut = false;
   try { await refreshToken6(env6, neverFetch, 50); } catch { timedOut = true; }
   check('refreshToken fails fast when the token fetch hangs', timedOut && Date.now() - t0 < 2000, `ms=${Date.now() - t0}`);
-  // Voice unlock (node has no speechSynthesis unless injected).
-  check('unlockVoice reports unavailable with no speech API', voiceMod.unlockVoice() === false && voiceMod.voiceAvailable() === false);
+  // Voice unlock (node has no speechSynthesis unless injected). With no
+  // speech API and Piper still loading, unlockVoice returns false but
+  // voice is not declared unavailable yet — Piper may still join.
+  check('unlockVoice returns false with no speech API and Piper still loading', voiceMod.unlockVoice() === false && voiceMod.voiceAvailable() === true);
+  // Once the Piper load fails (no import map in node) and there is no
+  // built-in speech either, voice is unavailable.
+  await new Promise((r) => setTimeout(r, 50));
+  check('unlockVoice reports unavailable once Piper has failed too', voiceMod.voiceAvailable() === false);
   const spoken = [];
   let cancels = 0;
   globalThis.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; this.lang = ''; this.volume = 1; this.rate = 1; } };
@@ -789,7 +817,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.6.5', sw.includes('cycling-app-v0.6.5'));
+check('sw cache v0.7.0', sw.includes('cycling-app-v0.7.0'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
