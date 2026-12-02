@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JuzCycle voice test v2 — diagnostic only</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 24px; line-height: 1.5; }
+  button { display: block; width: 100%; font-size: 19px; padding: 18px; margin: 14px 0; border-radius: 12px; }
+  #log { white-space: pre-wrap; background: #f2f2f2; padding: 12px; border-radius: 8px; min-height: 120px; }
+  .note { color: #555; }
+</style>
+</head>
+<body>
+<h1>Voice test v2</h1>
+<p class="note">Diagnostic page only — not part of the app. Tap each button and listen.
+Report which buttons you heard, and what the log below says.</p>
+<p id="env">Checking speech support…</p>
+<button id="btn-a">A — Speak now, plain (no language set)</button>
+<button id="btn-b">B — Speak like the app does now (silent prime + confirmation, en-SG)</button>
+<button id="btn-c">C — Speak now, language en-SG</button>
+<button id="btn-d">D — Speak now, language en-US</button>
+<button id="btn-e">E — Show voices on this phone</button>
+<pre id="log"></pre>
+<script>
+  const logEl = document.getElementById('log');
+  function log(msg) {
+    const t = new Date().toLocaleTimeString();
+    logEl.textContent += '[' + t + '] ' + msg + '\n';
+  }
+  const ss = window.speechSynthesis;
+  document.getElementById('env').textContent =
+    'speechSynthesis: ' + (typeof ss !== 'undefined' ? 'present' : 'MISSING') +
+    ' · voices now: ' + (ss && ss.getVoices ? ss.getVoices().length : 'n/a') +
+    ' · speaking: ' + (ss ? ss.speaking : 'n/a') + ' · paused: ' + (ss ? ss.paused : 'n/a');
+
+  function watch(u, label) {
+    u.onstart = () => log(label + ': STARTED playing');
+    u.onend = () => log(label + ': ENDED');
+    u.onerror = (e) => log(label + ': ERROR ' + (e && e.error ? e.error : e));
+  }
+
+  function speakNow(label, opts) {
+    try {
+      if (ss.paused) ss.resume();
+      const u = new SpeechSynthesisUtterance('Voice guidance on.');
+      if (opts.lang) u.lang = opts.lang;
+      u.rate = 1;
+      watch(u, label);
+      ss.speak(u);
+      log(label + ': speak() called, speaking=' + ss.speaking + ' pending=' + ss.pending + ' paused=' + ss.paused);
+    } catch (e) { log(label + ': THREW ' + e); }
+  }
+
+  // A — the plain pattern: speak() synchronously inside the tap, no timer,
+  // no cancel, no language forced, resume() first.
+  document.getElementById('btn-a').addEventListener('click', () => {
+    log('A tapped');
+    speakNow('A', {});
+  });
+
+  // B — the exact current app (v0.6.4) pattern: silent prime + audible
+  // confirmation, both spoken synchronously in the tap, lang en-SG, no cancel.
+  document.getElementById('btn-b').addEventListener('click', () => {
+    log('B tapped');
+    try {
+      if (ss.paused) ss.resume();
+      const prime = new SpeechSynthesisUtterance('Voice guidance on');
+      prime.lang = 'en-SG'; prime.volume = 0; prime.rate = 1;
+      watch(prime, 'B-prime');
+      ss.speak(prime);
+      const u = new SpeechSynthesisUtterance('Voice guidance on.');
+      u.lang = 'en-SG'; u.rate = 1;
+      watch(u, 'B-confirm');
+      ss.speak(u);
+      log('B: both speak() calls done, speaking=' + ss.speaking + ' pending=' + ss.pending + ' paused=' + ss.paused);
+    } catch (e) { log('B: THREW ' + e); }
+  });
+
+  // C — plain pattern but with the app's language, en-SG.
+  document.getElementById('btn-c').addEventListener('click', () => {
+    log('C tapped');
+    speakNow('C', { lang: 'en-SG' });
+  });
+
+  // D — plain pattern with en-US, the most common iOS voice language.
+  document.getElementById('btn-d').addEventListener('click', () => {
+    log('D tapped');
+    speakNow('D', { lang: 'en-US' });
+  });
+
+  document.getElementById('btn-e').addEventListener('click', () => {
+    const voices = ss && ss.getVoices ? ss.getVoices() : [];
+    log('E: ' + voices.length + ' voices: ' +
+      voices.slice(0, 10).map(v => v.lang + ' / ' + v.name).join(' | '));
+    log('E: speaking=' + ss.speaking + ' pending=' + ss.pending + ' paused=' + ss.paused);
+  });
+</script>
+</body>
+</html>
