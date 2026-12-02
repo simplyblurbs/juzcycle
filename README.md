@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.6.4)
+# Cycling App — Singapore (v0.6.5)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.6.4-blue)
+![Version](https://img.shields.io/badge/version-v0.6.5-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -135,6 +135,28 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.6.5 release notes
+
+- **Ride summary and ride history.** Finishing a ride now shows
+  a summary card instead of auto-downloading a GPX file: the
+  destination, date and time, a small map of the route, distance,
+  time and average speed from the real ride data, and exactly two
+  buttons — Share and Export GPX. A new My Rides button in the top
+  bar opens the history: past rides, newest first, one row each
+  with destination, date, distance and time, and a small GPX link
+  that exports that ride; tapping a row re-opens its summary card.
+  Rides are stored on the device only (localStorage, newest 20,
+  tracks decimated to ≥ 10 m apart and capped at 500 points), and
+  GPX is regenerated from the stored track on export — it is never
+  stored as a file. The old standalone Export GPX button is gone:
+  the finish card and the history rows are now the only export
+  paths. Share uses the system share sheet with the GPX file
+  attached where the device supports it, and falls back to copying
+  the summary text. Static suite 407/0, browser harness 239/0,
+  zero app console errors — including a history-row GPX download
+  and persistence across reload. The share sheet accepting the
+  attached GPX file still needs a real phone to prove.
 
 ## v0.6.4 release notes
 
