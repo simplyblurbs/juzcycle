@@ -1,4 +1,4 @@
-// v0.6.1 headless browser check — mobile 390x844 + desktop 1280x800.
+// v0.6.2 headless browser check — mobile 390x844 + desktop 1280x800.
 // Requires Playwright Chromium (playwright-core):  npm i -D playwright-core
 // Run: node tests/verify-browser.mjs   (serves the app on :8123 first)
 // Exits 2 if Playwright is not installed (check not run, not passed).
@@ -225,7 +225,7 @@ try {
       };
     });
     console.log(`\n[${label} ${w}x${h}]`, JSON.stringify(state, null, 2));
-    ok(label, 'app booted v0.6.1', state?.version === '0.6.1');
+    ok(label, 'app booted v0.6.2', state?.version === '0.6.2');
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);
@@ -546,11 +546,26 @@ try {
       ok(label, 'ride HUD shows a live GPS fix age after the first fix', /GPS · fix \d+s ago/.test(gpsLive.gps), JSON.stringify(gpsLive));
       ok(label, 'ride watch moves the user dot to the fix', !!gpsLive.dot && Math.abs(gpsLive.dot[0] - voicePlan.p250[0]) < 0.001 && Math.abs(gpsLive.dot[1] - voicePlan.p250[1]) < 0.001, JSON.stringify(gpsLive));
       ok(label, 'ride follow is on from Start Ride', gpsLive.follow === true, JSON.stringify(gpsLive));
-      // v0.6.0: Start Ride zooms the map to the rider — the v0.5.0 map
-      // stayed at the whole-island fit (Juz's 10:20 screenshot).
+      // v0.6.2: Start Ride zooms the map TIGHT to the rider (zoom 17,
+      // the reference's ~50 m feel) — the v0.6.0/0.6.1 zoom-16 ease was
+      // killed at once by fitRoute() in startRide, and the old one-shot
+      // flag meant a reroute left the map wide for the rest of the ride
+      // (Juz's 11:37 ride sat at ~zoom 15 with a live fix). The old
+      // >= 15 assertion would pass on that exact broken view.
       await page.waitForTimeout(1000);
       const rideZoom = await page.evaluate(() => window.__cyclingApp.map.getZoom());
-      ok(label, 'map zooms to the rider on Start Ride', rideZoom >= 15, `zoom=${rideZoom}`);
+      ok(label, 'map zooms tight to the rider on Start Ride (zoom 17)', rideZoom >= 16.5, `zoom=${rideZoom}`);
+      // v0.6.2: the ride marker is a big green pin with a white centre,
+      // not the small blue dot — unmissable at ride zoom.
+      const pin = await page.evaluate(() => {
+        const m = window.__cyclingApp.map;
+        return {
+          color: m.getPaintProperty('user-dot', 'circle-color'),
+          radius: m.getPaintProperty('user-dot', 'circle-radius'),
+          core: m.getPaintProperty('user-dot-core', 'circle-radius'),
+        };
+      });
+      ok(label, 'ride marker is a big green pin with a white centre', pin.color === '#16a34a' && pin.radius >= 12 && pin.core === 5, JSON.stringify(pin));
       let sc = await speechCalls();
       ok(label, 'no voice prompt 250 m before the first turn', !sc.some((t) => t.includes('200 metres')), JSON.stringify(sc));
       await moveTo(voicePlan.p150);
@@ -558,6 +573,17 @@ try {
       ok(label, 'voice speaks 200 m heads-up', sc.some((t) => t.includes('In 200 metres')), JSON.stringify(sc));
       const banner = await page.evaluate(() => ({ hidden: document.querySelector('#turn-banner')?.hidden, text: document.querySelector('#turn-banner')?.textContent || '' }));
       ok(label, 'visual next-turn banner shows the coming turn', banner.hidden === false && /m\b/.test(banner.text), JSON.stringify(banner));
+      // v0.6.2: follow keeps the rider centred in the visible map (above
+      // the sheet) as fixes move, and the zoom does not regress on the
+      // second fix.
+      const centred = await page.evaluate((p150) => {
+        const m = window.__cyclingApp.map;
+        const pt = m.project(p150);
+        const sheetTop = document.querySelector('#sheet')?.getBoundingClientRect().top ?? window.innerHeight;
+        return { x: Math.round(pt.x), y: Math.round(pt.y), w: window.innerWidth, sheetTop: Math.round(sheetTop), zoom: m.getZoom() };
+      }, voicePlan.p150);
+      ok(label, 'follow keeps the rider centred in the visible map', centred.y > 90 && centred.y < centred.sheetTop - 20 && centred.x > 40 && centred.x < centred.w - 40, JSON.stringify(centred));
+      ok(label, 'zoom does not regress on the second fix', centred.zoom >= 16.5, `zoom=${centred.zoom}`);
       await page.screenshot({ path: path.join(shotsDir, `${label}-ride-voice.png`) });
       await moveTo(voicePlan.p40);
       sc = await speechCalls();
@@ -603,10 +629,20 @@ try {
       }));
       ok(label, 'wrong-turn alert: off-route banner shows at once', alertState.hidden === false && alertState.banner.includes('Off route'), JSON.stringify(alertState));
       ok(label, 'wrong-turn alert vibrates', alertState.vibrates > 0, JSON.stringify(alertState));
+      // v0.6.2: off the route line, a dotted connector runs from the
+      // rider to the nearest point on the route (as the reference shows).
+      const offLine = await page.evaluate(() => {
+        try { return window.__cyclingApp.map.getSource('offroute-src')?._data; } catch { return null; }
+      });
+      ok(label, 'off-route dotted connector draws to the route', !!offLine?.features?.length && offLine.features.some((f) => f.geometry.type === 'LineString' && f.geometry.coordinates.length === 2) && offLine.features.some((f) => f.geometry.type === 'Point'), JSON.stringify(offLine)?.slice(0, 240));
       // Brief blip: back on the route at once — no reroute.
       await moveTo(reroutePlan.onPt);
       sc = await speechCalls();
       ok(label, 'brief off-route blip does not reroute', !sc.some((t) => t.includes('Rerouting')), JSON.stringify(sc.slice(-3)));
+      const offLineGone = await page.evaluate(() => {
+        try { return window.__cyclingApp.map.getSource('offroute-src')?._data?.features?.length || 0; } catch { return -1; }
+      });
+      ok(label, 'dotted connector clears back on the route', offLineGone === 0, `features=${offLineGone}`);
       // Sustained off-route: keep sending fixes off the line for ~5 s.
       // Six 900 ms fixes span ~4.5 s, past the 4 s sustain threshold.
       for (let i = 0; i < 6; i++) await moveTo([reroutePlan.offPt[0] + i * 0.00005, reroutePlan.offPt[1]]);
@@ -636,6 +672,12 @@ try {
       ok(label, 'rerouted route keeps the violet highlight', newRoute.color === '#7c3aed', JSON.stringify(newRoute));
       ok(label, 'voice guide rebuilt for the rerouted route', newRoute.hasVoice, JSON.stringify(newRoute));
       ok(label, 'tracker recorded exactly one reroute', newRoute.reroutes === 1, JSON.stringify(newRoute));
+      // v0.6.2: the reroute must not yank the map wide — the old
+      // doReroute called fitRoute(), and the one-shot zoom flag never
+      // re-zoomed, so the rider stayed at the whole-route fit.
+      await page.waitForTimeout(1000);
+      const rerouteZoom = await page.evaluate(() => window.__cyclingApp.map.getZoom());
+      ok(label, 'zoom stays tight after a reroute', rerouteZoom >= 16.5, `zoom=${rerouteZoom}`);
       await page.screenshot({ path: path.join(shotsDir, `${label}-ride-reroute.png`) });
       // Voice prompts resume on the new route: 150 m before a turn.
       const resumePlan = await page.evaluate(() => {
@@ -718,6 +760,36 @@ try {
       await page.waitForTimeout(1300);
       const lost = await page.evaluate(() => document.querySelector('#gps-state')?.textContent || '');
       ok(label, 'GPS lost state shows fix age and what to do', lost.includes('GPS lost') && lost.includes('foreground'), lost);
+      // v0.6.2: a manual pan pauses follow (as the reference does) and
+      // the locate FAB re-engages it.
+      const vp = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
+      const cx = Math.round(vp.w / 2), y0 = Math.round(vp.h * 0.3), y1 = Math.round(vp.h * 0.42);
+      await page.mouse.move(cx, y0);
+      await page.mouse.down();
+      await page.mouse.move(cx, y1, { steps: 12 });
+      await page.mouse.up();
+      await page.waitForTimeout(500);
+      const paused = await page.evaluate(() => ({
+        follow: window.__cyclingApp.state.follow,
+        fabFollowing: document.querySelector('#fab-locate')?.classList.contains('following'),
+      }));
+      ok(label, 'manual pan pauses ride follow', paused.follow === false && paused.fabFollowing === false, JSON.stringify(paused));
+      // v0.6.2: the drag must not tear down the ride HUD — a slow pan
+      // fires the 600 ms long-press, which used to drop a pin and replace
+      // the HUD with the inspector (timer, banner, Finish all gone).
+      const hudSurvived = await page.evaluate(() => ({
+        finishRide: !!document.querySelector('#finish-ride'),
+        timer: !!document.querySelector('#ride-time'),
+        pin: window.__cyclingApp.state.pin,
+      }));
+      ok(label, 'ride HUD survives a slow pan (no dropped pin)', hudSurvived.finishRide && hudSurvived.timer && hudSurvived.pin == null, JSON.stringify(hudSurvived));
+      await page.click('#fab-locate');
+      await page.waitForTimeout(500);
+      const resumed = await page.evaluate(() => ({
+        follow: window.__cyclingApp.state.follow,
+        fabFollowing: document.querySelector('#fab-locate')?.classList.contains('following'),
+      }));
+      ok(label, 'locate FAB re-engages ride follow', resumed.follow === true && resumed.fabFollowing === true, JSON.stringify(resumed));
       // Arrival.
       await moveTo(voicePlan.dest);
       sc = await speechCalls();
@@ -741,7 +813,7 @@ try {
     await page.waitForTimeout(600);
     const about = await page.evaluate(() => {
       const t = document.querySelector('#sheet-content')?.textContent || '';
-      return { version: t.includes('v0.6.1'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
+      return { version: t.includes('v0.6.2'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
     });
     ok(label, 'About sheet opens with version', about.version);
     ok(label, 'About sheet carries the full credits', about.osm && about.ofm && about.sgd, JSON.stringify(about));
@@ -995,7 +1067,7 @@ try {
       bounds: window.__cyclingApp?.map?.getBounds?.()?.toArray?.(),
     }));
     console.log('\n[basemap-fallback]', JSON.stringify(st));
-    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.6.1' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
+    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.6.2' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
     ok('basemap-fallback', 'fallback style is CARTO', (st.styleName || '').includes('Protomaps'), `style=${st.styleName}`);
     ok('basemap-fallback', 'app layers re-added after fallback', st.hasPcn);
     ok('basemap-fallback', 'island still fits after fallback', (st.zoom || 0) >= 8.5 && (st.zoom || 0) <= 10.5, `zoom=${st.zoom}`);

@@ -1,4 +1,4 @@
-// Static verification for Cycling App v0.6.1 — no browser needed.
+// Static verification for Cycling App v0.6.2 — no browser needed.
 // Checks: JS syntax, GeoJSON validity + feature counts, UI hooks present
 // in index.html, A* routing (contracted OSM graph + display-layer fallback)
 // produces 3 profiles with path-mix bars, turn-by-turn, GPX export shape,
@@ -291,7 +291,7 @@ check('app uses the combined OneMap + Photon search', app.includes('createCombin
 check('app reads a ?onemapProxy= testing override', app.includes("get('onemapProxy')"));
 check('OneMap credited in ATTRIBUTION.md', read('ATTRIBUTION.md').includes('OneMap (Singapore Land Authority)'));
 check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land Authority)') && app.includes('Cloudflare Worker proxy'));
-check('app version is v0.6.1', app.includes("version: '0.6.1'"));
+check('app version is v0.6.2', app.includes("version: '0.6.2'"));
 
 // OneMap module unit tests (pure modules — no browser needed).
 const { formatOneMapLabel, parseOneMapResults, mergeAddressResults, createOneMapSearch, createCombinedAddressSearch } = await import('../js/address.js');
@@ -414,7 +414,7 @@ check('doPlan consumes address results (awaits the search when needed)', app.inc
 check('Plan inputs handle Enter like Show routes', app.includes("fromInput.addEventListener('keydown'") && app.includes("toInput.addEventListener('keydown'"));
 check('Start Ride / Export GPX only render when a route exists', app.includes('${sel ? `<div class="sticky-actions">') && app.includes('if (startBtn) startBtn.onclick'));
 check('Start Ride enables follow', app.includes('state.follow = true;') && app.includes("$('#fab-locate').classList.add('following')"));
-check('ride watch moves the user dot from its fixes', app.includes('noteGpsFix(pos);') && app.includes('setUserDot(pos);'));
+check('ride watch moves the user dot from its fixes', app.includes('noteGpsFix(pos);') && app.includes('setUserDot(pos, p.coords.accuracy)'));
 check('ride HUD shows a persistent GPS state line', app.includes('id="gps-state"') && app.includes('Waiting for GPS'));
 check('ride banner keeps a persistent Continue — X to go state', app.includes('Continue</b> — ${d} to go'));
 check('ride HUD has a voice-unavailable note', app.includes('id="voice-note"'));
@@ -430,7 +430,7 @@ check('map follows heading-up during a ride', app.includes('map.rotateTo(h, { an
 check('user dot carries a heading arrow', app.includes("id: 'user-arrow'") && app.includes("'icon-rotate': ['get', 'heading']"));
 check('denied GPS names the exact iOS recovery path (Settings → browser → Location → While Using the App)', app.includes('While Using the App') && app.includes('locationRecoveryText'));
 check('Chrome-on-iOS recovery covers Chrome’s own site permission too', app.includes('Site settings → Location → Allow'));
-check('Start Ride zooms the map to the rider (street level)', app.includes('zoomToRider') && app.includes('zoom: 16'));
+check('Start Ride zooms the map to the rider (street level)', app.includes('zoomToRider') && app.includes('zoom: RIDE_ZOOM') && app.includes('const RIDE_ZOOM = 17'));
 check('recovery path names the actual browser (iOS Chrome vs Safari)', app.includes('CriOS') && app.includes('Settings → ${browser} → Location'));
 check('denied state is tracked and shown in the Plan view too', app.includes('gpsDenied') && app.includes('state.gpsDenied = true'));
 check('denied toast stays up longer (9 s) than other GPS errors', app.includes('err?.code === 1 ? 9000 : 6000'));
@@ -602,7 +602,7 @@ check('curated fun rides = 5', fun.length === 5, fun.map((r) => r.name).join(' |
 check('curated rides all have km + bounds', fun.every((r) => r.km > 0 && isFinite(r.bounds[0])));
 
 // 5. Routing: dynamic import of pure router module
-const { buildGraph, buildContractedGraph, routeAllProfiles, turnByTurn } = await import('../js/router.js');
+const { buildGraph, buildContractedGraph, routeAllProfiles, turnByTurn, nearestPointOnRoute } = await import('../js/router.js');
 const from = [103.8198, 1.3521]; // Singapore centre
 const to = [103.91, 1.302];      // East Coast Park
 const runRoutes = (label, graph) => {
@@ -625,6 +625,31 @@ const contractedRoutes = runRoutes('contracted', cGraph);
 const turns = turnByTurn(contractedRoutes.safest.coords);
 check('turn-by-turn has start + arrive', turns.length >= 2 && turns[0].text.startsWith('Start') && turns[turns.length - 1].text.startsWith('Arrive'), `steps=${turns.length}`);
 check('turn-by-turn steps have km', turns.every((t) => typeof t.km === 'number' && t.km >= 0));
+// v0.6.2: nearest point on the route (dotted off-route connector).
+const segA = [103.8, 1.3], segB = [103.81, 1.3];
+const onSeg = nearestPointOnRoute([103.805, 1.3], [segA, segB]);
+check('nearestPointOnRoute on-segment point is ~0 m away', !!onSeg && onSeg.distM < 1 && Math.abs(onSeg.point[0] - 103.805) < 1e-6, JSON.stringify(onSeg));
+const offSeg = nearestPointOnRoute([103.805, 1.301], [segA, segB]);
+check('nearestPointOnRoute off-segment point snaps to the line (~111 m)', !!offSeg && Math.abs(offSeg.distM - 111) < 5 && Math.abs(offSeg.point[0] - 103.805) < 1e-6, JSON.stringify(offSeg));
+const pastEnd = nearestPointOnRoute([103.82, 1.3], [segA, segB]);
+check('nearestPointOnRoute past the end snaps to the endpoint', !!pastEnd && Math.abs(pastEnd.point[0] - 103.81) < 1e-6 && pastEnd.distM > 900 && pastEnd.distM < 1200, JSON.stringify(pastEnd));
+check('nearestPointOnRoute needs 2+ points', nearestPointOnRoute([103.8, 1.3], [[103.8, 1.3]]) === null && nearestPointOnRoute([103.8, 1.3], []) === null);
+// v0.6.2 ride camera: no whole-route fit during a ride (it killed the
+// zoom ease and, with the old one-shot flag, never re-zoomed), tight
+// zoom target 17, green ride pin + off-route connector + manual-pan pause.
+const fnSpan = (name) => { const i = app.indexOf(`function ${name}`); const j = app.indexOf('\nfunction ', i + 1); return app.slice(i, j === -1 ? undefined : j); };
+check('ride camera target is zoom 17 (reference feel)', /const RIDE_ZOOM = 17/.test(app) && /const RIDE_ZOOM_OK = 16\.5/.test(app));
+check('startRide does not fitRoute (camera belongs to the rider)', !fnSpan('startRide').includes('fitRoute();'), 'fitRoute call still in startRide');
+check('doReroute does not fitRoute (no wide yank after a reroute)', !fnSpan('doReroute').includes('fitRoute();'), 'fitRoute call still in doReroute');
+check('ride marker is a big green pin with a white centre', app.includes("circle-color', riding ? '#16a34a' : '#2563eb'") && app.includes("circle-radius', riding ? 14 : 8"));
+check('off-route dotted connector layer exists', app.includes("id: 'offroute-line'") && app.includes("line-dasharray': [1, 2]"));
+check('manual pan/pinch/rotate pauses ride follow', app.includes("map.on(ev, (e) => { if (state.ride && state.follow && e.originalEvent) pauseRideFollow(); })"));
+check('locate FAB re-engages ride follow without a second watch', fnSpan('initFabs').includes('if (state.ride) {') && fnSpan('initFabs').includes('zoomToRider(state.userPos)'));
+// v0.6.2: a slow pan / resting finger fires the 600 ms long-press, and a
+// map tap opens the inspector — either replaced the ride HUD mid-ride
+// (timer, banner, Finish button gone; the ride ran invisibly).
+check('long-press pin is ignored mid-ride', fnSpan('dropPin').includes('if (state.ride) return;'));
+check('inspector is ignored mid-ride', fnSpan('showInspector').includes('if (state.ride) return;'));
 // Fallback: graph built from the display layers (grid-hash join, no O(n^2)).
 const dGraph = buildGraph({ pcn: geo['pcn.loops'], rail: geo['rail.corridor'], paths: geo['lta.paths'] });
 check('display graph nodes > 20000', dGraph.size > 20000, `nodes=${dGraph.size}`);
@@ -639,7 +664,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.6.1', sw.includes('cycling-app-v0.6.1'));
+check('sw cache v0.6.2', sw.includes('cycling-app-v0.6.2'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
