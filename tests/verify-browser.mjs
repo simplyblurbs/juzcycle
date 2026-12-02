@@ -68,20 +68,36 @@ async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock', photon
     // Voice guidance test hook (harness only): record every utterance the
     // app asks speechSynthesis to speak. Audio cannot be heard headless,
     // so the utterances themselves are the assertion surface.
+    // __speechCalls holds the texts (existing checks); __speechUtterances
+    // holds {text, volume} so v0.6.3 can assert the silent prime (volume
+    // 0) precedes the audible confirmation (volume 1).
     window.__speechCalls = [];
+    window.__speechUtterances = [];
     if (mode === 'none') {
       // No speech API at all: the app must say voice is unavailable
       // instead of failing silently (v0.6.1).
       Object.defineProperty(window, 'speechSynthesis', { value: undefined, configurable: true });
       Object.defineProperty(window, 'SpeechSynthesisUtterance', { value: undefined, configurable: true });
+    } else if (mode === 'empty') {
+      // Juz's iPhone in Chrome (v0.6.3): getVoices() stays [] and
+      // voiceschanged never fires. The app must speak anyway — the
+      // confirmation is never gated on voices.
+      Object.defineProperty(window, 'speechSynthesis', {
+        value: {
+          speak: (u) => { window.__speechCalls.push(u.text); window.__speechUtterances.push({ text: u.text, volume: u.volume }); },
+          cancel: () => { window.__speechCalls.push('[cancel]'); },
+          getVoices: () => [],
+          addEventListener: () => {}, // voiceschanged never fires
+        },
+        configurable: true,
+      });
     } else {
       Object.defineProperty(window, 'speechSynthesis', {
         value: {
-          speak: (u) => { window.__speechCalls.push(u.text); },
+          speak: (u) => { window.__speechCalls.push(u.text); window.__speechUtterances.push({ text: u.text, volume: u.volume }); },
           cancel: () => { window.__speechCalls.push('[cancel]'); },
           // One fake voice, so the app takes the voices-present path:
-          // the audible Start Ride confirmation is exercised, and the
-          // empty-voices deferred path is covered by unit tests instead.
+          // the audible Start Ride confirmation is exercised.
           getVoices: () => [{ name: 'Test Voice' }],
         },
         configurable: true,
@@ -225,7 +241,7 @@ try {
       };
     });
     console.log(`\n[${label} ${w}x${h}]`, JSON.stringify(state, null, 2));
-    ok(label, 'app booted v0.6.2', state?.version === '0.6.2');
+    ok(label, 'app booted v0.6.3', state?.version === '0.6.3');
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);
@@ -443,26 +459,36 @@ try {
     ok(label, 'reroute toggle present in Plan view', await page.evaluate(() => !!document.querySelector('#reroute-toggle')));
     await page.screenshot({ path: path.join(shotsDir, `${label}-routes.png`) });
     const speechCalls = () => page.evaluate(() => window.__speechCalls.slice());
+    const speechUtterances = () => page.evaluate(() => window.__speechUtterances.slice());
     // v0.6.1: the voice toggle speaks an audible confirmation when
     // switched on — the rider hears at once that voice works, without
-    // starting a ride. Switching it off speaks nothing.
+    // starting a ride. Switching it off speaks nothing. v0.6.3: the
+    // confirmation is primed first with a sacrificial silent utterance
+    // (iOS swallows the first speak() after a gesture), so it follows
+    // ~400 ms later — the waits below cover the delay.
     await page.click('#voice-toggle');
     await page.waitForTimeout(300);
     let sc0 = await speechCalls();
     ok(label, 'toggling voice off speaks nothing', !sc0.some((t) => t.includes('Voice guidance on')), JSON.stringify(sc0));
     await page.click('#voice-toggle');
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(700);
     sc0 = await speechCalls();
+    const utt0 = await speechUtterances();
     ok(label, 'toggling voice on speaks an audible confirmation', sc0.some((t) => t === 'Voice guidance on.'), JSON.stringify(sc0));
+    ok(label, 'toggle-on confirmation is preceded by a silent prime', utt0.length >= 2 && utt0[utt0.length - 1].text === 'Voice guidance on.' && utt0[utt0.length - 2].text === 'Voice guidance on' && utt0[utt0.length - 2].volume === 0, JSON.stringify(utt0.slice(-3)));
     const beforeStart = (await speechCalls()).length;
+    const beforeStartUtt = (await speechUtterances()).length;
     await page.click('#start-ride');
     await page.waitForTimeout(1500);
-    // v0.6.1: Start Ride speaks exactly one audible confirmation, naming
-    // the destination — it doubles as the warm-up, so there is no silent
-    // utterance alongside it.
+    // v0.6.3: Start Ride primes silently first, then speaks exactly one
+    // audible confirmation naming the destination — two new utterances,
+    // prime (volume 0) then confirmation.
     const destName = await page.evaluate(() => window.__cyclingApp.state.destination?.name);
     const afterStart = await speechCalls();
-    ok(label, 'Start Ride speaks an audible confirmation naming the destination', afterStart.length === beforeStart + 1 && afterStart[beforeStart] === `Voice guidance on. Riding to ${destName}.`, JSON.stringify(afterStart.slice(beforeStart)));
+    const afterStartUtt = await speechUtterances();
+    const newUtt = afterStartUtt.slice(beforeStartUtt);
+    ok(label, 'Start Ride speaks an audible confirmation naming the destination', afterStart.length === beforeStart + 2 && afterStart[beforeStart + 1] === `Voice guidance on. Riding to ${destName}.`, JSON.stringify(afterStart.slice(beforeStart)));
+    ok(label, 'Start Ride primes silently before the confirmation', newUtt.length === 2 && newUtt[0].text === 'Voice guidance on' && newUtt[0].volume === 0 && newUtt[1].text === `Voice guidance on. Riding to ${destName}.`, JSON.stringify(newUtt));
     const ride = await page.evaluate(() => ({
       timer: !!document.querySelector('#ride-time'),
       compassVisible: !document.querySelector('#fab-compass').hidden,
@@ -603,9 +629,11 @@ try {
       sc = await speechCalls();
       ok(label, 'muted voice speaks nothing', sc.length === beforeMute, `before=${beforeMute} after=${sc.length}`);
       await page.click('#voice-toggle-ride');
-      await page.waitForTimeout(300);
+      await page.waitForTimeout(700);
       sc = await speechCalls();
+      const uttHud = await page.evaluate(() => window.__speechUtterances.slice());
       ok(label, 'HUD toggle back on speaks an audible confirmation', sc.some((t) => t === 'Voice guidance on.'), JSON.stringify(sc.slice(-3)));
+      ok(label, 'HUD toggle-on confirmation is preceded by a silent prime', uttHud.length >= 2 && uttHud[uttHud.length - 1].text === 'Voice guidance on.' && uttHud[uttHud.length - 2].text === 'Voice guidance on' && uttHud[uttHud.length - 2].volume === 0, JSON.stringify(uttHud.slice(-3)));
       await moveTo(voicePlan.p3_150);
       sc = await speechCalls();
       ok(label, 'unmuted voice speaks again', sc.length > beforeMute && sc.some((t) => t.includes('In 200 metres')), JSON.stringify(sc.slice(-3)));
@@ -813,7 +841,7 @@ try {
     await page.waitForTimeout(600);
     const about = await page.evaluate(() => {
       const t = document.querySelector('#sheet-content')?.textContent || '';
-      return { version: t.includes('v0.6.2'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
+      return { version: t.includes('v0.6.3'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
     });
     ok(label, 'About sheet opens with version', about.version);
     ok(label, 'About sheet carries the full credits', about.osm && about.ofm && about.sgd, JSON.stringify(about));
@@ -996,8 +1024,10 @@ try {
     await page.click('#record-ride-btn');
     await page.waitForTimeout(1500);
     const sc = await page.evaluate(() => window.__speechCalls.slice());
+    const utt = await page.evaluate(() => window.__speechUtterances.slice());
     console.log('\n[voice-free-ride]', JSON.stringify(sc));
-    ok('voice-free-ride', 'free ride speaks an audible confirmation with no destination', sc.length === 1 && sc[0] === 'Voice guidance on.', JSON.stringify(sc));
+    ok('voice-free-ride', 'free ride speaks an audible confirmation with no destination', sc.length === 2 && sc[1] === 'Voice guidance on.', JSON.stringify(sc));
+    ok('voice-free-ride', 'free ride primes silently before the confirmation', utt.length === 2 && utt[0].text === 'Voice guidance on' && utt[0].volume === 0 && utt[1].text === 'Voice guidance on.', JSON.stringify(utt));
     await ctx.close();
   }
 
@@ -1016,6 +1046,60 @@ try {
     console.log('\n[voice-unavailable]', JSON.stringify(noVoice));
     ok('voice-unavailable', 'no speech API speaks nothing at Start Ride', noVoice.calls.length === 0, JSON.stringify(noVoice.calls));
     ok('voice-unavailable', 'HUD shows voice unavailable', noVoice.noteHidden === false && /not available/i.test(noVoice.noteText), JSON.stringify(noVoice));
+    await ctx.close();
+  }
+
+  // v0.6.3: with no voices loaded and voiceschanged never firing
+  // (Juz's iPhone in Chrome), Start Ride still speaks the confirmation
+  // — prime first, then the audible text naming the destination — and
+  // the HUD admits voice is unavailable a few seconds later instead of
+  // claiming it works.
+  {
+    const { ctx, page } = await newPage('voice-no-voices', 390, 844, { speechMode: 'empty' });
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await planRideAndStart(page);
+    const utt = await page.evaluate(() => window.__speechUtterances.slice());
+    const destName = await page.evaluate(() => window.__cyclingApp.state.destination?.name);
+    console.log('\n[voice-no-voices]', JSON.stringify(utt));
+    ok('voice-no-voices', 'Start Ride speaks the confirmation with no voices loaded', utt.length === 2 && utt[1].text === `Voice guidance on. Riding to ${destName}.`, JSON.stringify(utt));
+    ok('voice-no-voices', 'confirmation is preceded by a silent prime with no voices loaded', utt[0].text === 'Voice guidance on' && utt[0].volume === 0 && utt[1].volume === 1, JSON.stringify(utt));
+    // The voices-arrival window is 3 s; the per-second HUD sync shows
+    // the note once the module stops claiming voice works.
+    await page.waitForTimeout(2500);
+    const note = await page.evaluate(() => ({ hidden: document.querySelector('#voice-note')?.hidden, text: document.querySelector('#voice-note')?.textContent || '' }));
+    ok('voice-no-voices', 'HUD admits voice is unavailable when voices never arrive', note.hidden === false && /not available/i.test(note.text), JSON.stringify(note));
+    await ctx.close();
+  }
+
+  // v0.6.3: toggling Voice Guidance on also speaks with no voices
+  // loaded — the toggle was the decisive evidence that the voices gate,
+  // not priming, was the blocker. The Plan-view toggle is rendered
+  // with the route results, so a route must be planned first.
+  {
+    const { ctx, page } = await newPage('voice-no-voices-toggle', 390, 844, { speechMode: 'empty' });
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await page.click('#plan-ride-btn');
+    await page.waitForTimeout(600);
+    await page.fill('#plan-from', 'Orchard');
+    await page.waitForTimeout(600);
+    await page.click('#plan-from-sugg li');
+    await page.waitForTimeout(500);
+    await page.fill('#plan-to', 'East Coast Park');
+    await page.waitForTimeout(600);
+    await page.click('#plan-to-sugg li');
+    await page.waitForTimeout(500);
+    await page.click('#show-routes');
+    await page.waitForTimeout(3500);
+    await page.click('#voice-toggle');
+    await page.waitForTimeout(300);
+    await page.click('#voice-toggle');
+    await page.waitForTimeout(700);
+    const utt = await page.evaluate(() => window.__speechUtterances.slice());
+    console.log('\n[voice-no-voices-toggle]', JSON.stringify(utt));
+    ok('voice-no-voices-toggle', 'toggle-on speaks the confirmation with no voices loaded', utt.length === 2 && utt[1].text === 'Voice guidance on.', JSON.stringify(utt));
+    ok('voice-no-voices-toggle', 'toggle-on confirmation is preceded by a silent prime', utt[0].text === 'Voice guidance on' && utt[0].volume === 0 && utt[1].volume === 1, JSON.stringify(utt));
     await ctx.close();
   }
 
@@ -1067,7 +1151,7 @@ try {
       bounds: window.__cyclingApp?.map?.getBounds?.()?.toArray?.(),
     }));
     console.log('\n[basemap-fallback]', JSON.stringify(st));
-    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.6.2' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
+    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.6.3' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
     ok('basemap-fallback', 'fallback style is CARTO', (st.styleName || '').includes('Protomaps'), `style=${st.styleName}`);
     ok('basemap-fallback', 'app layers re-added after fallback', st.hasPcn);
     ok('basemap-fallback', 'island still fits after fallback', (st.zoom || 0) >= 8.5 && (st.zoom || 0) <= 10.5, `zoom=${st.zoom}`);
