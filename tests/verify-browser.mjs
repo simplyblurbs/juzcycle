@@ -1,4 +1,4 @@
-// v0.6.0 headless browser check — mobile 390x844 + desktop 1280x800.
+// v0.6.1 headless browser check — mobile 390x844 + desktop 1280x800.
 // Requires Playwright Chromium (playwright-core):  npm i -D playwright-core
 // Run: node tests/verify-browser.mjs   (serves the app on :8123 first)
 // Exits 2 if Playwright is not installed (check not run, not passed).
@@ -57,10 +57,10 @@ const browser = await chromium.launch(CHROME ? { executablePath: CHROME, args: [
 
 const appUrl = (withOnemap) => withOnemap ? 'http://localhost:8123/?onemapProxy=https://onemap.test' : 'http://localhost:8123/';
 
-async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock', photonMode = 'mock', onemapMode = 'mock', geoPermission = true, userAgent } = {}) {
+async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock', photonMode = 'mock', onemapMode = 'mock', geoPermission = true, userAgent, speechMode = 'stub' } = {}) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, permissions: geoPermission ? ['geolocation'] : [], ...(userAgent ? { userAgent } : {}) });
   const page = await ctx.newPage();
-  await page.addInitScript(() => {
+  await page.addInitScript((mode) => {
     Object.defineProperty(navigator, 'serviceWorker', {
       value: { register: () => Promise.resolve({}), ready: Promise.resolve({}) },
       configurable: true,
@@ -69,14 +69,24 @@ async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock', photon
     // app asks speechSynthesis to speak. Audio cannot be heard headless,
     // so the utterances themselves are the assertion surface.
     window.__speechCalls = [];
-    Object.defineProperty(window, 'speechSynthesis', {
-      value: {
-        speak: (u) => { window.__speechCalls.push(u.text); },
-        cancel: () => { window.__speechCalls.push('[cancel]'); },
-        getVoices: () => [],
-      },
-      configurable: true,
-    });
+    if (mode === 'none') {
+      // No speech API at all: the app must say voice is unavailable
+      // instead of failing silently (v0.6.1).
+      Object.defineProperty(window, 'speechSynthesis', { value: undefined, configurable: true });
+      Object.defineProperty(window, 'SpeechSynthesisUtterance', { value: undefined, configurable: true });
+    } else {
+      Object.defineProperty(window, 'speechSynthesis', {
+        value: {
+          speak: (u) => { window.__speechCalls.push(u.text); },
+          cancel: () => { window.__speechCalls.push('[cancel]'); },
+          // One fake voice, so the app takes the voices-present path:
+          // the audible Start Ride confirmation is exercised, and the
+          // empty-voices deferred path is covered by unit tests instead.
+          getVoices: () => [{ name: 'Test Voice' }],
+        },
+        configurable: true,
+      });
+    }
     // Wrong-turn alert test hook (harness only): record Vibration API
     // calls. iPhone Safari has no Vibration API, so the app guards it
     // and the banner is the alert there; headless Chromium records it.
@@ -85,7 +95,7 @@ async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock', photon
       value: (pattern) => { window.__vibrateCalls.push(pattern); return true; },
       configurable: true,
     });
-  });
+  }, speechMode);
   const errors = [];
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(String(e)));
@@ -215,7 +225,7 @@ try {
       };
     });
     console.log(`\n[${label} ${w}x${h}]`, JSON.stringify(state, null, 2));
-    ok(label, 'app booted v0.6.0', state?.version === '0.6.0');
+    ok(label, 'app booted v0.6.1', state?.version === '0.6.1');
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);
@@ -432,8 +442,27 @@ try {
     ok(label, 'voice toggle present in Plan view', await page.evaluate(() => !!document.querySelector('#voice-toggle')));
     ok(label, 'reroute toggle present in Plan view', await page.evaluate(() => !!document.querySelector('#reroute-toggle')));
     await page.screenshot({ path: path.join(shotsDir, `${label}-routes.png`) });
+    const speechCalls = () => page.evaluate(() => window.__speechCalls.slice());
+    // v0.6.1: the voice toggle speaks an audible confirmation when
+    // switched on — the rider hears at once that voice works, without
+    // starting a ride. Switching it off speaks nothing.
+    await page.click('#voice-toggle');
+    await page.waitForTimeout(300);
+    let sc0 = await speechCalls();
+    ok(label, 'toggling voice off speaks nothing', !sc0.some((t) => t.includes('Voice guidance on')), JSON.stringify(sc0));
+    await page.click('#voice-toggle');
+    await page.waitForTimeout(300);
+    sc0 = await speechCalls();
+    ok(label, 'toggling voice on speaks an audible confirmation', sc0.some((t) => t === 'Voice guidance on.'), JSON.stringify(sc0));
+    const beforeStart = (await speechCalls()).length;
     await page.click('#start-ride');
     await page.waitForTimeout(1500);
+    // v0.6.1: Start Ride speaks exactly one audible confirmation, naming
+    // the destination — it doubles as the warm-up, so there is no silent
+    // utterance alongside it.
+    const destName = await page.evaluate(() => window.__cyclingApp.state.destination?.name);
+    const afterStart = await speechCalls();
+    ok(label, 'Start Ride speaks an audible confirmation naming the destination', afterStart.length === beforeStart + 1 && afterStart[beforeStart] === `Voice guidance on. Riding to ${destName}.`, JSON.stringify(afterStart.slice(beforeStart)));
     const ride = await page.evaluate(() => ({
       timer: !!document.querySelector('#ride-time'),
       compassVisible: !document.querySelector('#fab-compass').hidden,
@@ -491,7 +520,6 @@ try {
           p3_150: atKm(turns[j + 2].km - 0.15),
         };
       });
-      const speechCalls = () => page.evaluate(() => window.__speechCalls.slice());
       const moveTo = async (coord) => {
         await ctx.setGeolocation({ latitude: coord[1], longitude: coord[0] });
         await page.waitForTimeout(900);
@@ -550,6 +578,8 @@ try {
       ok(label, 'muted voice speaks nothing', sc.length === beforeMute, `before=${beforeMute} after=${sc.length}`);
       await page.click('#voice-toggle-ride');
       await page.waitForTimeout(300);
+      sc = await speechCalls();
+      ok(label, 'HUD toggle back on speaks an audible confirmation', sc.some((t) => t === 'Voice guidance on.'), JSON.stringify(sc.slice(-3)));
       await moveTo(voicePlan.p3_150);
       sc = await speechCalls();
       ok(label, 'unmuted voice speaks again', sc.length > beforeMute && sc.some((t) => t.includes('In 200 metres')), JSON.stringify(sc.slice(-3)));
@@ -711,7 +741,7 @@ try {
     await page.waitForTimeout(600);
     const about = await page.evaluate(() => {
       const t = document.querySelector('#sheet-content')?.textContent || '';
-      return { version: t.includes('v0.6.0'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
+      return { version: t.includes('v0.6.1'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
     });
     ok(label, 'About sheet opens with version', about.version);
     ok(label, 'About sheet carries the full credits', about.osm && about.ofm && about.sgd, JSON.stringify(about));
@@ -885,6 +915,38 @@ try {
     await ctx.close();
   }
 
+  // v0.6.1: a free ride (Record a ride, no destination) still confirms
+  // audibly at Start Ride — just "Voice guidance on.", no destination.
+  {
+    const { ctx, page } = await newPage('voice-free-ride', 390, 844);
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await page.click('#record-ride-btn');
+    await page.waitForTimeout(1500);
+    const sc = await page.evaluate(() => window.__speechCalls.slice());
+    console.log('\n[voice-free-ride]', JSON.stringify(sc));
+    ok('voice-free-ride', 'free ride speaks an audible confirmation with no destination', sc.length === 1 && sc[0] === 'Voice guidance on.', JSON.stringify(sc));
+    await ctx.close();
+  }
+
+  // v0.6.1: with no speech API at all, Start Ride speaks nothing and
+  // the HUD says voice is unavailable instead of failing silently.
+  {
+    const { ctx, page } = await newPage('voice-unavailable', 390, 844, { speechMode: 'none' });
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await planRideAndStart(page);
+    const noVoice = await page.evaluate(() => ({
+      calls: window.__speechCalls.slice(),
+      noteHidden: document.querySelector('#voice-note')?.hidden,
+      noteText: document.querySelector('#voice-note')?.textContent || '',
+    }));
+    console.log('\n[voice-unavailable]', JSON.stringify(noVoice));
+    ok('voice-unavailable', 'no speech API speaks nothing at Start Ride', noVoice.calls.length === 0, JSON.stringify(noVoice.calls));
+    ok('voice-unavailable', 'HUD shows voice unavailable', noVoice.noteHidden === false && /not available/i.test(noVoice.noteText), JSON.stringify(noVoice));
+    await ctx.close();
+  }
+
   // v0.6.0: Start Ride / Export GPX are hidden when no route exists —
   // the v0.5.0 buttons rendered unconditionally and started a ride to
   // nowhere. The routing graph is emptied so no profile can route.
@@ -933,7 +995,7 @@ try {
       bounds: window.__cyclingApp?.map?.getBounds?.()?.toArray?.(),
     }));
     console.log('\n[basemap-fallback]', JSON.stringify(st));
-    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.6.0' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
+    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.6.1' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
     ok('basemap-fallback', 'fallback style is CARTO', (st.styleName || '').includes('Protomaps'), `style=${st.styleName}`);
     ok('basemap-fallback', 'app layers re-added after fallback', st.hasPcn);
     ok('basemap-fallback', 'island still fits after fallback', (st.zoom || 0) >= 8.5 && (st.zoom || 0) <= 10.5, `zoom=${st.zoom}`);

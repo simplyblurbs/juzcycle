@@ -1,4 +1,4 @@
-// Static verification for Cycling App v0.6.0 — no browser needed.
+// Static verification for Cycling App v0.6.1 — no browser needed.
 // Checks: JS syntax, GeoJSON validity + feature counts, UI hooks present
 // in index.html, A* routing (contracted OSM graph + display-layer fallback)
 // produces 3 profiles with path-mix bars, turn-by-turn, GPX export shape,
@@ -140,7 +140,10 @@ check('crossing markers only for crossings on the route line (50 m, not 500 m)',
 const voice = read('js/voice.js');
 check('voice uses the phone built-in speech (speechSynthesis)', voice.includes('speechSynthesis'));
 check('voice cancels only when something is speaking (an unconditional cancel swallows utterances on iOS)', voice.includes('if (speechSynthesis.speaking) speechSynthesis.cancel()'));
-check('voice unlocks speech from a user gesture with a silent warm-up', voice.includes('unlockVoice') && voice.includes('u.volume = 0'));
+check('voice unlocks speech from a user gesture with a silent warm-up when no confirmation text is given', voice.includes('unlockVoice') && voice.includes('u.volume = 0'));
+check('Start Ride speaks an audible confirmation naming the destination (the confirmation is the warm-up)', app.includes('unlockVoice(destName ? `Voice guidance on. Riding to ${destName}.` : \'Voice guidance on.\')'));
+check('toggling voice on speaks an audible confirmation', app.includes("unlockVoice('Voice guidance on.')"));
+check('deferred confirmation waits for voiceschanged and never cuts off a speaking prompt', voice.includes('voiceschanged') && voice.includes('if (speechSynthesis.speaking) voiceState.unlocked = true;'));
 check('voice surfaces an unavailable state instead of failing silently', voice.includes('voiceAvailable') && voice.includes('voiceState'));
 check('voice choice is persisted, default on', voice.includes("PREF_KEY = 'juzcycle-voice'") && voice.includes("getItem(PREF_KEY) !== 'off'"));
 check('voice prompts at 200 m / 50 m / at the turn', voice.includes('VOICE_FAR_M = 200') && voice.includes('VOICE_NEAR_M = 50') && voice.includes('VOICE_NOW_M = 12'));
@@ -288,7 +291,7 @@ check('app uses the combined OneMap + Photon search', app.includes('createCombin
 check('app reads a ?onemapProxy= testing override', app.includes("get('onemapProxy')"));
 check('OneMap credited in ATTRIBUTION.md', read('ATTRIBUTION.md').includes('OneMap (Singapore Land Authority)'));
 check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land Authority)') && app.includes('Cloudflare Worker proxy'));
-check('app version is v0.6.0', app.includes("version: '0.6.0'"));
+check('app version is v0.6.1', app.includes("version: '0.6.1'"));
 
 // OneMap module unit tests (pure modules — no browser needed).
 const { formatOneMapLabel, parseOneMapResults, mergeAddressResults, createOneMapSearch, createCombinedAddressSearch } = await import('../js/address.js');
@@ -415,7 +418,7 @@ check('ride watch moves the user dot from its fixes', app.includes('noteGpsFix(p
 check('ride HUD shows a persistent GPS state line', app.includes('id="gps-state"') && app.includes('Waiting for GPS'));
 check('ride banner keeps a persistent Continue — X to go state', app.includes('Continue</b> — ${d} to go'));
 check('ride HUD has a voice-unavailable note', app.includes('id="voice-note"'));
-check('voice unlock is called from Start Ride', app.includes('unlockVoice();'));
+check('voice unlock is called from Start Ride with the audible confirmation', app.includes('unlockVoice(destName ?'));
 check('Start Ride asks for location explicitly at GO time', app.includes('maximumAge: 0'));
 check('ride HUD shows a live GPS fix age', app.includes('GPS · fix ${ageS}s ago'));
 check('ride HUD shows a GPS-lost state with what to do', app.includes('GPS lost — last fix') && app.includes('Bring the app to the foreground'));
@@ -480,6 +483,44 @@ const voiceMod = await import('../js/voice.js');
   globalThis.speechSynthesis.speaking = true;
   voiceMod.speak('Turn left now');
   check('speak() cancels only when something is speaking', cancels === cancelsBefore + 1 && spoken.length === 3, `cancels=${cancels} spoken=${spoken.length}`);
+  // v0.6.1 audible confirmation: the confirmation replaces the silent
+  // warm-up — exactly one utterance, audible, naming the destination.
+  globalThis.speechSynthesis.speaking = false;
+  const nBeforeConfirm = spoken.length;
+  check('unlockVoice speaks the audible confirmation when voices exist', voiceMod.unlockVoice('Voice guidance on. Riding to East Coast Park Area C.') === true && spoken.length === nBeforeConfirm + 1 && spoken[spoken.length - 1].text === 'Voice guidance on. Riding to East Coast Park Area C.' && spoken[spoken.length - 1].volume === 1, `spoken=${spoken.length} last=${spoken[spoken.length - 1]?.text} vol=${spoken[spoken.length - 1]?.volume}`);
+  // Muted: the confirmation is never spoken.
+  globalThis.localStorage = { getItem: () => 'off', setItem: () => {} };
+  const nBeforeMute = spoken.length;
+  voiceMod.unlockVoice('Voice guidance on.');
+  check('muted voice speaks no confirmation', spoken.length === nBeforeMute, `spoken=${spoken.length}`);
+  check('speak() returns false when muted', voiceMod.speak('In 200 metres, turn left') === false && spoken.length === nBeforeMute, `spoken=${spoken.length}`);
+  delete globalThis.localStorage;
+  // Empty voices (iOS): nothing at tap time; the confirmation is spoken
+  // from the voiceschanged handler when voices arrive.
+  let deferredVoices = [];
+  let deferredListeners = [];
+  globalThis.speechSynthesis = {
+    speaking: false,
+    getVoices: () => deferredVoices,
+    speak: (u) => { spoken.push(u); },
+    cancel: () => { cancels++; },
+    addEventListener: (_type, fn) => { deferredListeners.push(fn); },
+  };
+  const nBeforeDeferred = spoken.length;
+  check('unlockVoice defers when no voices are loaded yet', voiceMod.unlockVoice('Voice guidance on.') === false && spoken.length === nBeforeDeferred && deferredListeners.length === 1, `spoken=${spoken.length} listeners=${deferredListeners.length}`);
+  deferredVoices = [{ name: 'Samantha (English (Singapore))' }];
+  deferredListeners[0]();
+  check('deferred confirmation is spoken when voices arrive', spoken.length === nBeforeDeferred + 1 && spoken[spoken.length - 1].text === 'Voice guidance on.', `spoken=${spoken.length} last=${spoken[spoken.length - 1]?.text}`);
+  // A turn prompt already speaking is never cut off for the confirmation.
+  deferredVoices = [];
+  deferredListeners = [];
+  voiceMod.unlockVoice('Voice guidance on. Riding to East Coast Park Area C.');
+  globalThis.speechSynthesis.speaking = true;
+  deferredVoices = [{ name: 'Samantha (English (Singapore))' }];
+  const nBeforeGuard = spoken.length;
+  deferredListeners[0]();
+  check('deferred confirmation never cuts off a speaking turn prompt', spoken.length === nBeforeGuard, `spoken=${spoken.length}`);
+  globalThis.speechSynthesis.speaking = false;
   delete globalThis.speechSynthesis;
   delete globalThis.SpeechSynthesisUtterance;
 }
@@ -598,7 +639,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.6.0', sw.includes('cycling-app-v0.6.0'));
+check('sw cache v0.6.1', sw.includes('cycling-app-v0.6.1'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
