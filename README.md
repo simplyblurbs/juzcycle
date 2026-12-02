@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.6.2)
+# Cycling App — Singapore (v0.6.3)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.6.2-blue)
+![Version](https://img.shields.io/badge/version-v0.6.3-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -135,6 +135,28 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.6.3 release notes
+
+- **Voice guidance: no more silent waiting for the voice list.**
+  The audible confirmation from v0.6.1 never played on the rider's
+  iPhone in Chrome — not on Start Ride, not even on the Voice
+  Guidance toggle. Cause: the confirmation only spoke once the
+  phone's voice list had loaded, and on that phone the list never
+  arrives, so the app waited forever and said nothing. Speaking is
+  now never gated on voices: the confirmation speaks at once
+  (silent prime first, audible text ~400 ms later), letting the
+  phone use its default voice. The voice list is only bookkeeping
+  now. The ride HUD is also honest about it: if no voices have
+  arrived 3 s after a confirmation was requested and the engine
+  was never observed speaking, it shows "Voice guidance is not
+  available on this device" instead of silently claiming voice
+  works. Static suite 374/0, browser harness 215/0, zero app
+  console errors — including a new empty-voices mode where the
+  voice list stays empty and the event never fires, and the
+  confirmation is still spoken. Headless tests stub speech, so
+  they prove the utterances are issued, not that a real phone
+  plays them — the rider's phone is still the final proof.
 
 ## v0.6.2 release notes
 
