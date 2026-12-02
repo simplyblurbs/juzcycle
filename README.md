@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.6.0)
+# Cycling App — Singapore (v0.6.1)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.6.0-blue)
+![Version](https://img.shields.io/badge/version-v0.6.1-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -135,6 +135,22 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.6.1 release notes
+
+- **Audible voice confirmation.** v0.6.0 warmed up speech with a
+  silent utterance, so tapping Start Ride produced no sound at all
+  and the rider could not tell whether voice worked until a turn
+  prompt that might never come. Now Start Ride speaks "Voice
+  guidance on. Riding to {destination}." out loud (or "Voice
+  guidance on." on a free ride), and switching the Voice Guidance
+  toggle on speaks "Voice guidance on." The confirmation IS the
+  warm-up — no silent utterance alongside it — and it is spoken
+  from the voices-changed handler when iOS has not loaded voices
+  yet. Mute is still respected, and a turn prompt arriving while
+  the confirmation plays still wins. Static suite 345/0, browser
+  harness 195/0, zero app console errors. Hearing it on a real
+  phone is still the rider's test.
 
 ## v0.6.0 release notes
 
