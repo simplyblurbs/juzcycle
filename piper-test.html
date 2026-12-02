@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JuzCycle Piper test — free natural voice</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 24px; line-height: 1.5; }
+  button { display: block; width: 100%; font-size: 19px; padding: 18px; margin: 14px 0; border-radius: 12px; }
+  #log { white-space: pre-wrap; background: #f2f2f2; padding: 12px; border-radius: 8px; min-height: 160px; }
+  .note { color: #555; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "onnxruntime-web": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/+esm",
+    "@jtsage/piper-tts-web": "https://cdn.jsdelivr.net/npm/@jtsage/piper-tts-web@1.2.0/dist/piper-tts-web.js"
+  }
+}
+</script>
+</head>
+<body>
+<h1>Piper test</h1>
+<p class="note">Free natural voice (Piper, runs on the phone itself — no server, no cost). First tap downloads about 90 MB of voice files, so use Wi-Fi and be patient; after that the voice is cached on the phone and later taps are fast. This is a test page only, not part of the app.</p>
+<p id="env">Loading…</p>
+<button id="btn-speak">Speak a turn prompt (Piper natural voice)</button>
+<pre id="log"></pre>
+<script type="module">
+import * as tts from "@jtsage/piper-tts-web";
+
+const logEl = document.getElementById('log');
+function log(msg) {
+  const t = new Date().toLocaleTimeString();
+  logEl.textContent += '[' + t + '] ' + msg + '\n';
+}
+window.addEventListener('error', (e) => log('PAGE ERROR: ' + e.message));
+
+document.getElementById('env').textContent =
+  'voice: en_GB-alba-medium (Piper) · crossOriginIsolated=' + window.crossOriginIsolated +
+  ' · CPU cores=' + navigator.hardwareConcurrency +
+  ' · deviceMemory=' + (navigator.deviceMemory || 'n/a') + ' GB · ' + navigator.userAgent;
+
+const PROMPT = 'Turn right in 200 metres onto Eastern Coastal Loop.';
+const VOICE_ID = 'en_GB-alba-medium';
+let session = null;
+let audioCtx = null;
+
+function unlockAudioSync() {
+  // Quick TTS iOS mitigation: unlock the media path synchronously in the tap,
+  // before any async work, or synthesis succeeds and nothing plays.
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!audioCtx) audioCtx = new AC();
+    if (audioCtx.state !== 'running') audioCtx.resume();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    gain.gain.value = 0; // silent
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + 0.1);
+  } catch (e) { log('unlock AudioContext failed: ' + e); }
+  try {
+    window.speechSynthesis.speak(new SpeechSynthesisUtterance(''));
+  } catch (e) { log('unlock speechSynthesis failed: ' + e); }
+}
+
+const lastPct = {};
+function onProgress({ url, total, loaded }) {
+  const name = url.split('/').pop();
+  const pct = total ? Math.floor((loaded / total) * 100) : 0;
+  const bucket = Math.floor(pct / 10) * 10;
+  if (lastPct[name] !== bucket) {
+    lastPct[name] = bucket;
+    log('download ' + name + ': ' + (loaded / 1048576).toFixed(1) + ' / ' + (total / 1048576).toFixed(1) + ' MB (' + pct + '%)');
+  }
+}
+
+document.getElementById('btn-speak').addEventListener('click', async () => {
+  const t0 = performance.now();
+  log('tapped — unlocking audio in the tap');
+  unlockAudioSync();
+  try {
+    if (!session) {
+      log('creating Piper session, voice ' + VOICE_ID + ' (first tap downloads ~90 MB)');
+      const reader = new tts.CachedFileReader({ progress: onProgress });
+      session = new tts.TtsSession({
+        voiceId: VOICE_ID,
+        fileReader: reader,
+        logger: (m) => log('lib: ' + m),
+      });
+      await session.waitReady;
+      log('engine + voice ready in ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s');
+    } else {
+      log('reusing cached session (voice already on the phone)');
+    }
+    const tSynth = performance.now();
+    log('synthesising: "' + PROMPT + '"');
+    const wav = await session.predict(PROMPT);
+    log('synthesis took ' + ((performance.now() - tSynth) / 1000).toFixed(2) + ' s, WAV ' + (wav.size / 1024).toFixed(0) + ' KB');
+    const tDec = performance.now();
+    const buf = await audioCtx.decodeAudioData(await wav.arrayBuffer());
+    const d = buf.getChannelData(0);
+    let peak = 0;
+    for (let i = 0; i < d.length; i += 10) { const v = Math.abs(d[i]); if (v > peak) peak = v; }
+    log('decoded ' + buf.duration.toFixed(2) + ' s, peak=' + peak.toFixed(3) + ' (0 = silent), playing now');
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf; src.connect(audioCtx.destination); src.start();
+    log('total from tap to playback: ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s');
+  } catch (e) {
+    log('FAILED: ' + (e && e.message ? e.message : e));
+  }
+});
+</script>
+</body>
+</html>
