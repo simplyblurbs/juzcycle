@@ -10,7 +10,7 @@ import { loadRegionData, searchIndex, layerStats, curatedRoutes, lineLengthKm, b
 import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm, turnByTurn, nearestPointOnRoute } from './router.js';
 import { getWeather, weatherPillText, rainAlertForRoute, uvWord, pm25Word, severityOf, SEVERITY_LABEL, cachedLabel } from './weather.js';
 import { trackToGpx, routeToGpx, download } from './gpx.js';
-import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking, speak, unlockVoice, voiceAvailable } from './voice.js';
+import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking, speak, unlockVoice, voiceAvailable, retryVoiceConfirmation } from './voice.js';
 import { createRerouteTracker, isAutoRerouteOn, setAutoRerouteOn } from './reroute.js';
 import { createCombinedAddressSearch, dedupeAgainstLocal, pickTypedMatch, ADDRESS_MIN_CHARS, ADDRESS_DEBOUNCE_MS } from './address.js';
 
@@ -1028,8 +1028,13 @@ function bindVoiceToggle(btn) {
     if (isVoiceOn()) {
       // v0.6.1: switching voice on speaks an audible confirmation, so
       // the rider hears at once that voice works without starting a
-      // ride. unlockVoice() defers to voiceschanged when no voices are
-      // loaded yet, and speaks nothing when speech is unavailable.
+      // ride. v0.6.3: speaking is never gated on voices — on Juz's
+      // iPhone in Chrome getVoices() stays empty and voiceschanged
+      // never fires, so the old gate made the toggle silent too.
+      // The confirmation is primed first with a sacrificial silent
+      // utterance (iOS swallows the first speak() after a gesture)
+      // and follows ~400 ms later. Speaks nothing when speech is
+      // unavailable.
       unlockVoice('Voice guidance on.');
       toast('Voice guidance on — spoken turn-by-turn while riding');
     } else {
@@ -1113,6 +1118,11 @@ function noteRideFix(pos, accM) {
   state.ride.lastFixAt = Date.now();
   state.ride.gpsError = null;
   noteGpsFix(pos);
+  // Second chance for the Start Ride voice confirmation (v0.6.3): if
+  // it still has not played — voices arrived late, or the fix landed
+  // inside the 400 ms prime delay — speak it now, once. No-op when it
+  // already played or was never requested.
+  retryVoiceConfirmation();
   setUserDot(pos, accM);
   updateGpsState();
   zoomToRider(pos);
@@ -1199,14 +1209,19 @@ function startRide(route) {
   // heading at all. Fire and forget: the ride must not wait on it.
   requestMotionPermission();
   state.headingUp = true;
-  // Voice confirmation (v0.6.1): a user gesture is the only reliable
-  // moment to warm up the phone's speech engine — iOS Safari can
-  // swallow the first speak() otherwise, and voices load only after a
-  // gesture. The confirmation IS the warm-up (no silent utterance
-  // alongside it): the rider hears at once that voice works, naming
-  // the destination on a planned ride. A free ride has no destination.
-  // v0.6.0 only warmed up silently, so tapping Start Ride produced no
-  // sound at all and the rider could not tell voice worked.
+  // Voice confirmation (v0.6.1, primed in v0.6.3): a user gesture is
+  // the only reliable moment to warm up the phone's speech engine —
+  // iOS Safari can swallow the first speak() otherwise. v0.6.1 made
+  // the confirmation itself the warm-up and Juz's iPhone heard
+  // nothing; v0.6.3 primes with a sacrificial silent utterance first
+  // and speaks the audible confirmation ~400 ms later, naming the
+  // destination on a planned ride. A free ride has no destination.
+  // v0.6.3 also stopped gating speech on voices: on Juz's iPhone in
+  // Chrome getVoices() stays empty and voiceschanged never fires, so
+  // the confirmation waited forever. Speaking now never waits for
+  // voices — the engine uses its default voice. v0.6.0 only warmed
+  // up silently, so tapping Start Ride produced no sound at all and
+  // the rider could not tell voice worked.
   if (isVoiceOn()) {
     const destName = route && state.destination ? state.destination.name : null;
     unlockVoice(destName ? `Voice guidance on. Riding to ${destName}.` : 'Voice guidance on.');
@@ -1376,9 +1391,21 @@ function renderRecordView() {
   };
   $('#finish-ride').onclick = finishRide;
 }
+// Voice availability can flip after Start Ride (v0.6.3): if no voices
+// arrive within a few seconds of the confirmation, the module marks
+// voice unavailable — sync the HUD note every second so the rider sees
+// it instead of a silent failure. Hides again if voice is later
+// confirmed working (an utterance observed playing, or voices arrive).
+function syncVoiceNote() {
+  const note = $('#voice-note');
+  if (!note || !state.ride) return;
+  note.hidden = voiceAvailable();
+}
+
 function tickRide() {
   if (!state.ride) return;
   updateGpsState(); // live fix age / GPS-lost line, every second (v0.6.0)
+  syncVoiceNote(); // live voice-availability line (v0.6.3)
   const elapsed = Date.now() - state.ride.start - state.ride.pausedMs;
   const s = Math.floor(elapsed / 1000);
   const t = $('#ride-time');
@@ -1663,7 +1690,7 @@ function aboutHtml() {
   const s = state.stats;
   const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
   return `<dl class="sheet-list">
-    <dt>Cycling App v0.6.2 — Singapore</dt>
+    <dt>Cycling App v0.6.3 — Singapore</dt>
     <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording, Singapore address search. No accounts, no tracking. Address search goes through a small proxy (OneMap) only when configured — otherwise it is keyless Photon — and typed searches carry no identity either way.</dd>
     <dt>Data (live counts)</dt>
     <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
@@ -1818,6 +1845,6 @@ async function boot() {
   }
   window.addEventListener('resize', () => { if (window.innerWidth > 560) setLayersOpen(true); });
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.6.2', map };
+  window.__cyclingApp = { state, region, version: '0.6.3', map };
 }
 document.addEventListener('DOMContentLoaded', boot);

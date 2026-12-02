@@ -38,83 +38,208 @@ export function speak(text) {
     u.lang = 'en-SG';
     u.rate = 1;
     speechSynthesis.speak(u);
+    armHeardProbe();
     return true;
   } catch { return false; }
 }
 export function stopSpeaking() {
+  // A pending confirmation is silenced too: pausing or finishing a
+  // ride must never let "Voice guidance on" speak afterwards.
+  cancelPendingConfirm();
   try { if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel(); } catch { /* no speech */ }
 }
 
-// Voice availability (v0.6.0) + audible confirmation (v0.6.1): the app
-// used to assume speech worked and fail silently on a phone where it
-// did not. unlockVoice() is called from the Start Ride tap — a user
-// gesture, the only moment iOS Safari reliably lets speech warm up.
-// voiceState is the HUD's source of truth: `available` is false only
-// when the API itself is missing; an empty voice list at unlock time
-// just means voices have not loaded yet.
+// Voice availability (v0.6.0) + audible confirmation (v0.6.1, primed
+// in v0.6.3): the app used to assume speech worked and fail silently
+// on a phone where it did not. unlockVoice() is called from the Start
+// Ride tap — a user gesture, the only moment iOS Safari reliably lets
+// speech warm up. voiceState is the HUD's source of truth.
+// `available` is false when the speech API itself is missing, or when
+// no voices have arrived a reasonable time after a confirmation was
+// requested (v0.6.3) — it is never left claiming voice works when
+// nothing has ever been heard. `heard` means an utterance was actually
+// observed playing.
 //
-// v0.6.1: the confirmation text IS the warm-up — when the caller passes
-// one, it is spoken audibly instead of the silent utterance, so the
-// rider hears at once that voice works. No silent warm-up is spoken
-// alongside it. When no text is passed the old silent warm-up runs.
-export const voiceState = { available: true, unlocked: false, voices: 0 };
+// v0.6.3: speaking is NEVER gated on voices. speechSynthesis.speak()
+// uses the default voice when none is set, so there is nothing to wait
+// for — on Juz's iPhone in Chrome getVoices() stays empty and
+// voiceschanged never fires, and gating on voices meant the
+// confirmation waited forever, for the toggle and for Start Ride.
+// voiceschanged now only updates the bookkeeping count
+// (voiceState.voices). The silent prime (first-utterance swallow)
+// stays as a secondary measure, also ungated.
+export const voiceState = { available: true, unlocked: false, voices: 0, heard: false };
 export function voiceAvailable() { return voiceState.available; }
-export function unlockVoice(confirmText) {
-  if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') {
-    voiceState.available = false;
-    return false;
-  }
-  const loadVoices = () => (typeof speechSynthesis.getVoices === 'function' ? speechSynthesis.getVoices() : []);
-  const voices = loadVoices();
-  voiceState.voices = voices.length;
-  if (voices.length > 0) {
-    voiceState.available = true;
-    if (confirmText) {
-      // Audible confirmation doubles as the warm-up.
-      if (speak(confirmText)) voiceState.unlocked = true;
-    } else {
-      warmUp();
-    }
-    return true;
-  }
-  // iOS returns [] until the voiceschanged event fires: wait for it,
-  // then speak the confirmation (or warm up silently if none was
-  // given). Prompts still go through speak() meanwhile — they may be
-  // silent until voices arrive, but they are not lost.
-  if (typeof speechSynthesis.addEventListener === 'function') {
-    const onVoices = () => {
-      const v = loadVoices();
-      voiceState.voices = v.length;
-      if (v.length === 0) {
-        // Still no voices — wait for the next voiceschanged.
-        speechSynthesis.addEventListener('voiceschanged', onVoices, { once: true });
+
+// Delay between the sacrificial silent prime and the audible
+// confirmation: long enough for the engine to unlock, short enough
+// that the rider still connects the words to the tap.
+export const CONFIRM_DELAY_MS = 400;
+// How long to wait for voices after a confirmation was requested
+// before admitting voice may be unavailable (v0.6.3).
+export const VOICE_CHECK_DELAY_MS = 3000;
+let pendingConfirm = null; // confirmation text not yet spoken, if any
+let confirmTimer = null;
+let primePlaying = false; // true while the silent prime may be the utterance speaking
+let voicesCheckTimer = null;
+let voicesListenerArmed = false;
+let heardProbeTimer = null;
+let heardProbesDone = 0;
+
+function cancelPendingConfirm() {
+  if (confirmTimer != null) { clearTimeout(confirmTimer); confirmTimer = null; }
+  pendingConfirm = null;
+}
+
+function refreshVoiceCount() {
+  try {
+    voiceState.voices = typeof speechSynthesis.getVoices === 'function' ? speechSynthesis.getVoices().length : 0;
+  } catch { voiceState.voices = 0; }
+}
+
+// voiceschanged is bookkeeping only (v0.6.3): it updates the voice
+// count and clears a "no voices" doubt if voices do arrive — it never
+// gates speaking. Registered once per page.
+function armVoicesListener() {
+  if (voicesListenerArmed) return;
+  if (typeof speechSynthesis === 'undefined' || typeof speechSynthesis.addEventListener !== 'function') return;
+  voicesListenerArmed = true;
+  speechSynthesis.addEventListener('voiceschanged', () => {
+    try {
+      refreshVoiceCount();
+      if (voiceState.voices > 0) voiceState.available = true;
+    } catch { /* ignore */ }
+  });
+}
+
+// If no voices have arrived a reasonable time after a confirmation was
+// requested — and the engine was never observed speaking — stop
+// claiming voice works. The ride HUD syncs the "voice unavailable"
+// note from voiceAvailable() every second.
+function armVoicesCheck() {
+  if (voicesCheckTimer != null) clearTimeout(voicesCheckTimer);
+  voicesCheckTimer = setTimeout(() => {
+    voicesCheckTimer = null;
+    try {
+      if (typeof speechSynthesis === 'undefined') return;
+      if (voiceState.heard) return; // engine was observed speaking — voice works
+      refreshVoiceCount();
+      if (voiceState.voices === 0) voiceState.available = false;
+    } catch { /* never break the ride */ }
+  }, VOICE_CHECK_DELAY_MS);
+}
+
+// Watch for an utterance actually playing (v0.6.3): the only evidence
+// that voice really works on a phone. Armed after every successful
+// speak(); one chain at a time, two looks at most. Observing speech
+// also restores availability if it was doubted.
+function armHeardProbe() {
+  if (voiceState.heard || heardProbeTimer != null) return;
+  heardProbesDone = 0;
+  const probe = () => {
+    heardProbeTimer = null;
+    try {
+      if (typeof speechSynthesis !== 'undefined' && (speechSynthesis.speaking || speechSynthesis.pending)) {
+        voiceState.heard = true;
+        voiceState.available = true;
         return;
       }
-      voiceState.available = true;
-      if (confirmText) {
-        // If a turn prompt is already speaking, voice demonstrably
-        // works — do not cut it off to repeat the confirmation.
-        if (speechSynthesis.speaking) voiceState.unlocked = true;
-        else if (speak(confirmText)) voiceState.unlocked = true;
-      } else {
-        warmUp();
-      }
-    };
-    speechSynthesis.addEventListener('voiceschanged', onVoices, { once: true });
-  }
-  return false;
+    } catch { /* ignore */ }
+    // One more look a little later: a just-started utterance may not
+    // have registered as speaking yet.
+    if (++heardProbesDone < 2) heardProbeTimer = setTimeout(probe, 900);
+  };
+  heardProbeTimer = setTimeout(probe, 600);
 }
-// A short silent utterance: warms the speech engine so the first real
-// prompt is not swallowed, without the rider hearing a test phrase.
-function warmUp() {
+
+// A short silent utterance: the sacrificial first speak() after a
+// user gesture, which iOS may swallow. Never breaks the ride if it
+// fails. Does not mark the engine unlocked — only the confirmation
+// (or a prompt already speaking) proves voice actually works.
+function speakSilent() {
+  if (!isVoiceOn()) return false;
   try {
     const u = new SpeechSynthesisUtterance('Voice guidance on');
     u.lang = 'en-SG';
     u.volume = 0;
     u.rate = 1;
+    primePlaying = true;
+    u.onend = () => { primePlaying = false; };
+    u.onerror = () => { primePlaying = false; };
     speechSynthesis.speak(u);
-    voiceState.unlocked = true;
-  } catch { /* warm-up failure must never break the ride */ }
+    armHeardProbe();
+    return true;
+  } catch { primePlaying = false; return false; }
+}
+
+// Speak the pending confirmation now, if there is one. Returns true
+// when it was spoken. If something is speaking and it is not the
+// sacrificial prime, it is a turn prompt — voice demonstrably works,
+// so the confirmation is skipped rather than cutting the prompt off.
+function playPendingConfirm() {
+  const text = pendingConfirm;
+  pendingConfirm = null;
+  if (!text) return false;
+  if (!isVoiceOn()) return false;
+  if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') return false;
+  if (speechSynthesis.speaking && !primePlaying) { voiceState.unlocked = true; voiceState.heard = true; return false; }
+  if (speak(text)) { voiceState.unlocked = true; return true; }
+  return false;
+}
+
+// Sacrificial silent prime first, audible confirmation ~400 ms later.
+// A newer call supersedes any confirmation still pending.
+function primeThenConfirm(text) {
+  cancelPendingConfirm();
+  pendingConfirm = text;
+  speakSilent();
+  confirmTimer = setTimeout(() => {
+    confirmTimer = null;
+    playPendingConfirm();
+  }, CONFIRM_DELAY_MS);
+}
+
+// Second chance for the confirmation (v0.6.3): if it still has not
+// played when a GPS fix arrives — the fix landed inside the 400 ms
+// window — speak it now instead of waiting. At most one playback: the
+// pending text is cleared as soon as it is spoken (or skipped for a
+// speaking prompt). Never gated on voices (v0.6.3): speaking does not
+// wait for getVoices(). Returns true when the confirmation was spoken.
+export function retryVoiceConfirmation() {
+  if (!pendingConfirm) return false;
+  if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') return false;
+  if (confirmTimer != null) { clearTimeout(confirmTimer); confirmTimer = null; }
+  return playPendingConfirm();
+}
+
+export function unlockVoice(confirmText) {
+  if (!isVoiceOn()) return false;
+  if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') {
+    voiceState.available = false;
+    return false;
+  }
+  // v0.6.3: speaking is never gated on voices (see the header note).
+  // The confirmation is spoken at once — prime first, then the
+  // audible text ~400 ms later — whether or not getVoices() has
+  // returned anything yet. A new request re-proves voice from scratch
+  // and restarts the voices-arrival window.
+  voiceState.available = true;
+  voiceState.heard = false;
+  refreshVoiceCount();
+  armVoicesListener();
+  armVoicesCheck();
+  if (confirmText) {
+    primeThenConfirm(confirmText);
+  } else {
+    warmUp();
+  }
+  return true;
+}
+// A short silent utterance: warms the speech engine so the first real
+// prompt is not swallowed, without the rider hearing a test phrase.
+// Used only when no audible confirmation was requested.
+function warmUp() {
+  if (speakSilent()) voiceState.unlocked = true;
 }
 
 // Prompt distances (metres before the turn), Google Maps / Waze style:
