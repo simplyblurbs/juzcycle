@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.9.1)
+# Cycling App — Singapore (v0.9.2)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.9.1-blue)
+![Version](https://img.shields.io/badge/version-v0.9.2-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -138,6 +138,35 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.9.2 release notes
+
+- **Six animal shape routes, traced by us.** Star/Heart/Butterfly are
+  gone — Juz did not like them; they did not read as the shapes they
+  were named. In their place: Rabbit (42.3 km, two ears, paws),
+  Crocodile (39.4 km, pointed snout), T-Rex (125.7 km, three legs),
+  Godzilla (87.6 km, toothed jaw, tail to Clementi), Seahorse
+  (16.3 km, tail curled in a spiral) and Pig (25.4 km, two legs, ear).
+  Each outline was traced from visual reference descriptions only and
+  built as our own waypoint chain on the real road network (Safest
+  legs) — no CycleSG GeoJSON was copied (their repo is GPL-3.0;
+  JuzCycle is MIT). Every outline was validated with ASCII plots and
+  per-animal feature checks before shipping.
+- **Theme rows no longer look disabled.** All shape and interest theme
+  rows were rendering dimmed (45% opacity) unless highlighted, so
+  they looked greyed out. Theme rows are actions ("tap to ride"), not
+  layer toggles, so they now render at full opacity always; the
+  highlighted ride shows a distinct selected background instead.
+  Layer-toggle rows (All Paths, loops, Network) keep dim-when-off.
+- **Panel header is now "Map & Routes".** The old "MAP LAYERS 7 loops"
+  header only counted the loops while the panel holds loops + network
+  layers + theme routes, so the count was misleading. The count is
+  gone; the panel is named for what it holds.
+- **Framed routes clear the bottom sheet.** Framing a route used a
+  uniform 60 px padding, so the route's southern edge sat behind the
+  peek dock — the Seahorse's spiral and the Pig's legs were hidden.
+  The bottom padding is now the live dock height, so a framed route
+  is always fully visible above the sheet.
 
 ## v0.9.1 release notes
 
