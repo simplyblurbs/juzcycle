@@ -20,6 +20,14 @@ catch { console.log('SKIP  Playwright not installed — browser check not run (n
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.dirname(here);
+// The expected app version is read from sw.js (cache name) so the suite
+// never pins a stale version again — v0.9.2 caught the harness still
+// asserting the previous version in four places while the app correctly
+// ran 0.9.2.
+// NEXT_VERSION is the simulated "new release" for the update-pill test.
+const swText = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
+const EXPECTED_VERSION = (swText.match(/cycling-app-v([\d.]+)/) || [])[1] || '';
+const NEXT_VERSION = EXPECTED_VERSION.replace(/(\d+)$/, (n) => String(Number(n) + 1));
 const home = process.env.HOME || '';
 const defaultChrome = path.join(home, '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome');
 const CHROME = process.env.PLAYWRIGHT_CHROMIUM_PATH || (fs.existsSync(defaultChrome) ? defaultChrome : undefined);
@@ -366,7 +374,7 @@ try {
       };
     });
     console.log(`\n[${label} ${w}x${h}]`, JSON.stringify(state, null, 2));
-    ok(label, 'app booted v0.9.1', state?.version === '0.9.1');
+    ok(label, 'app booted v' + EXPECTED_VERSION, state?.version === EXPECTED_VERSION);
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);
@@ -377,7 +385,7 @@ try {
     ok(label, 'bottom sheet peek', state?.sheet === 'peek');
     ok(label, '6 top icons present', (state?.topIcons || []).length === 6, `icons=${JSON.stringify(state?.topIcons)}`);
     ok(label, 'theme toggle is icon-only (no text label)', state?.themeBtnText === '', `text=${JSON.stringify(state?.themeBtnText)}`);
-    ok(label, 'Layers panel rows (30: master + 7 loops + 6 network + 16 theme)', state?.layerRows === 30, `rows=${state?.layerRows}`);
+    ok(label, 'Layers panel rows (33: master + 7 loops + 6 network + 19 theme)', state?.layerRows === 33, `rows=${state?.layerRows}`);
     ok(label, 'Plan a ride is the primary button on first paint', state?.planBtn);
     ok(label, 'Record a ride link present', state?.recordBtn);
     ok(label, 'weather card present in sheet', state?.wxCard);
@@ -980,7 +988,7 @@ try {
       return { version: exposed ? t.includes('v' + exposed) : false, shown: (t.match(/v[0-9.]+/) || [''])[0], exposed, osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
     });
     ok(label, 'About sheet opens with version', about.version, `shown=${about.shown} exposed=${about.exposed}`);
-    ok(label, 'About sheet version equals exposed version', about.shown === 'v' + about.exposed && about.exposed === '0.9.1', `shown=${about.shown} exposed=${about.exposed}`);
+    ok(label, 'About sheet version equals exposed version', about.shown === 'v' + about.exposed && about.exposed === EXPECTED_VERSION, `shown=${about.shown} exposed=${about.exposed}`);
     ok(label, 'About sheet carries the full credits', about.osm && about.ofm && about.sgd, JSON.stringify(about));
     await page.click('#feedback-btn');
     await page.waitForTimeout(600);
@@ -995,16 +1003,16 @@ try {
       const pillHidden = () => page.evaluate(() => { const p = document.querySelector('#updatePill'); return !p || p.hidden; });
       ok(label, 'no update pill on first install', await pillHidden());
       // Simulate a new version: the pill reads the version from sw.js,
-      // so serve a v0.9.2 copy for that fetch only.
-      const swV2 = fs.readFileSync(path.join(root, 'sw.js'), 'utf8').replace('cycling-app-v0.9.1', 'cycling-app-v0.9.2');
+      // so serve a NEXT_VERSION copy for that fetch only.
+      const swV2 = swText.replace(`cycling-app-v${EXPECTED_VERSION}`, `cycling-app-v${NEXT_VERSION}`);
       await page.route('**/sw.js', (route) => route.fulfill({ contentType: 'text/javascript', body: swV2 }));
       await page.evaluate(() => { window.__swFake.setController({}); window.__swFake.triggerUpdate(); });
       await page.waitForFunction(() => { const p = document.querySelector('#updatePill'); return p && !p.hidden; }, { timeout: 15000 });
-      await page.waitForFunction(() => document.querySelector('#updatePillText')?.textContent.includes('v0.9.2'), { timeout: 10000 });
+      await page.waitForFunction((v) => document.querySelector('#updatePillText')?.textContent.includes(v), 'v' + NEXT_VERSION, { timeout: 10000 });
       const pillText = await page.evaluate(() => document.querySelector('#updatePillText')?.textContent || '');
       const pillShown = await page.evaluate(() => { const p = document.querySelector('#updatePill'); return p && !p.hidden; });
       ok(label, 'update pill appears when a worker is waiting', pillShown);
-      ok(label, 'update pill names the new version', pillText.includes('Map updated to v0.9.2'), `text=${JSON.stringify(pillText)}`);
+      ok(label, 'update pill names the new version', pillText.includes('Map updated to v' + NEXT_VERSION), `text=${JSON.stringify(pillText)}`);
       await page.click('#updatePill');
       const posted = await page.evaluate(() => window.__swFake.postedMessages.slice());
       ok(label, 'tapping the pill posts SKIP_WAITING', posted.some((m) => m?.type === 'SKIP_WAITING' || m === 'SKIP_WAITING'), JSON.stringify(posted));
@@ -1013,7 +1021,7 @@ try {
       await reloadPromise;
       await page.waitForTimeout(4000);
       const afterReload = await page.evaluate(() => ({ booted: !!window.__cyclingApp, version: window.__cyclingApp?.version, pillHidden: document.querySelector('#updatePill')?.hidden !== false }));
-      ok(label, 'controllerchange reloads the app', afterReload.booted && afterReload.version === '0.9.1', JSON.stringify(afterReload));
+      ok(label, 'controllerchange reloads the app', afterReload.booted && afterReload.version === EXPECTED_VERSION, JSON.stringify(afterReload));
       ok(label, 'no update pill after the reload', afterReload.pillHidden, JSON.stringify(afterReload));
       await page.unroute('**/sw.js');
       // Suppression: start a ride, then trigger another update — the
@@ -1923,7 +1931,7 @@ try {
     // Wait for the background loop-ride precompute (one loop per tick),
     // then the theme-ride precompute (one theme per tick after the loops).
     await page.waitForFunction(() => (window.__cyclingApp?.state?.loopRideKm?.['Eastern Coastal Loop'] || 0) > 0, { timeout: 30000 }).catch(() => {});
-    await page.waitForFunction(() => (window.__cyclingApp?.state?.funRides?.find((r) => r.id === 'shape-star')?.km || 0) > 0, { timeout: 60000 }).catch(() => {});
+    await page.waitForFunction(() => (window.__cyclingApp?.state?.funRides?.find((r) => r.id === 'shape-rabbit')?.km || 0) > 0, { timeout: 60000 }).catch(() => {});
     const openLayers = async () => {
       const isOpen = await page.evaluate(() => document.querySelector('#layers-panel').dataset.open === 'true');
       if (!isOpen) { await page.click('#layers-head'); await page.waitForTimeout(400); }
@@ -1949,21 +1957,47 @@ try {
       hasStart: !!document.querySelector('#start-ride'),
     }));
     // Panel: honest loop km (not the duplicate-inflated 92 km) + the
-    // Theme routes group with 16 genuine theme rides, grouped.
+    // Theme routes group with 19 genuine theme rides, grouped.
     await openLayers();
     const panel = await page.evaluate(() => ({
       loopFact: document.querySelector('.layer-row[data-row="loop:Eastern Coastal Loop"] .layer-fact')?.textContent || '',
       themeGroup: [...document.querySelectorAll('.layers-group')].map((g) => g.textContent),
-      themeRows: [...document.querySelectorAll('.layer-row[data-row^="fun:"]')].map((r) => ({ id: r.dataset.row, fact: r.querySelector('.layer-fact')?.textContent || '' })),
+      themeRows: [...document.querySelectorAll('.layer-row[data-row^="fun:"]')].map((r) => ({ id: r.dataset.row, fact: r.querySelector('.layer-fact')?.textContent || '', off: r.classList.contains('off'), selected: r.classList.contains('selected') })),
+      themeNameOpacity: getComputedStyle(document.querySelector('.layer-row[data-row^="fun:"] .layer-name') || document.body).opacity,
+      themeSwatchOpacity: getComputedStyle(document.querySelector('.layer-row[data-row^="fun:"] .swatch') || document.body).opacity,
       loopFacts: [...document.querySelectorAll('.layer-row[data-row^="loop:"]')].map((r) => r.querySelector('.layer-fact')?.textContent || ''),
     }));
     console.log('\n[loop-rides panel]', JSON.stringify(panel));
     ok(label, 'loop panel shows the honest ride km (~45 km, not the inflated 92 km)', /4[0-9]\.\d km/.test(panel.loopFact) && !panel.loopFact.includes('92'), panel.loopFact);
     ok(label, 'Theme routes group exists (not "Fun rides")', panel.themeGroup.includes('Theme routes') && !panel.themeGroup.includes('Fun rides'), JSON.stringify(panel.themeGroup));
-    ok(label, '16 theme rides, grouped Shape routes then Interest themes', panel.themeRows.length === 16 && panel.themeGroup.includes('Shape routes') && panel.themeGroup.includes('Interest themes'), JSON.stringify(panel.themeRows.map((r) => r.id)));
-    ok(label, 'shape routes come first in the Theme routes group', panel.themeRows.slice(0, 3).every((r) => r.id.startsWith('fun:shape-')) && panel.themeRows.slice(3).every((r) => !r.id.startsWith('fun:shape-')), JSON.stringify(panel.themeRows.map((r) => r.id)));
+    ok(label, '19 theme rides, grouped Shape routes then Interest themes', panel.themeRows.length === 19 && panel.themeGroup.includes('Shape routes') && panel.themeGroup.includes('Interest themes'), JSON.stringify(panel.themeRows.map((r) => r.id)));
+    ok(label, 'shape routes come first in the Theme routes group', panel.themeRows.slice(0, 6).every((r) => r.id.startsWith('fun:shape-')) && panel.themeRows.slice(6).every((r) => !r.id.startsWith('fun:shape-')), JSON.stringify(panel.themeRows.map((r) => r.id)));
     ok(label, 'no fake theme labels on loop rows (Coastal/City/Nature/West/Heritage)', panel.loopFacts.every((f) => !/Coastal|City|Nature|West|Heritage/.test(f)), JSON.stringify(panel.loopFacts));
-    ok(label, 'theme rows show their honest km once precomputed (Star ~44 km)', panel.themeRows.some((r) => r.id === 'fun:shape-star' && /44\.\d km/.test(r.fact)), JSON.stringify(panel.themeRows));
+    ok(label, 'theme rows show their honest km once precomputed (Rabbit ~42 km)', panel.themeRows.some((r) => r.id === 'fun:shape-rabbit' && /4[0-9]\.\d km/.test(r.fact)), JSON.stringify(panel.themeRows));
+    // v0.9.2 (Juz, screenshot): theme rows looked greyed out/disabled
+    // because every row carried the 'off' class unless highlighted.
+    // No theme row may carry 'off', and the name + swatch render at
+    // full opacity — the highlighted ride shows 'selected' instead.
+    ok(label, 'no theme row carries the off class (none greyed out)', panel.themeRows.every((r) => !r.off), JSON.stringify(panel.themeRows.filter((r) => r.off)));
+    ok(label, 'theme row name + swatch render at full opacity', panel.themeNameOpacity === '1' && panel.themeSwatchOpacity === '1', `name=${panel.themeNameOpacity} swatch=${panel.themeSwatchOpacity}`);
+    // v0.9.2: framing a route hid its southern edge behind the peek
+    // dock (Seahorse spiral, Pig legs). The frame must clear the sheet
+    // — the Seahorse is the hardest case (its spiral is its south edge).
+    await page.click('.layer-row[data-row="fun:shape-seahorse"] .layer-frame');
+    await page.waitForTimeout(1500);
+    const framed = await page.evaluate(() => {
+      const ride = window.__cyclingApp?.state?.funRides?.find((r) => r.id === 'shape-seahorse');
+      const map = window.__cyclingApp?.map;
+      const sheetTop = document.querySelector('#sheet')?.getBoundingClientRect().top ?? window.innerHeight;
+      const pts = (ride?.previewCoords || []).map((c) => map.project(c));
+      const maxY = Math.max(...pts.map((p) => p.y));
+      return { maxY: Math.round(maxY), sheetTop: Math.round(sheetTop), clears: maxY < sheetTop - 10 };
+    });
+    console.log('\n[loop-rides framed-seahorse]', JSON.stringify(framed));
+    ok(label, 'framed Seahorse clears the bottom sheet (spiral visible)', framed.clears, JSON.stringify(framed));
+    // Framing closes the panel on a phone-width viewport (frameIt calls
+    // setLayersOpen(false) at <=560 px) — reopen it for the row taps.
+    await openLayers();
     // 1. Loop-row tap -> Plan view with ONE Loop ride card (40-50 km).
     await page.click('.layer-row[data-row="loop:Eastern Coastal Loop"] .layer-main');
     await page.waitForTimeout(2500);
@@ -1996,7 +2030,7 @@ try {
     ok(label, 'Nearby rack tap routes to that rack (3 profiles)', rackPlan.cards.length === 3 && /bike rack/i.test(rackPlan.heading), JSON.stringify({ heading: rackPlan.heading, cards: rackPlan.cards.length }));
     await closePlan();
     // 4. Every theme-ride row rides (v0.9.0): one tap opens the Plan
-    // view — a single Theme ride card for the 15 themed rides (in the
+    // view — a single Theme ride card for the 18 themed rides (in the
     // measured distance range, with turn-by-turn), three profiles for
     // the Rail Corridor (nearer end). The static ranges are ride-only,
     // so park the rider at each ride's first stop before tapping —
@@ -2032,7 +2066,7 @@ try {
         return u && Math.abs(u[0] - want[0]) < 0.0005 && Math.abs(u[1] - want[1]) < 0.0005;
       }, lngLat, { timeout: 8000 }).catch(() => {});
     };
-    const expectedKm = { 'shape-star': [40, 50], 'shape-heart': [40, 50], 'shape-butterfly': [40, 50], 'heritage-trail': [8, 14], 'hawker-trail': [10, 18], 'parks-tour': [22, 32], 'coastal-ride': [32, 42], 'sunset-ride': [7, 13], 'reservoirs-loop': [24, 34], 'marina-icons': [4, 9], 'street-art-trail': [4, 8], 'city-lights': [10, 17], 'family-easy': [18, 27], 'wwii-history': [70, 90], 'river-trail': [5, 9] };
+    const expectedKm = { 'shape-rabbit': [38, 47], 'shape-crocodile': [35, 44], 'shape-trex': [115, 137], 'shape-godzilla': [80, 96], 'shape-seahorse': [14, 19], 'shape-pig': [22, 29], 'heritage-trail': [8, 14], 'hawker-trail': [10, 18], 'parks-tour': [22, 32], 'coastal-ride': [32, 42], 'sunset-ride': [7, 13], 'reservoirs-loop': [24, 34], 'marina-icons': [4, 9], 'street-art-trail': [4, 8], 'city-lights': [10, 17], 'family-easy': [18, 27], 'wwii-history': [70, 90], 'river-trail': [5, 9] };
     const themeResults = [];
     for (const id of [...Object.keys(expectedKm), 'fun-rail-corridor']) {
       if (id === 'fun-rail-corridor') {
@@ -2142,7 +2176,7 @@ try {
       bounds: window.__cyclingApp?.map?.getBounds?.()?.toArray?.(),
     }));
     console.log('\n[basemap-fallback]', JSON.stringify(st));
-    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.9.1' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
+    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === EXPECTED_VERSION && st.canvas && st.styleLoaded === true, JSON.stringify(st));
     ok('basemap-fallback', 'fallback style is CARTO', (st.styleName || '').includes('Protomaps'), `style=${st.styleName}`);
     ok('basemap-fallback', 'app layers re-added after fallback', st.hasPcn);
     ok('basemap-fallback', 'island still fits after fallback', (st.zoom || 0) >= 8.5 && (st.zoom || 0) <= 10.5, `zoom=${st.zoom}`);

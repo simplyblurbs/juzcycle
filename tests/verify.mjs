@@ -353,11 +353,16 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.9.1', appVersion === '0.9.1', `appVersion=${appVersion}`);
+  check('displayed version is 0.9.2', appVersion === '0.9.2', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
   check('no hardcoded stale version in the UI', !app.includes("version: '0.8.0'") && !app.includes('Cycling App v0.8.0'));
+  // v0.9.2 — the harness pinned '0.9.1' in four checks while the app
+  // correctly ran 0.9.2, so the harness run failed 7 checks on a good
+  // build. The harness now derives its expected version from sw.js; no
+  // quoted old-version literal may remain in it.
+  check('harness pins no stale version literal', !read('tests/verify-browser.mjs').includes("'0.9.1'"));
 }
 
 // v0.9.1 — update pill (Juz approved 2026-12-03): the server can serve
@@ -420,21 +425,26 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   // carries its routeDef (kind/profile/waypoints); the corridor has
   // none and keeps its nearer-end path.
   const rides = curatedRoutes(data);
-  check('THEME_RIDES = 15 themed rides (3 shapes + 12 interest)', THEME_RIDES.length === 15 && THEME_RIDES.filter((t) => t.group === 'Shape routes').length === 3 && THEME_RIDES.filter((t) => t.group === 'Interest themes').length === 12, THEME_RIDES.map((t) => t.id).join(', '));
-  check('curated rides = 15 themes + Rail Corridor, all with a theme', rides.length === 16 && rides.every((r) => typeof r.theme === 'string' && r.theme.length > 0), rides.map((r) => `${r.id}:${r.theme}`).join(', '));
+  check('THEME_RIDES = 18 themed rides (6 animal shapes + 12 interest)', THEME_RIDES.length === 18 && THEME_RIDES.filter((t) => t.group === 'Shape routes').length === 6 && THEME_RIDES.filter((t) => t.group === 'Interest themes').length === 12, THEME_RIDES.map((t) => t.id).join(', '));
+  check('curated rides = 18 themes + Rail Corridor, all with a theme', rides.length === 19 && rides.every((r) => typeof r.theme === 'string' && r.theme.length > 0), rides.map((r) => `${r.id}:${r.theme}`).join(', '));
   check('no curated ride is a relabelled loop (no loopName anywhere)', rides.every((r) => r.loopName === undefined));
-  check('every theme ride carries its routeDef (kind/profile/waypoints)', rides.filter((r) => r.routeDef).length === 15 && rides.every((r) => !r.routeDef || (['circuit', 'linear'].includes(r.routeDef.kind) && ['safest', 'balanced', 'fastest'].includes(r.routeDef.profile) && r.routeDef.waypoints.length >= 4)));
+  check('every theme ride carries its routeDef (kind/profile/waypoints)', rides.filter((r) => r.routeDef).length === 18 && rides.every((r) => !r.routeDef || (['circuit', 'linear'].includes(r.routeDef.kind) && ['safest', 'balanced', 'fastest'].includes(r.routeDef.profile) && r.routeDef.waypoints.length >= 4)));
   check('Rail Corridor has no routeDef (keeps its nearer-end path)', rides.find((r) => r.id === 'fun-rail-corridor')?.routeDef === undefined);
   check('theme ride ids are unique', new Set(rides.map((r) => r.id)).size === rides.length);
   // Every theme stop resolves (names via the index, literal coords as-is).
   const unresolvedTheme = [];
   for (const t of THEME_RIDES) for (const [label, spec] of t.waypoints) if (!resolve(spec)) unresolvedTheme.push(`${t.id}:${label}`);
   check('every theme stop resolves to a place', unresolvedTheme.length === 0, unresolvedTheme.join(', '));
-  // No CycleSG animal names (their geometry is happydugong's own work)
-  // and no Maxwell Food Centre (it verified on neither Photon nor
-  // Nominatim, so it is excluded, not shipped).
-  const themeText = THEME_RIDES.map((t) => `${t.name} ${t.description} ${t.waypoints.map(([l]) => l).join(' ')}`).join(' ');
-  check('no CycleSG animal names in theme routes', !/rabbit|crocodile|t rex|godzilla|seahorse|\bpig\b/i.test(themeText));
+  // v0.9.2: the six animal shape routes are our OWN waypoint designs
+  // (traced from visual reference descriptions, never CycleSG's
+  // GPL-3.0 GeoJSON): every shape waypoint is a literal [lng, lat]
+  // snapped to the routing graph, each shape is a Safest circuit of
+  // 15+ waypoints, and no Maxwell Food Centre (it verified on neither
+  // Photon nor Nominatim, so it is excluded, not shipped).
+  const shapeRides = THEME_RIDES.filter((t) => t.group === 'Shape routes');
+  check('six animal shape routes (Rabbit, Crocodile, T-Rex, Godzilla, Seahorse, Pig)', shapeRides.length === 6 && ['shape-rabbit', 'shape-crocodile', 'shape-trex', 'shape-godzilla', 'shape-seahorse', 'shape-pig'].every((id) => shapeRides.some((t) => t.id === id)), shapeRides.map((t) => t.id).join(', '));
+  check('animal shapes are our own designs: literal coords, Safest circuits, 15+ waypoints', shapeRides.every((t) => t.kind === 'circuit' && t.profile === 'safest' && t.waypoints.length >= 15 && t.waypoints.every(([, spec]) => Array.isArray(spec) && spec.length === 2)), shapeRides.map((t) => `${t.id}:${t.waypoints.length}`).join(', '));
+  check('no Star/Heart/Butterfly shape routes remain', !THEME_RIDES.some((t) => /shape-star|shape-heart|shape-butterfly/i.test(t.id)));
   check('no Maxwell Food Centre stop (unverified on Photon and Nominatim)', !THEME_RIDES.some((t) => t.waypoints.some(([label]) => /maxwell/i.test(label))));
   // Pinned coordinates for the Photon-verified stops (never guessed).
   const pinned = [
@@ -461,10 +471,27 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   check('theme-ride row rides via planThemeRide (one Theme ride card)', app.includes('function planThemeRide(ride)') && app.includes("showPlannedRoutes(dest, { theme: built.route }, 'theme', { theme: 'Theme ride' })"));
   check('theme group is "Theme routes", not "Fun rides"', app.includes('layers-group">Theme routes') && !app.includes('layers-group">Fun rides'));
   check('theme rows render group sub-headings in the panel', app.includes('layers-group layers-subgroup">${ride.group}') && app.includes('let lastThemeGroup = null'));
+  // v0.9.2 (Juz, screenshot): theme rows looked greyed out / disabled
+  // because layerRowHtml dimmed every row whose `on` was false, and a
+  // theme row's `on` is only true while highlighted. Theme rows are
+  // actions ("tap to ride"), so action rows never get the 'off' class
+  // and the highlighted one shows 'selected' instead.
+  check('theme rows never render dimmed (action rows skip the off class)', app.includes('action: true') && app.includes("const cls = action ? (on ? ' selected' : '') : (on ? '' : ' off')"));
+  check('highlighted theme ride shows selected (CSS .layer-row.selected)', css.includes('.layer-row.selected'));
   check('theme preview highlights the built route, not the loop segments', app.includes('ride.previewCoords?.length') && app.includes("ride.previewCoords = built.route.coords"));
   check('Nearby PCN card routes to the nearest entry', app.includes("pcnEl.onclick = () => planRoute({ name: pcn.f.properties.name, coords: pcn.f.geometry.coordinates[0], kind: 'pcn' })"));
   check('Nearby rack card routes to that rack', app.includes("rackEl.onclick = () => planRoute({ name: rack.f.properties.name, coords: rack.f.geometry.coordinates, kind: 'rack' })"));
-  check('peek hint says loops are rides', app.includes('Tap a loop in Map Layers to ride it, or a Nearby card to ride there'));
+  check('peek hint says loops are rides', app.includes('Tap a loop in Map &amp; Routes to ride it, or a Nearby card to ride there'));
+  // v0.9.2 (Juz, 2026-12-03): the panel header was "MAP LAYERS 7 loops"
+  // — the count only counted loops while the panel holds loops + network
+  // + theme routes. The header is now "Map & Routes" (uppercased by CSS)
+  // and the loops count is gone entirely.
+  check('panel header is "Map & Routes"', html.includes('<span>Map &amp; Routes</span>'));
+  check('no loops-count element or setter remains', !html.includes('layers-count') && !app.includes('layers-count') && !app.includes('loops`'));
+  // v0.9.2: frameBounds framed the route's southern edge behind the
+  // peek dock (the Seahorse spiral and Pig legs were hidden) — the
+  // bottom padding must be the live dock height, not a fixed 60 px.
+  check('frameBounds pads the bottom by the dock height', app.includes("getPropertyValue('--dockh')") && app.includes('bottom: dockH + 24'));
   check('loop panel shows the honest ride km, never the inflated segment total', app.includes('state.loopRideKm[loop.name]') && !app.includes("fact: `${fmtKm(loop.km)}"));
   check('loop-ride + theme-ride kms are precomputed in the background after load', app.includes('precomputeRideKms()') && app.includes('function precomputeRideKms()'));
   check('panel body has bottom padding on phones so the last row scrolls above the peek sheet', css.includes('.layers-body{padding-bottom:140px}'));
@@ -513,7 +540,8 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const themeCfg = (await import('../config/regions.js')).REGIONS.sg.routing;
   const themeLeg = (profileName) => (a, b) => router.routeAllProfiles(graph, a, b, { [profileName]: themeCfg.profiles[profileName] }, themeCfg.cyclingSpeedKmh)[profileName];
   const themeRanges = {
-    'shape-star': [40, 50], 'shape-heart': [40, 50], 'shape-butterfly': [40, 50],
+    'shape-rabbit': [38, 47], 'shape-crocodile': [35, 44], 'shape-trex': [115, 137],
+    'shape-godzilla': [80, 96], 'shape-seahorse': [14, 19], 'shape-pig': [22, 29],
     'heritage-trail': [8, 14], 'hawker-trail': [10, 18], 'parks-tour': [22, 32],
     'coastal-ride': [32, 42], 'sunset-ride': [7, 13], 'reservoirs-loop': [24, 34],
     'marina-icons': [4, 9], 'street-art-trail': [4, 8], 'city-lights': [10, 17],
@@ -992,7 +1020,7 @@ check('layerStats racks spaces = 19329', stats.racks.spaces === 19329);
 check('layerStats parks ha = 6473.9', Math.abs(stats.parks.ha - 6473.9) < 1, `ha=${stats.parks.ha}`);
 check('layerStats no diversions shipped', stats.diversions.length === 0);
 const fun = curatedRoutes(data);
-check('curated theme rides = 16 (15 themes + Rail Corridor)', fun.length === 16, fun.map((r) => r.name).join(' | '));
+check('curated theme rides = 19 (18 themes + Rail Corridor)', fun.length === 19, fun.map((r) => r.name).join(' | '));
 check('curated rides all have bounds + km or a routeDef to build one', fun.every((r) => r.bounds && isFinite(r.bounds[0]) && (r.km > 0 || r.routeDef)));
 
 // 5. Routing: dynamic import of pure router module
@@ -1108,7 +1136,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.9.1', sw.includes('cycling-app-v0.9.1'));
+check('sw cache v0.9.2', sw.includes('cycling-app-v0.9.2'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
