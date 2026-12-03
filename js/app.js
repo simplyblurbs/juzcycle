@@ -22,7 +22,7 @@ const region = getRegion('sg');
 // version string in the UI again (v0.9.0 shipped displaying v0.8.0
 // while the code was v0.9.0; Juz caught it). A static check pins this
 // to the service-worker cache version.
-const APP_VERSION = '0.9.1';
+const APP_VERSION = '0.9.2';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -331,7 +331,13 @@ function setHighlight(features) {
 }
 function frameBounds(bounds, maxZoom = 14) {
   if (!map || !bounds || !isFinite(bounds[0])) return;
-  map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 60, maxZoom });
+  // v0.9.2: the bottom sheet (peek dock, --dockh) covers the lower part
+  // of the map, so a uniform padding framed the route's southern edge
+  // behind it — the Seahorse's spiral and the Pig's legs were hidden.
+  // The bottom padding is the live dock height, so the framed route
+  // always clears the sheet, whatever detent it is at.
+  const dockH = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--dockh')) || 256;
+  map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: { top: 60, bottom: dockH + 24, left: 60, right: 60 }, maxZoom });
 }
 
 // ---------- Weather ----------
@@ -495,8 +501,14 @@ function initLayersPanel() {
   $('#layers-head').addEventListener('click', () => setLayersOpen($('#layers-panel').dataset.open !== 'true'));
   renderLayersPanel();
 }
-function layerRowHtml({ id, swatch, swatchClass, name, fact, desc, badge, on, frameLabel, mainLabel }) {
-  return `<div class="layer-row${on ? '' : ' off'}" data-row="${esc(id)}">
+function layerRowHtml({ id, swatch, swatchClass, name, fact, desc, badge, on, frameLabel, mainLabel, action }) {
+  // v0.9.2: theme rows are actions ("tap to ride"), not layer toggles —
+  // they must never render dimmed. `action` rows never get the 'off'
+  // class (the v0.9.0 bug: every theme row was dimmed unless it was
+  // the one highlighted, so all 15 looked disabled); the highlighted
+  // one gets 'selected' — a distinct background, never dimmed others.
+  const cls = action ? (on ? ' selected' : '') : (on ? '' : ' off');
+  return `<div class="layer-row${cls}" data-row="${esc(id)}">
     <button class="swatch${swatchClass ? ` ${swatchClass}` : ''}" style="--swatch:${esc(swatch)}" aria-pressed="${on}" aria-label="Toggle ${esc(name)}">${swatchClass === 'round' ? 'P' : ''}</button>
     <button class="layer-main" aria-label="${esc(mainLabel || `Show ${name} on the map`)}">
       <span class="layer-name">${esc(name)}${badge ? `<span class="pill">${esc(badge)}</span>` : ''}</span>
@@ -556,12 +568,11 @@ function renderLayersPanel() {
     const on = state.highlightedRide === ride.id;
     rows.push(layerRowHtml({
       id: `fun:${ride.id}`, swatch: ride.color, name: ride.name,
-      fact: `${ride.theme ? `${ride.theme} · ` : ''}${ride.km ? `${fmtKm(ride.km)} · ` : ''}tap to ride`, desc: ride.description, badge: 'ROUTE', on,
+      fact: `${ride.theme ? `${ride.theme} · ` : ''}${ride.km ? `${fmtKm(ride.km)} · ` : ''}tap to ride`, desc: ride.description, badge: 'ROUTE', on, action: true,
       mainLabel: `Ride ${ride.name}`,
     }));
   }
   body.innerHTML = rows.join('');
-  $('#layers-count').textContent = `${s.loops.length} loops`;
   // Wire every row: swatch toggles, main + frame buttons frame the layer.
   body.querySelectorAll('.layer-row').forEach((row) => {
     const id = row.dataset.row;
@@ -703,7 +714,7 @@ function renderPeek() {
     </div>
     <button class="cta" id="plan-ride-btn">Plan a ride</button>
     <button class="link-btn" id="record-ride-btn">Record a ride</button>
-    <p class="hint">Tap any path, park or rack on the map to inspect it. Tap a loop in Map Layers to ride it, or a Nearby card to ride there — or search above for a destination.</p>`;
+    <p class="hint">Tap any path, park or rack on the map to inspect it. Tap a loop in Map &amp; Routes to ride it, or a Nearby card to ride there — or search above for a destination.</p>`;
   const refresh = $('#wx-refresh');
   if (refresh) refresh.onclick = () => { $('#wx-card-host').innerHTML = '<p class="hint">Refreshing weather…</p>'; initWeather(); };
   $('#plan-ride-btn').onclick = () => renderPlanView(state.destination);
