@@ -111,18 +111,19 @@ export function layerStats(data) {
   };
 }
 
-// Theme routes (v0.9.0) — genuinely themed rides, not a relabelled
-// PCN loop. Juz corrected the v0.8.0 mistake 2026-12-03: the five
-// "Theme routes" were the same loops with a theme word on them.
-// These are original designs, in two groups:
-//  - Shape routes: the route traces a shape on the map (our own
-//    waypoint designs — NOT copies of CycleSG's animal Strava-art
-//    tracks, whose GeoJSON is happydugong's own work). Validated
-//    2026-12-03 with the waypoint-chain probe (place-snapped
-//    vertices, A* legs): each traces its shape, 44–45 km, 78–87%
-//    of route points within 8% of the ideal outline. The 10-vertex
-//    butterfly and the node-snapped/densified variants did NOT
-//    validate (74–97 km, gap detours) and were dropped.
+// Theme routes (v0.9.0, shapes replaced v0.9.2) — genuinely themed
+// rides, not a relabelled PCN loop. Juz corrected the v0.8.0 mistake
+// 2026-12-03: the five "Theme routes" were the same loops with a theme
+// word on them. These are original designs, in two groups:
+//  - Shape routes (v0.9.2): six animal routes — Rabbit, Crocodile,
+//    T-Rex, Godzilla, Seahorse, Pig — our own waypoint designs traced
+//    from visual reference descriptions only (NOT copies of CycleSG's
+//    animal Strava-art tracks, whose GeoJSON is happydugong's own work
+//    under GPL-3.0). Each outline validated 2026-12-03 with the
+//    animal-design probe (place-snapped vertices, Safest A* legs,
+//    ASCII plot + per-animal feature checks). Star/Heart/Butterfly
+//    (v0.9.0) were removed: Juz did not like them — they did not read
+//    as the shapes they were named.
 //  - Interest themes: routes built around themed stops. Every stop's
 //    coordinates were verified 2026-12-03 against Photon, Nominatim
 //    or this app's own NParks/LTA dataset — never guessed. Maxwell
@@ -136,19 +137,40 @@ export function layerStats(data) {
 // they track the outline; city trails use safest unless a leg
 // detoured, in which case the profile that traced cleanly is recorded.
 export const THEME_RIDES = [
-  // Shape routes.
-  { id: 'shape-star', group: 'Shape routes', name: 'Star Ride', theme: 'Shape',
-    description: 'Route that traces a star shape.',
-    kind: 'circuit', profile: 'fastest', color: '#D97706',
-    waypoints: [['Lentor MRT', 'Lentor MRT'], ['Ang Mo Kio MRT', 'Ang Mo Kio MRT'], ['Parry Ave Interim Park', 'Parry Ave Interim Park'], ['Kallang Linear Park', 'Kallang Linear Park'], ['Boon Keng MRT', 'Boon Keng MRT'], ['Caldecott MRT', 'Caldecott MRT'], ['Botanic Gardens MRT', 'Botanic Gardens MRT'], ['Windsor Nature Park', 'Windsor Nature Park'], ['Upper Peirce Reservoir Park', 'Upper Peirce Reservoir Park'], ['Lower Peirce Reservoir Park', 'Lower Peirce Reservoir Park']] },
-  { id: 'shape-heart', group: 'Shape routes', name: 'Heart Ride', theme: 'Shape',
-    description: 'Route that traces a heart shape.',
-    kind: 'circuit', profile: 'balanced', color: '#DC2626',
-    waypoints: [['Caldecott MRT', 'Caldecott MRT'], ['Novena MRT', 'Novena MRT'], ['Bendemeer MRT', 'Bendemeer MRT'], ['Oasis@mulberry Park', 'Oasis@mulberry Park'], ['Chartwell Dr Park', 'Chartwell Dr Park'], ['Ang Mo Kio Town Garden West', 'Ang Mo Kio Town Garden West'], ['Lentor MRT', 'Lentor MRT'], ['Mayflower MRT', 'Mayflower MRT'], ['Windsor Nature Park', 'Windsor Nature Park'], ['Sixth Avenue MRT', 'Sixth Avenue MRT'], ['Sbg Lc Zone 3 (nog/pv)', 'Sbg Lc Zone 3 (nog/pv)'], ['Malcolm Park', 'Malcolm Park']] },
-  { id: 'shape-butterfly', group: 'Shape routes', name: 'Butterfly Ride', theme: 'Shape',
-    description: 'Route that traces a butterfly shape.',
-    kind: 'circuit', profile: 'fastest', color: '#7C3AED',
-    waypoints: [['Thomson Nature Park', 'Thomson Nature Park'], ['Parry Ave Interim Park', 'Parry Ave Interim Park'], ['Mar Thoma Road Park', 'Mar Thoma Road Park'], ['Sbg Lc Arbo/prc/pru', 'Sbg Lc Arbo/prc/pru'], ['Holland Green Linear Park', 'Holland Green Linear Park'], ['Hillview MRT', 'Hillview MRT']] },
+  // Shape routes (v0.9.2) — six animal routes, our own
+  // waypoint designs traced from visual reference descriptions
+  // only (NOT copies of CycleSG’s GPL-3.0 GeoJSON). Each outline
+  // was validated 2026-12-03 with the animal-design probe (Safest
+  // legs, ASCII plot + per-animal feature checks): Rabbit 42.3 km
+  // (2 ears, 2 paws), Crocodile 39.4 km (135 deg snout, leg step),
+  // T-Rex 125.7 km (3 legs, 5 km tail), Godzilla 87.6 km (toothed
+  // jaw, tail to Clementi), Seahorse 16.3 km (spiral -714 deg, fin),
+  // Pig 25.4 km (2 legs, ear). Star/Heart/Butterfly removed — Juz
+  // (2026-12-03) did not like them; they did not read as their names.
+  { id: 'shape-rabbit', group: 'Shape routes', name: 'Rabbit Ride', theme: 'Shape',
+    description: 'Route that traces a rabbit — two tall ears, head in Hougang, paws in Serangoon.',
+    kind: 'circuit', profile: 'safest', color: '#EA580C',
+    waypoints: [['Upper Thomson Rd (tail tip)', [103.82813, 1.36685]], ['Marymount Rd (tail curve)', [103.82706, 1.36028]], ['Marymount Rd (tail bottom)', [103.83080, 1.35221]], ['Braddell Rd (belly W)', [103.83775, 1.34387]], ['Braddell Rd (belly)', [103.84984, 1.34364]], ['Serangoon Ave 2 (belly)', [103.85628, 1.34983]], ['Serangoon Rd (paw dip 1 out)', [103.86006, 1.34828]], ['Serangoon Rd (paw dip 1 bottom)', [103.85889, 1.34310]], ['Serangoon Rd (paw dip 1 back)', [103.86266, 1.34845]], ['Serangoon Ave 2 (belly mid)', [103.86815, 1.35226]], ['Serangoon Rd (paw dip 2 out)', [103.87168, 1.34923]], ['Serangoon Rd (paw dip 2 bottom)', [103.87211, 1.34299]], ['Serangoon Rd (paw dip 2 back)', [103.87503, 1.34909]], ['Serangoon Ave 2 (belly E)', [103.88226, 1.35327]], ['Hougang Ave 2 (head bottom)', [103.89198, 1.35284]], ['Hougang Ave 2 (head east tip)', [103.90071, 1.36209]], ['Hougang Ave 2 (head top)', [103.89692, 1.36793]], ['Hougang Ave 2 (eye loop in)', [103.89522, 1.36440]], ['Hougang Ave 2 (eye loop W)', [103.89275, 1.36368]], ['Hougang Ave 2 (eye loop out)', [103.89495, 1.36701]], ['Hougang Ave 3 (top edge)', [103.88523, 1.36970]], ['Ang Mo Kio Ave 1 (top edge)', [103.86975, 1.37101]], ['Ang Mo Kio Ave 1 (east ear base E)', [103.85598, 1.37191]], ['Ang Mo Kio Ave 5 (east ear tip)', [103.84990, 1.38007]], ['Ang Mo Kio Ave 1 (V-notch)', [103.84357, 1.37097]], ['Ang Mo Kio Ave 5 (west ear tip)', [103.83759, 1.37977]], ['Ang Mo Kio Ave 1 (west ear base W)', [103.83165, 1.37184]], ['Ang Mo Kio Ave 1 (top edge W)', [103.82892, 1.36853]]] },
+  { id: 'shape-crocodile', group: 'Shape routes', name: 'Crocodile Ride', theme: 'Shape',
+    description: 'Route that traces a crocodile — long body, pointed snout at Punggol, tail at Ang Mo Kio.',
+    kind: 'circuit', profile: 'safest', color: '#16A34A',
+    waypoints: [['CTE / AMK Ave 5 (tail tip)', [103.83999, 1.38298]], ['Ang Mo Kio Ave 5 (back W)', [103.85096, 1.38542]], ['Buangkok Green (back)', [103.86812, 1.38606]], ['Sengkang West Way (back)', [103.88118, 1.38840]], ['Sengkang East Dr (back)', [103.89418, 1.39405]], ['Punggol Central (head top)', [103.90401, 1.40193]], ['Punggol Northshore (upper jaw)', [103.91373, 1.41107]], ['Punggol Point (snout tip)', [103.91892, 1.41388]], ['TPE (lower jaw E)', [103.91213, 1.40540]], ['TPE (lower jaw)', [103.90233, 1.39824]], ['Sengkang East Way (belly E)', [103.89116, 1.39256]], ['Sengkang East Way (leg step down)', [103.88865, 1.38420]], ['Sengkang East Way (leg bottom)', [103.88402, 1.38522]], ['Sengkang East Way (leg back up)', [103.88377, 1.39186]], ['Buangkok Green (belly)', [103.87193, 1.38744]], ['Ang Mo Kio Ave 5 (belly W)', [103.85719, 1.38420]], ['CTE (tail lower edge)', [103.84509, 1.38098]]] },
+  { id: 'shape-trex', group: 'Shape routes', name: 'T-Rex Ride', theme: 'Shape',
+    description: 'Route that traces a T-Rex — head at Sembawang, tail at Marina South, three legs along the East Coast.',
+    kind: 'circuit', profile: 'safest', color: '#DC2626',
+    waypoints: [['Sembawang Rd (head tip W)', [103.81785, 1.45197]], ['Sembawang Rd (head kink up)', [103.82393, 1.45708]], ['Sembawang Rd (head kink back)', [103.83011, 1.45105]], ['Admiralty Rd W (back N)', [103.84387, 1.44735]], ['Seletar North Link (back)', [103.87134, 1.41923]], ['Seletar North Link (back E)', [103.89085, 1.41585]], ['Punggol Way (back)', [103.90480, 1.41395]], ['Pasir Ris Dr 1 (back)', [103.92509, 1.39527]], ['Pasir Ris Dr 3 (back)', [103.94866, 1.37783]], ['Pasir Ris Coast (back)', [103.96153, 1.38124]], ['Loyang Ave (back E)', [103.97476, 1.38848]], ['Changi Village (back E)', [103.98794, 1.38949]], ['Changi Coast Rd (back SE)', [104.00231, 1.37609]], ['Changi Coast Rd (back S)', [103.98657, 1.35853]], ['Tanah Merah Coast Rd (leg 3 out)', [103.96787, 1.35618]], ['Changi Business Park (leg 3 point)', [103.96125, 1.34609]], ['Changi Business Park (leg 3 back)', [103.95290, 1.35496]], ['Bedok South Rd (leg 2 out)', [103.93820, 1.35001]], ['Bedok South Rd (leg 2 bottom)', [103.93320, 1.33970]], ['Bedok South Rd (leg 2 back)', [103.92616, 1.34992]], ['Geylang Rd (leg 1 out)', [103.90111, 1.34240]], ['Geylang Rd (leg 1 bottom)', [103.89589, 1.32569]], ['Geylang Rd (leg 1 back)', [103.88870, 1.34294]], ['Kallang Rd (southern edge W)', [103.87204, 1.33033]], ['Kallang Basin (tail side W)', [103.86649, 1.30085]], ['Marina South (tail tip)', [103.86374, 1.27990]], ['Marina South (tail side E)', [103.85596, 1.30003]], ['Kallang Rd (belly S)', [103.85445, 1.31739]], ['Whampoa (belly, arm step out)', [103.85144, 1.32796]], ['Whampoa (arm step)', [103.84948, 1.32988]], ['Whampoa (arm step back)', [103.85014, 1.33473]], ['Toa Payoh (belly)', [103.85010, 1.34222]], ['Bishan (belly)', [103.84772, 1.35183]], ['Ang Mo Kio (belly)', [103.84477, 1.36561]], ['Yishun (belly)', [103.84191, 1.39464]], ['Yishun (belly N)', [103.83803, 1.41988]], ['Sembawang Rd (belly NW)', [103.82815, 1.44207]], ['Sembawang Rd (head approach)', [103.82205, 1.44870]]] },
+  { id: 'shape-godzilla', group: 'Shape routes', name: 'Godzilla Ride', theme: 'Shape',
+    description: 'Route that traces Godzilla — jagged toothed mouth, spiky back, tail sweeping to Clementi.',
+    kind: 'circuit', profile: 'safest', color: '#7C3AED',
+    waypoints: [['TPE (snout tip E)', [103.91339, 1.40686]], ['TPE (mouth tooth 1 out)', [103.91014, 1.40443]], ['TPE (mouth tooth 1 in)', [103.90608, 1.40123]], ['TPE (mouth tooth 2 out)', [103.90811, 1.39677]], ['TPE (mouth tooth 2 in)', [103.90204, 1.39243]], ['TPE (mouth tooth 3 out)', [103.89919, 1.38911]], ['TPE (mouth tooth 3 in)', [103.89351, 1.38486]], ['KPE (mouth tooth 4 out)', [103.89026, 1.38096]], ['KPE (lower jaw end)', [103.88597, 1.37722]], ['Hougang Ave 2 (belly N)', [103.88389, 1.36817]], ['Serangoon Ave 2 (belly)', [103.87991, 1.35527]], ['Tai Seng (belly)', [103.87806, 1.33992]], ['Geylang Rd (belly S)', [103.87126, 1.32510]], ['Kallang Rd (belly foot top)', [103.86945, 1.31272]], ['Marine Parade (foot out E)', [103.87201, 1.29916]], ['Marine Parade (foot bottom)', [103.86844, 1.29178]], ['Marine Parade (foot back W)', [103.86001, 1.29852]], ['Singapore River (south edge W)', [103.85267, 1.29438]], ['Outram (small foot out)', [103.85062, 1.28783]], ['Outram (small foot back)', [103.84644, 1.29265]], ['Queenstown (tail sweep W)', [103.80053, 1.29801]], ['Clementi (tail sweep S)', [103.76979, 1.30604]], ['Clementi (tail turn E)', [103.77516, 1.31199]], ['Ulu Pandan (tail E)', [103.78958, 1.30824]], ['Tanglin (tail E)', [103.81194, 1.30403]], ['Orchard (tail end)', [103.82815, 1.30604]], ['Newton (back S)', [103.83184, 1.31216]], ['Toa Payoh (back plate out)', [103.83834, 1.32820]], ['Toa Payoh (back plate in)', [103.84251, 1.33371]], ['Bishan (back)', [103.84508, 1.35029]], ['Thomson (back plate out)', [103.83768, 1.36192]], ['Thomson (back plate in)', [103.83386, 1.37182]], ['Yishun (back N)', [103.83713, 1.39413]], ['Sengkang West (back NE)', [103.85812, 1.40556]], ['Sengkang (head approach)', [103.88381, 1.40717]], ['Punggol (head top)', [103.90482, 1.40914]]] },
+  { id: 'shape-seahorse', group: 'Shape routes', name: 'Seahorse Ride', theme: 'Shape',
+    description: 'Route that traces a seahorse — head at Seletar, fin on Yishun Ave 2, tail curled in a spiral.',
+    kind: 'circuit', profile: 'safest', color: '#0284C7',
+    waypoints: [['Seletar coast (snout tip)', [103.85051, 1.43138]], ['Seletar coast (coronet notch)', [103.84610, 1.43555]], ['Seletar coast (head top W)', [103.84190, 1.43285]], ['Yishun Ave 2 (head W)', [103.83809, 1.42899]], ['Yishun Ave 2 (belly N)', [103.83599, 1.42403]], ['Yishun Ave 2 (fin loop out W)', [103.83158, 1.42119]], ['Yishun Ave 2 (fin loop bottom)', [103.83208, 1.41696]], ['Yishun Ave 2 (fin loop back E)', [103.83608, 1.41700]], ['Yishun Ave 2 (belly S)', [103.83649, 1.41407]], ['Yishun Ave 1 (spiral outer SW)', [103.83904, 1.41322]], ['Yishun Ave 1 (spiral outer SE)', [103.84857, 1.41282]], ['Yishun Ave 1 (spiral outer NE)', [103.84800, 1.41835]], ['Yishun Ring Rd (spiral inner NW)', [103.84170, 1.41835]], ['Yishun Ring Rd (spiral inner SW)', [103.84160, 1.41476]], ['Yishun Ring Rd (spiral inner SE)', [103.84524, 1.41568]], ['Yishun Ring Rd (spiral inner NE)', [103.84588, 1.41749]], ['Yishun Ring Rd (spiral inner NW)', [103.84242, 1.41700]], ['Yishun Ring Rd (spiral core S)', [103.84290, 1.41575]], ['Yishun Ring Rd (spiral core E)', [103.84430, 1.41569]], ['Yishun Ring Rd (spiral centre)', [103.84459, 1.41717]], ['Yishun Ave 6 (spiral exit E)', [103.84820, 1.41844]], ['Yishun Ave 6 (back mid)', [103.84981, 1.42368]], ['Seletar coast (back upper)', [103.85092, 1.42904]]] },
+  { id: 'shape-pig', group: 'Shape routes', name: 'Pig Ride', theme: 'Shape',
+    description: 'Route that traces a pig — head by the CTE, arched back across Hougang, two legs in Serangoon.',
+    kind: 'circuit', profile: 'safest', color: '#DB2777',
+    waypoints: [['CTE / AMK Ave 3 (snout tip)', [103.84351, 1.36409]], ['Hougang Ave 2 (head top)', [103.84689, 1.36861]], ['Hougang Ave 2 (ear base W)', [103.84958, 1.36902]], ['Hougang Ave 2 (ear tip W)', [103.84954, 1.37256]], ['Hougang Ave 2 (ear tip E)', [103.85208, 1.37255]], ['Hougang Ave 2 (ear base E)', [103.85202, 1.36927]], ['Hougang Ave 2 (back)', [103.86254, 1.37053]], ['Hougang Ave 8 (back E)', [103.87475, 1.37107]], ['Hougang Ave 8 (rump tip)', [103.88780, 1.36618]], ['Hougang Ave 8 (rump bottom)', [103.88579, 1.35792]], ['Hougang St 61 (belly E)', [103.88158, 1.35199]], ['Hougang Ave 2 (hind leg out)', [103.88018, 1.34597]], ['Hougang Ave 2 (hind leg bottom)', [103.87672, 1.34182]], ['Hougang Ave 2 (hind leg back)', [103.87410, 1.34595]], ['Serangoon Ave 2 (belly)', [103.86585, 1.35057]], ['Serangoon Ave 2 (front leg out)', [103.86007, 1.34569]], ['Serangoon Ave 2 (front leg bottom)', [103.85601, 1.34510]], ['Serangoon Ave 2 (front leg back)', [103.85347, 1.35044]], ['Serangoon Ave 2 (belly W)', [103.84657, 1.35203]], ['CTE (head bottom)', [103.84379, 1.35698]]] },
   // Interest themes — Heritage Trail (all stops Photon-verified).
   { id: 'heritage-trail', group: 'Interest themes', name: 'Heritage Trail', theme: 'Heritage',
     description: 'Chinatown, Little India and Kampong Glam — the old city in one ride.',
