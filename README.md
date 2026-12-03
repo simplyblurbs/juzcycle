@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.9.2)
+# Cycling App — Singapore (v0.9.3)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.9.2-blue)
+![Version](https://img.shields.io/badge/version-v0.9.3-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -138,6 +138,29 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.9.3 release notes
+
+- **Six animal shape routes, re-traced road-by-road.** Juz judged the
+  v0.9.2 animals "very bad — look nothing close to the shape of the
+  animal" versus the reference app. Root cause: they were traced from
+  written descriptions with sparse waypoints (17–38 per animal), so
+  the A* router drifted off the outline between waypoints. v0.9.3
+  re-traces all six from the reference app's road-by-road lists, with
+  a waypoint at every turn and every ~200–400 m, each road traced
+  against real OSM way geometry (Photon/Nominatim geocoding, never
+  guessed coordinates), and every waypoint reverse-geocoded against
+  its road list to verify it. New lengths: Rabbit 39.2 km (two ears,
+  head, paws), Crocodile 37.1 km (pointed snout, leg step), T-Rex
+  153.7 km (head NW, three legs, tail S), Godzilla 149.0 km (jagged
+  mouth, 24 zigzag reversals, tail to Bukit Batok), Seahorse 13.8 km
+  (head loop, fin, curled tail) and Pig 30.6 km (two legs, snout east
+  at Sungei Serangoon). Shape legs now use the Fastest profile:
+  Safest detours onto a nearby PCN even between waypoints 350 m apart
+  on the same road (measured on AMK Ave 3), so Fastest tracks the
+  outline. No CycleSG GeoJSON was copied (their repo is GPL-3.0;
+  JuzCycle is MIT). Screenshots of each outline are in
+  tests/animal-shots-v093/.
 
 ## v0.9.2 release notes
 
