@@ -6,7 +6,7 @@
 // live/cached labels), js/gpx.js (GPX export), js/voice.js (spoken
 // turn-by-turn via the phone's built-in speech).
 import { getRegion } from '../config/regions.js';
-import { loadRegionData, searchIndex, layerStats, curatedRoutes, lineLengthKm, boundsOf } from '../regions/sg/index.js';
+import { loadRegionData, searchIndex, layerStats, curatedRoutes, lineLengthKm, boundsOf, LOOP_RIDES, loopChainPath } from '../regions/sg/index.js';
 import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm, turnByTurn, nearestPointOnRoute } from './router.js';
 import { getWeather, weatherPillText, rainAlertForRoute, uvWord, pm25Word, severityOf, SEVERITY_LABEL, cachedLabel } from './weather.js';
 import { trackToGpx, download } from './gpx.js';
@@ -31,6 +31,10 @@ const state = {
   motionGranted: null, // DeviceOrientationEvent permission state (iOS), null = not asked
   headingWatching: false,
   destination: null, routes: null, selectedRoute: 'safest',
+  // Honest loop-ride circuit distances (v0.8.0): the panel's loop.km
+  // sums every segment including duplicates, so the real ride distance
+  // per loop is computed in the background after load and cached here.
+  loopRideKm: {},
   ride: null, rainOn: false, follow: false, followWatch: null, pin: null,
   highlightedRide: null, deferredPrompt: null,
   fabSide: localStorage.getItem('cycling-fab-side') || 'right',
@@ -485,10 +489,10 @@ function initLayersPanel() {
   $('#layers-head').addEventListener('click', () => setLayersOpen($('#layers-panel').dataset.open !== 'true'));
   renderLayersPanel();
 }
-function layerRowHtml({ id, swatch, swatchClass, name, fact, desc, badge, on, frameLabel }) {
+function layerRowHtml({ id, swatch, swatchClass, name, fact, desc, badge, on, frameLabel, mainLabel }) {
   return `<div class="layer-row${on ? '' : ' off'}" data-row="${esc(id)}">
     <button class="swatch${swatchClass ? ` ${swatchClass}` : ''}" style="--swatch:${esc(swatch)}" aria-pressed="${on}" aria-label="Toggle ${esc(name)}">${swatchClass === 'round' ? 'P' : ''}</button>
-    <button class="layer-main" aria-label="Show ${esc(name)} on the map">
+    <button class="layer-main" aria-label="${esc(mainLabel || `Show ${name} on the map`)}">
       <span class="layer-name">${esc(name)}${badge ? `<span class="pill">${esc(badge)}</span>` : ''}</span>
       <span class="layer-fact">${esc(fact)}</span>
       ${desc ? `<span class="layer-desc">${esc(desc)}</span>` : ''}
@@ -514,9 +518,15 @@ function renderLayersPanel() {
   for (const loop of s.loops) {
     const on = state.layers.loops[loop.name] !== false;
     const via = loop.features[0]?.properties.park ? `Via ${loop.features[0].properties.park}` : 'Part of the Park Connector Network';
+    // v0.8.0: the fact shows the honest loop-ride distance once the
+    // background precompute has cached it. Before that it shows only
+    // the segment count — loop.km sums duplicate segments (Eastern
+    // Coastal reads 92 km for a 42 km loop) and must never be shown.
+    const rideKm = state.loopRideKm[loop.name];
     rows.push(layerRowHtml({
       id: `loop:${loop.name}`, swatch: loop.color, name: loop.name,
-      fact: `${fmtKm(loop.km)} · ${loop.segments} segments`, desc: via, badge: 'ROUTE', on,
+      fact: rideKm ? `${fmtKm(rideKm)} · ${loop.segments} segments` : `${loop.segments} segments · tap to ride`, desc: via, badge: 'ROUTE', on,
+      mainLabel: `Ride ${loop.name}`,
     }));
   }
   rows.push('<div class="layers-divider"></div><div class="layers-group">Network</div>');
@@ -526,12 +536,13 @@ function renderLayersPanel() {
   rows.push(layerRowHtml({ id: 'racks', swatch: '#0b6e4f', swatchClass: 'round', name: 'Bike parking', fact: `${s.racks.count} racks · ${s.racks.spaces.toLocaleString()} spaces · ${s.racks.sheltered} sheltered`, desc: 'Tap a rack for spaces and shelter.', badge: 'POI', on: state.layers.racks }));
   rows.push(layerRowHtml({ id: 'mrt', swatch: '#c62828', name: 'MRT stations', fact: `${s.mrtCount} stations`, desc: 'Ride to the station, park, and hop on.', badge: 'POI', on: state.layers.mrt }));
   rows.push(layerRowHtml({ id: 'rain', swatch: '#0072B2', name: 'Rain zones', fact: `${s.zonesCount} NEA forecast areas`, desc: 'Shade the areas with rain in the 2-hour forecast.', badge: 'POI', on: state.layers.rain }));
-  rows.push('<div class="layers-divider"></div><div class="layers-group">Fun rides</div>');
+  rows.push('<div class="layers-divider"></div><div class="layers-group">Theme routes</div>');
   for (const ride of state.funRides) {
     const on = state.highlightedRide === ride.id;
     rows.push(layerRowHtml({
       id: `fun:${ride.id}`, swatch: ride.color, name: ride.name,
-      fact: `${fmtKm(ride.km)} · mapped from official data`, desc: ride.description, badge: 'ROUTE', on,
+      fact: `${ride.theme ? `${ride.theme} · ` : ''}${fmtKm(ride.km)} · tap to ride`, desc: ride.description, badge: 'ROUTE', on,
+      mainLabel: `Ride ${ride.name}`,
     }));
   }
   body.innerHTML = rows.join('');
@@ -581,7 +592,15 @@ function renderLayersPanel() {
       else if (id === 'rain') { setRainOverlay(true); toast('Rain zones on — shaded areas have rain in the 2-hour forecast'); }
       if (window.innerWidth <= 560) setLayersOpen(false);
     };
-    main.addEventListener('click', frameIt);
+    // v0.8.0: the row body RIDES a loop or a theme route (one tap) —
+    // the swatch still toggles the layer (or previews a theme ride)
+    // and the frame button still just frames the route on the map.
+    const rideIt = () => {
+      if (id.startsWith('loop:')) planLoopRide(id.slice(5));
+      else if (id.startsWith('fun:')) rideThemeRide(id.slice(4));
+      else frameIt();
+    };
+    main.addEventListener('click', rideIt);
     frame.addEventListener('click', frameIt);
   });
 }
@@ -638,8 +657,21 @@ function updatePeek() {
   if (!pcnEl || !rackEl || !state.data) return;
   const pcn = nearestFeature([...(state.data.pcn?.features || []), ...(state.data.rail?.features || [])]);
   const rack = nearestFeature(state.data.racks?.features, (f) => f.properties.sheltered);
-  pcnEl.innerHTML = pcn ? `<b>${esc(pcn.f.properties.name)}</b> <span class="dist">· ${pcn.d.toFixed(1)} km away</span><br>Nearest PCN entry point` : 'No PCN nearby';
-  rackEl.innerHTML = rack ? `<b>${esc(rack.f.properties.name)}</b> <span class="badge sheltered">Sheltered</span><br><span class="dist">${rack.d.toFixed(1)} km away · capacity ${rack.f.properties.capacity}</span>` : 'No sheltered rack nearby';
+  pcnEl.innerHTML = pcn ? `<b>${esc(pcn.f.properties.name)}</b> <span class="dist">· ${pcn.d.toFixed(1)} km away</span><br>Nearest PCN entry point · <span class="ride-hint">Tap to ride →</span>` : 'No PCN nearby';
+  rackEl.innerHTML = rack ? `<b>${esc(rack.f.properties.name)}</b> <span class="badge sheltered">Sheltered</span><br><span class="dist">${rack.d.toFixed(1)} km away · capacity ${rack.f.properties.capacity}</span> · <span class="ride-hint">Tap to ride →</span>` : 'No sheltered rack nearby';
+  // v0.8.0: the Nearby cards ride — tap the PCN card to route to the
+  // nearest PCN entry point, the rack card to route to that rack (the
+  // same Plan view path as "Cycle Here"). updatePeek re-renders on
+  // every GPS fix, so the handlers are (re-)attached here, after each
+  // innerHTML write.
+  if (pcn) {
+    pcnEl.classList.add('rideable');
+    pcnEl.onclick = () => planRoute({ name: pcn.f.properties.name, coords: pcn.f.geometry.coordinates[0], kind: 'pcn' });
+  } else { pcnEl.classList.remove('rideable'); pcnEl.onclick = null; }
+  if (rack) {
+    rackEl.classList.add('rideable');
+    rackEl.onclick = () => planRoute({ name: rack.f.properties.name, coords: rack.f.geometry.coordinates, kind: 'rack' });
+  } else { rackEl.classList.remove('rideable'); rackEl.onclick = null; }
 }
 function renderPeek() {
   $('#sheet-content').innerHTML = `
@@ -651,7 +683,7 @@ function renderPeek() {
     </div>
     <button class="cta" id="plan-ride-btn">Plan a ride</button>
     <button class="link-btn" id="record-ride-btn">Record a ride</button>
-    <p class="hint">Tap any path, park or rack on the map to inspect it. Pick a loop in Map Layers, or search above for a destination.</p>`;
+    <p class="hint">Tap any path, park or rack on the map to inspect it. Tap a loop in Map Layers to ride it, or a Nearby card to ride there — or search above for a destination.</p>`;
   const refresh = $('#wx-refresh');
   if (refresh) refresh.onclick = () => { $('#wx-card-host').innerHTML = '<p class="hint">Refreshing weather…</p>'; initWeather(); };
   $('#plan-ride-btn').onclick = () => renderPlanView(state.destination);
@@ -700,7 +732,7 @@ function planInputHtml(id, label, value, nodeClass) {
     <input id="${id}" type="search" placeholder="${label}" value="${esc(value || '')}" autocomplete="off" aria-label="${label}">
   </div><ul class="suggestions" id="${id}-sugg" hidden></ul>`;
 }
-function renderPlanView(dest) {
+function renderPlanView(dest, opts = {}) {
   const toName = dest?.name || '';
   $('#sheet-content').innerHTML = `
     <div class="sheet-head"><h2>Plan a ride</h2><button class="close-x" id="plan-close" aria-label="Close plan view">×</button></div>
@@ -799,7 +831,9 @@ function renderPlanView(dest) {
   };
   $('#show-routes').onclick = doPlan;
   updatePlanOriginState();
-  if (toCoords) doPlan();
+  // A loop ride (v0.8.0) opens the Plan view with its route already
+  // built — do not re-plan it as a point-to-point route to the entry.
+  if (toCoords && !opts.skipAutoPlan) doPlan();
 }
 function loopNameAt(coord) {
   for (const loop of state.stats?.loops || []) {
@@ -816,18 +850,31 @@ function planRoute(dest, fromCoords) {
   if (!from) { toast('Start point not set — allow location access, or pick a start in Plan a ride'); return; }
   state.destination = dest;
   const routes = routeAllProfiles(state.graph, from, dest.coords, region.routing.profiles, region.routing.cyclingSpeedKmh);
+  showPlannedRoutes(dest, routes, state.selectedRoute);
+}
+// Render the plan results (route cards + turn-by-turn + voice/reroute
+// toggles + Start Ride) for a set of already-computed routes. Shared by
+// planRoute (three profiles) and planLoopRide (one loop route) so a loop
+// ride opens the same Plan view with the same Start Ride, voice guide
+// and reroute behaviour. `labels` maps a route key to its card heading
+// (profile labels for the three profiles, 'Loop ride' for a loop).
+// A stale selected key (e.g. 'loop' after a loop ride, when planning a
+// point-to-point route) falls back to the first available route.
+function showPlannedRoutes(dest, routes, selectedKey, labels = {}) {
+  if (!routes[selectedKey]) selectedKey = Object.keys(routes).find((k) => routes[k]) || selectedKey;
   state.routes = routes;
+  state.selectedRoute = selectedKey;
   const rain = rainAlertForRoute(state.weather);
   const routeWeather = state.weather?.fresh?.forecast
     ? (state.weather.rain ? 'Some rain on the way — check the rain zones.' : 'Clear along your route — good to go.')
     : 'Route weather unavailable — rain forecast delayed.';
-  const cards = Object.entries(region.routing.profiles).map(([keyName, p]) => {
-    const r = routes[keyName];
+  const cards = Object.entries(routes).map(([keyName, r]) => {
     if (!r) return '';
+    const label = labels[keyName] || region.routing.profiles[keyName]?.label || keyName;
     const off = (r.mixPct.offroad || 0) + (r.mixPct.cycleway || 0);
     const on = r.mixPct.onroad || 0;
     return `<article class="route-card ${state.selectedRoute === keyName ? 'selected' : ''}" data-route="${keyName}" tabindex="0">
-      <h3>${p.label}</h3>
+      <h3>${label}</h3>
       <div class="meta">${r.timeMin} min · ${r.distanceKm.toFixed(1)} km</div>
       <div class="mixbar" role="img" aria-label="Path mix: ${off}% off-road, ${on}% on-road">
         <span class="off" style="width:${off}%"></span><span class="cycle" style="width:${r.mixPct.cycleway || 0}%"></span><span class="on" style="width:${on}%"></span>
@@ -886,6 +933,186 @@ function planRoute(dest, fromCoords) {
   if (startBtn) startBtn.onclick = () => startRide(routes[state.selectedRoute]);
   drawRoutes();
   fitRoute();
+}
+
+// ---------- Loop rides (v0.8.0) ----------
+// Resolve a loop waypoint to coordinates: a place name via the search
+// index (parks + MRT stations), or a literal [lng, lat] coordinate.
+// The index appends ' MRT' to station names that already end in 'MRT'
+// (so it holds 'Marina Bay MRT MRT') — try the name with the suffix too.
+function resolveLoopWaypoint(w) {
+  if (Array.isArray(w)) return { name: `${w[1].toFixed(4)}, ${w[0].toFixed(4)}`, coords: w };
+  const hit = state.index.find((i) => i.name === w && ['Park', 'Nature reserve', 'MRT'].includes(i.kind))
+    || state.index.find((i) => i.name === w)
+    || state.index.find((i) => i.name === `${w} MRT` && i.kind === 'MRT');
+  return hit ? { name: hit.name, coords: hit.coords } : null;
+}
+
+// Surface-mix percentages from summed mixKm, largest-remainder rounded
+// so they sum to exactly 100 (same rule as router.analyseRoute, which
+// cannot be reused here: the chain portion is PCN geometry, not graph
+// edges, so its surface is counted directly).
+function loopMixPct(mixKm, total) {
+  const keys = Object.keys(mixKm), pct = {};
+  if (!total) { for (const s of keys) pct[s] = 0; return pct; }
+  const raw = keys.map((s) => (mixKm[s] / total) * 100);
+  const floors = raw.map(Math.floor);
+  let left = 100 - floors.reduce((a, b) => a + b, 0);
+  const order = keys.map((_, i) => i).sort((a, b) => (raw[b] - floors[b]) - (raw[a] - floors[a]));
+  for (let i = 0; i < left; i++) floors[order[i % order.length]]++;
+  keys.forEach((s, i) => { pct[s] = floors[i]; });
+  return pct;
+}
+
+// Build a loop ride: from the rider's position to the nearest waypoint
+// on the loop, then the loop itself around and back to that entry point.
+// Returns { route, entry } where route is the existing route object
+// shape ({coords, distanceKm, mixPct, mixKm, timeMin, hasOnRoad}) so
+// startRide, the voice guide and reroute all work unchanged — the loop
+// ride is one route, not three profiles, and every leg is the Safest
+// profile (a loop is a PCN ride; on-road is only the approach/close
+// where the PCN does not reach). Null when a leg cannot be built.
+// KNOWN LIMIT (v0.8.0, reroute untouched by design): the ride's
+// destination is the entry point, so a mid-loop reroute re-plans to the
+// entry and replaces the loop route — the rider then re-joins the loop
+// from the entry. A waypoint-aware reroute is a follow-up, not this
+// release.
+function buildLoopRoute(loopName, from) {
+  const def = LOOP_RIDES[loopName];
+  if (!def || !state.graph) return null;
+  const safest = { safest: region.routing.profiles.safest };
+  const speeds = region.routing.cyclingSpeedKmh;
+  const leg = (a, b) => routeAllProfiles(state.graph, a, b, safest, speeds).safest;
+  const mixKm = { offroad: 0, cycleway: 0, onroad: 0 };
+  const addLeg = (r) => {
+    for (const k of Object.keys(mixKm)) mixKm[k] += r.mixKm[k] || 0;
+  };
+  // Chain loop (Urban Central): follow the loop's own path, close back
+  // with the router. The chain is PCN, so it counts as offroad.
+  if (def.chain) {
+    const loop = state.stats?.loops.find((l) => l.name === loopName);
+    const chain = loopChainPath(loop?.features);
+    if (!chain || chain.length < 2) return null;
+    const start = chain[0], end = chain[chain.length - 1];
+    const approach = leg(from, start), close = leg(end, start);
+    if (!approach || !close) return null;
+    let chainKm = 0;
+    for (let i = 0; i < chain.length - 1; i++) chainKm += haversineKm(chain[i], chain[i + 1]);
+    mixKm.offroad += chainKm;
+    addLeg(approach); addLeg(close);
+    const coords = [...approach.coords, ...chain.slice(1), ...close.coords.slice(1)];
+    const distKm = approach.distanceKm + chainKm + close.distanceKm;
+    const timeMin = approach.timeMin + close.timeMin + Math.max(1, Math.round((chainKm / 16) * 60));
+    return {
+      route: { coords, distanceKm: distKm, mixPct: loopMixPct(mixKm, distKm), mixKm, timeMin, hasOnRoad: (mixKm.onroad || 0) > 0.05 },
+      entry: { name: loopName, coords: start },
+    };
+  }
+  const wps = [];
+  for (const w of def.waypoints || []) {
+    const r = resolveLoopWaypoint(w);
+    if (!r) return null;
+    wps.push(r);
+  }
+  if (wps.length < 2) return null;
+  // Entry = the waypoint nearest the rider; ride the circuit from there.
+  let entryIdx = 0, entryD = Infinity;
+  wps.forEach((w, i) => { const d = haversineKm(from, w.coords); if (d < entryD) { entryD = d; entryIdx = i; } });
+  const ordered = [];
+  for (let k = 0; k < wps.length; k++) ordered.push(wps[(entryIdx + k) % wps.length]);
+  const entry = ordered[0];
+  const stops = [from, entry.coords, ...ordered.slice(1).map((w) => w.coords), entry.coords];
+  let coords = [], distKm = 0, timeMin = 0;
+  for (let i = 0; i < stops.length - 1; i++) {
+    if (haversineKm(stops[i], stops[i + 1]) < 0.01) continue; // same point (rider on the entry)
+    const r = leg(stops[i], stops[i + 1]);
+    if (!r) return null;
+    coords.push(...(coords.length === 0 ? r.coords : r.coords.slice(1)));
+    distKm += r.distanceKm; timeMin += r.timeMin;
+    addLeg(r);
+  }
+  if (!coords.length) return null;
+  return {
+    route: { coords, distanceKm: distKm, mixPct: loopMixPct(mixKm, distKm), mixKm, timeMin, hasOnRoad: (mixKm.onroad || 0) > 0.05 },
+    entry,
+  };
+}
+
+// One tap on a loop row rides that loop (v0.8.0): build the loop route
+// from the rider's live position, then open the Plan view with it —
+// the same Plan view, Start Ride, voice guide and reroute as a planned
+// route. Refuses clearly with no GPS fix (same rule as planRoute:
+// never route from the Singapore-centre default).
+function planLoopRide(loopName) {
+  const from = state.gpsFixed ? state.userPos : null;
+  if (!from) { toast('Start point not set — allow location access, or pick a start in Plan a ride'); return; }
+  const built = buildLoopRoute(loopName, from);
+  if (!built) { toast(`Could not build the ${loopName} ride — try again`); return; }
+  const dest = { name: `${loopName} — loop ride`, coords: built.entry.coords, kind: 'loop ride' };
+  state.destination = dest;
+  renderPlanView(dest, { skipAutoPlan: true });
+  showPlannedRoutes(dest, { loop: built.route }, 'loop', { loop: 'Loop ride' });
+}
+
+// One tap on a theme-ride row rides it (v0.8.0): a loop ride goes
+// through the same one-tap path as a loop row; the Rail Corridor is
+// end to end, not a loop, so it routes to the nearer end and the rider
+// follows the corridor on the map from there.
+function rideThemeRide(rideId) {
+  const ride = state.funRides.find((r) => r.id === rideId);
+  if (!ride) return;
+  if (ride.loopName) { planLoopRide(ride.loopName); return; }
+  const from = state.gpsFixed ? state.userPos : null;
+  if (!from) { toast('Start point not set — allow location access, or pick a start in Plan a ride'); return; }
+  // The corridor's other end is the feature endpoint farthest from the
+  // ride's start (the features are not chained in file order).
+  const ends = [ride.start];
+  let far = null, farD = -1;
+  for (const f of ride.features || []) {
+    for (const c of [f.geometry.coordinates[0], f.geometry.coordinates[f.geometry.coordinates.length - 1]]) {
+      const d = haversineKm(ride.start, c);
+      if (d > farD) { farD = d; far = c; }
+    }
+  }
+  if (far) ends.push(far);
+  const end = ends.reduce((best, e) => (haversineKm(from, e) < haversineKm(from, best) ? e : best), ends[0]);
+  planRoute({ name: ride.name, coords: end, kind: 'fun ride' }, from);
+}
+
+// Honest loop distances (v0.8.0): the panel's loop.km sums every segment
+// including duplicates (Eastern Coastal reads 92 km for a 42 km loop),
+// so each loop's ride circuit is computed once in the background after
+// load and cached in state.loopRideKm — the panel and the theme rides
+// then show the real ride distance. Chunked one loop per tick so the UI
+// never blocks; the panel re-renders as numbers land. The circuit is
+// entry-independent (a circuit is the same length from any start), so
+// it is built from the first waypoint with no approach leg.
+function precomputeLoopRideKms() {
+  const loops = (state.stats?.loops || []).filter((l) => LOOP_RIDES[l.name]);
+  let i = 0;
+  const step = () => {
+    if (i >= loops.length) return;
+    const loop = loops[i++];
+    const def = LOOP_RIDES[loop.name];
+    let fromCoords = null;
+    if (def.chain) {
+      const chain = loopChainPath(loop.features);
+      fromCoords = chain?.[0] || null;
+    } else {
+      fromCoords = resolveLoopWaypoint(def.waypoints[0])?.coords || null;
+    }
+    if (fromCoords) {
+      const built = buildLoopRoute(loop.name, fromCoords);
+      if (built) {
+        state.loopRideKm[loop.name] = built.route.distanceKm;
+        const ride = state.funRides.find((r) => r.loopName === loop.name);
+        if (ride) ride.km = built.route.distanceKm;
+        renderLayersPanel();
+      }
+    }
+    setTimeout(step, 0);
+  };
+  setTimeout(step, 300);
 }
 // Bridges/underpasses on a route — only those actually ON the line
 // (within 50 m). The old 500 m radius pulled in 132 crossings for a
@@ -1820,7 +2047,7 @@ function aboutHtml() {
   const s = state.stats;
   const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
   return `<dl class="sheet-list">
-    <dt>Cycling App v0.7.2 — Singapore</dt>
+    <dt>Cycling App v0.8.0 — Singapore</dt>
     <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording, Singapore address search. No accounts, no tracking. Address search goes through a small proxy (OneMap) only when configured — otherwise it is keyless Photon — and typed searches carry no identity either way.</dd>
     <dt>Data (live counts)</dt>
     <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
@@ -1941,6 +2168,10 @@ async function boot() {
   initTopBar();
   renderPeek();
   initWeather();
+  // v0.8.0: honest loop distances, computed in the background so the
+  // Layers panel (and the theme rides) show the real ride distance
+  // instead of the duplicate-inflated segment totals.
+  precomputeLoopRideKms();
   // Long-press on touch devices (maplibre normalises mouse events only
   // on desktop; touch needs its own handlers on the canvas).
   const canvas = map.getCanvas();
@@ -1994,6 +2225,6 @@ async function boot() {
   // idempotent and skips when voice is off.
   window.addEventListener('pointerdown', () => preloadPiperVoice(), { once: true });
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.7.2', map, voice: voiceState };
+  window.__cyclingApp = { state, region, version: '0.8.0', map, voice: voiceState };
 }
 document.addEventListener('DOMContentLoaded', boot);
