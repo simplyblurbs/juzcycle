@@ -13,6 +13,7 @@ import { trackToGpx, download } from './gpx.js';
 import { compactTrack, rideToTrackPoints, rideSummaryText, fmtElapsed, avgSpeedKmh, trackSvg, formatRideDate, loadRides, saveRide } from './rides.js';
 import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking, speak, unlockVoice, voiceAvailable, retryVoiceConfirmation, preloadPiperVoice, voiceStatus, onVoiceStatusChange, voiceState } from './voice.js';
 import { createRerouteTracker, isAutoRerouteOn, setAutoRerouteOn } from './reroute.js';
+import { createRideStats } from './ride-stats.js';
 import { createCombinedAddressSearch, dedupeAgainstLocal, pickTypedMatch, ADDRESS_MIN_CHARS, ADDRESS_DEBOUNCE_MS } from './address.js';
 
 const region = getRegion('sg');
@@ -1028,7 +1029,17 @@ function refreshVoiceToggles() {
 onVoiceStatusChange(() => refreshVoiceToggles());
 function voiceToggleLabel() {
   if (!isVoiceOn()) return '🔇 Voice guidance off';
-  if (voiceStatus().piper === 'loading') return '🔊 Voice guidance on — voice loading…';
+  const st = voiceStatus();
+  // v0.7.1: a definitively failed Piper load says so plainly instead
+  // of silently falling back to the built-in voice (which is silent
+  // on Juz's iPhone speaker — the v0.7.0 ride heard nothing and the
+  // toggle still claimed voice was on).
+  if (st.piper === 'failed') return '⚠️ Voice failed to load — reload on Wi-Fi';
+  if (st.piper === 'loading') {
+    return st.piperProgress != null
+      ? `🔊 Voice guidance on — voice loading… ${Math.round(st.piperProgress * 100)}%`
+      : '🔊 Voice guidance on — voice loading…';
+  }
   return '🔊 Voice guidance on';
 }
 function bindVoiceToggle(btn) {
@@ -1211,7 +1222,7 @@ function updateTurnBanner(v) {
   b.hidden = true;
 }
 function startRide(route) {
-  state.ride = { start: Date.now(), paused: false, pausedMs: 0, distKm: 0, track: [], lastPos: null, lastFixAt: null, gpsError: null, zoomedToRider: false, route };
+  state.ride = { start: Date.now(), paused: false, pausedMs: 0, distKm: 0, track: [], lastPos: null, lastFixAt: null, gpsError: null, zoomedToRider: false, route, stats: createRideStats() };
   $('#fab-compass').hidden = false;
   $('#fab-record').hidden = false;
   $('#fab-record').classList.add('pop');
@@ -1297,7 +1308,15 @@ function startRide(route) {
       const movedM = state.ride.lastPos ? haversineKm(state.ride.lastPos, pos) * 1000 : 0;
       if (p.coords.heading != null && Number.isFinite(p.coords.heading)) state.gpsHeading = p.coords.heading;
       noteRideFix(pos, p.coords.accuracy);
-      if (state.ride.lastPos) state.ride.distKm += movedM / 1000;
+      // v0.7.1: distance + speed from the ride-stats filter. The old
+      // code added EVERY raw fix delta to distKm, so standstill GPS
+      // jitter (Juz's ride: 0.04 km while stationary) accumulated
+      // and read as speed. Only movement beyond the noise floor
+      // counts now; absurd jumps re-anchor without counting. lastPos
+      // stays the latest fix (marker, banner, heading) — the distance
+      // anchor lives inside stats and is separate.
+      state.ride.stats.noteFix(pos, { speedMs: p.coords.speed, accuracyM: p.coords.accuracy, nowMs: Date.now() });
+      state.ride.distKm = state.ride.stats.distKm;
       state.ride.lastPos = pos;
       state.ride.track.push({ lat: pos[1], lng: pos[0], time: new Date().toISOString(), ele: p.coords.altitude });
       if (state.follow && map) {
@@ -1419,10 +1438,24 @@ function renderRecordView() {
 // voice unavailable — sync the HUD note every second so the rider sees
 // it instead of a silent failure. Hides again if voice is later
 // confirmed working (an utterance observed playing, or voices arrive).
+// v0.7.1: a definitively failed Piper load gets its own plain note
+// ("reload on Wi-Fi") instead of the generic unavailable line —
+// silently falling back to the built-in voice is what left Juz's
+// v0.7.0 ride voiceless with no explanation.
 function syncVoiceNote() {
   const note = $('#voice-note');
   if (!note || !state.ride) return;
-  note.hidden = voiceAvailable();
+  if (!isVoiceOn()) { note.hidden = true; refreshVoiceToggles(); return; }
+  const st = voiceStatus();
+  if (st.piper === 'failed' && voiceAvailable()) {
+    note.textContent = 'Natural voice failed to load — reload on Wi-Fi to retry. Built-in voice is being used instead.';
+    note.hidden = false;
+  } else if (!voiceAvailable()) {
+    note.textContent = 'Voice guidance is not available on this device.';
+    note.hidden = false;
+  } else {
+    note.hidden = true;
+  }
   refreshVoiceToggles(); // the toggle label follows Piper loading/ready too (v0.7.0)
 }
 
@@ -1437,8 +1470,13 @@ function tickRide() {
   const d = $('#ride-dist');
   if (d) d.textContent = `${state.ride.distKm.toFixed(2)} km`;
   const hrs = elapsed / 3600000;
+  // v0.7.1: Speed is INSTANTANEOUS (GPS Doppler when the fix carries
+  // it, else displacement over the last few seconds, smoothed) — the
+  // old code showed distance/elapsed here too, so both fields read
+  // the same wrong number (3.9 km/h at a standstill). Average stays
+  // distance/elapsed, now correct because the distance is filtered.
   const sp = $('#ride-speed');
-  if (sp) sp.textContent = `${hrs > 0 ? (state.ride.distKm / hrs).toFixed(1) : '0.0'} km/h`;
+  if (sp) sp.textContent = `${(state.ride.stats ? state.ride.stats.speedKmh() : 0).toFixed(1)} km/h`;
   const av = $('#ride-avg');
   if (av) av.textContent = `${hrs > 0 ? (state.ride.distKm / hrs).toFixed(1) : '0.0'} km/h`;
   if (!state.ride.paused) state.ride._t = setTimeout(tickRide, 1000);
@@ -1773,7 +1811,7 @@ function aboutHtml() {
   const s = state.stats;
   const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
   return `<dl class="sheet-list">
-    <dt>Cycling App v0.7.0 — Singapore</dt>
+    <dt>Cycling App v0.7.1 — Singapore</dt>
     <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording, Singapore address search. No accounts, no tracking. Address search goes through a small proxy (OneMap) only when configured — otherwise it is keyless Photon — and typed searches carry no identity either way.</dd>
     <dt>Data (live counts)</dt>
     <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
@@ -1939,6 +1977,6 @@ async function boot() {
   };
   schedulePiperPreload();
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.7.0', map, voice: voiceState };
+  window.__cyclingApp = { state, region, version: '0.7.1', map, voice: voiceState };
 }
 document.addEventListener('DOMContentLoaded', boot);
