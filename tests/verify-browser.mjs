@@ -61,8 +61,56 @@ async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock', photon
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, permissions: geoPermission ? ['geolocation'] : [], ...(userAgent ? { userAgent } : {}) });
   const page = await ctx.newPage();
   await page.addInitScript((mode) => {
+    // Service-worker fake (harness only): the real SW never registers
+    // headless, so the app's update-pill wiring is driven through this
+    // faithful fake — a registration with waiting/installing workers,
+    // updatefound/statechange/controllerchange events, and postMessage.
+    // window.__swFake controls it: setController(), triggerUpdate(),
+    // fireControllerChange(), postedMessages.
     Object.defineProperty(navigator, 'serviceWorker', {
-      value: { register: () => Promise.resolve({}), ready: Promise.resolve({}) },
+      value: (() => {
+        const swListeners = {};
+        const regListeners = {};
+        const makeWorker = () => {
+          const wListeners = {};
+          return {
+            state: 'installing',
+            postMessage: (msg) => { window.__swFake.postedMessages.push(msg); },
+            addEventListener: (t, fn) => { (wListeners[t] = wListeners[t] || []).push(fn); },
+            _fire: (t) => { (wListeners[t] || []).forEach((fn) => fn()); },
+          };
+        };
+        const reg = {
+          waiting: null,
+          installing: null,
+          addEventListener: (t, fn) => { (regListeners[t] = regListeners[t] || []).push(fn); },
+          update: () => Promise.resolve(true),
+        };
+        const fake = {
+          controller: null,
+          register: () => Promise.resolve(reg),
+          getRegistration: () => Promise.resolve(reg),
+          ready: Promise.resolve(reg),
+          addEventListener: (t, fn) => { (swListeners[t] = swListeners[t] || []).push(fn); },
+          removeEventListener: (t, fn) => { swListeners[t] = (swListeners[t] || []).filter((f) => f !== fn); },
+        };
+        window.__swFake = {
+          postedMessages: [],
+          setController: (v) => { fake.controller = v; },
+          triggerUpdate: () => {
+            const nw = makeWorker();
+            reg.installing = nw;
+            (regListeners.updatefound || []).forEach((fn) => fn());
+            nw.state = 'installed';
+            reg.waiting = nw;
+            reg.installing = null;
+            nw._fire('statechange');
+            return nw;
+          },
+          fireControllerChange: () => { (swListeners.controllerchange || []).forEach((fn) => fn()); },
+        };
+        return fake;
+      })(),
       configurable: true,
     });
     // Voice guidance test hook (harness only): record every utterance the
@@ -318,7 +366,7 @@ try {
       };
     });
     console.log(`\n[${label} ${w}x${h}]`, JSON.stringify(state, null, 2));
-    ok(label, 'app booted v0.8.0', state?.version === '0.8.0');
+    ok(label, 'app booted v0.9.1', state?.version === '0.9.1');
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);
@@ -928,14 +976,71 @@ try {
     await page.waitForTimeout(600);
     const about = await page.evaluate(() => {
       const t = document.querySelector('#sheet-content')?.textContent || '';
-      return { version: t.includes('v0.8.0'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
+      const exposed = window.__cyclingApp?.version || '';
+      return { version: exposed ? t.includes('v' + exposed) : false, shown: (t.match(/v[0-9.]+/) || [''])[0], exposed, osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
     });
-    ok(label, 'About sheet opens with version', about.version);
+    ok(label, 'About sheet opens with version', about.version, `shown=${about.shown} exposed=${about.exposed}`);
+    ok(label, 'About sheet version equals exposed version', about.shown === 'v' + about.exposed && about.exposed === '0.9.1', `shown=${about.shown} exposed=${about.exposed}`);
     ok(label, 'About sheet carries the full credits', about.osm && about.ofm && about.sgd, JSON.stringify(about));
     await page.click('#feedback-btn');
     await page.waitForTimeout(600);
     const fb = await page.evaluate(() => !!document.querySelector('#feedback-text'));
     ok(label, 'Feedback sheet opens', fb);
+    // v0.9.1 — update pill: a waiting worker surfaces the pill (naming
+    // the new version); tapping it posts SKIP_WAITING and the page
+    // reloads on controllerchange; the pill never appears mid-ride and
+    // never on first install. The SW itself is stubbed headless, so the
+    // fake registration (window.__swFake) drives the app's real wiring.
+    {
+      const pillHidden = () => page.evaluate(() => { const p = document.querySelector('#updatePill'); return !p || p.hidden; });
+      ok(label, 'no update pill on first install', await pillHidden());
+      // Simulate a new version: the pill reads the version from sw.js,
+      // so serve a v0.9.2 copy for that fetch only.
+      const swV2 = fs.readFileSync(path.join(root, 'sw.js'), 'utf8').replace('cycling-app-v0.9.1', 'cycling-app-v0.9.2');
+      await page.route('**/sw.js', (route) => route.fulfill({ contentType: 'text/javascript', body: swV2 }));
+      await page.evaluate(() => { window.__swFake.setController({}); window.__swFake.triggerUpdate(); });
+      await page.waitForFunction(() => { const p = document.querySelector('#updatePill'); return p && !p.hidden; }, { timeout: 15000 });
+      await page.waitForFunction(() => document.querySelector('#updatePillText')?.textContent.includes('v0.9.2'), { timeout: 10000 });
+      const pillText = await page.evaluate(() => document.querySelector('#updatePillText')?.textContent || '');
+      const pillShown = await page.evaluate(() => { const p = document.querySelector('#updatePill'); return p && !p.hidden; });
+      ok(label, 'update pill appears when a worker is waiting', pillShown);
+      ok(label, 'update pill names the new version', pillText.includes('Map updated to v0.9.2'), `text=${JSON.stringify(pillText)}`);
+      await page.click('#updatePill');
+      const posted = await page.evaluate(() => window.__swFake.postedMessages.slice());
+      ok(label, 'tapping the pill posts SKIP_WAITING', posted.some((m) => m?.type === 'SKIP_WAITING' || m === 'SKIP_WAITING'), JSON.stringify(posted));
+      const reloadPromise = page.waitForEvent('load', { timeout: 30000 });
+      await page.evaluate(() => window.__swFake.fireControllerChange());
+      await reloadPromise;
+      await page.waitForTimeout(4000);
+      const afterReload = await page.evaluate(() => ({ booted: !!window.__cyclingApp, version: window.__cyclingApp?.version, pillHidden: document.querySelector('#updatePill')?.hidden !== false }));
+      ok(label, 'controllerchange reloads the app', afterReload.booted && afterReload.version === '0.9.1', JSON.stringify(afterReload));
+      ok(label, 'no update pill after the reload', afterReload.pillHidden, JSON.stringify(afterReload));
+      await page.unroute('**/sw.js');
+      // Suppression: start a ride, then trigger another update — the
+      // pill must stay hidden until the ride ends.
+      await page.click('#plan-ride-btn');
+      await page.waitForTimeout(600);
+      await page.fill('#plan-from', 'Orchard');
+      await page.waitForTimeout(600);
+      await page.click('#plan-from-sugg li');
+      await page.waitForTimeout(500);
+      await page.fill('#plan-to', 'East Coast Park');
+      await page.waitForTimeout(600);
+      await page.click('#plan-to-sugg li');
+      await page.waitForTimeout(500);
+      await page.click('#show-routes');
+      await page.waitForTimeout(3500);
+      await page.click('#start-ride');
+      await page.waitForTimeout(1500);
+      const riding = await page.evaluate(() => !!window.__cyclingApp.state.ride);
+      await page.evaluate(() => { window.__swFake.setController({}); window.__swFake.triggerUpdate(); });
+      await page.waitForTimeout(1500);
+      ok(label, 'no update pill during an active ride', riding && (await pillHidden()));
+      await page.click('#finish-ride');
+      await page.waitForTimeout(1200);
+      const pillAfterFinish = await page.evaluate(() => { const p = document.querySelector('#updatePill'); return p && !p.hidden; });
+      ok(label, 'update pill appears after the ride ends', pillAfterFinish);
+    }
     const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch/i.test(e));
     console.log(`[${label}] console errors: ${errors.length} total, ${appErrors.length} app-caused`);
     errors.slice(0, 5).forEach((e) => console.log(`  [${label}] console: ${String(e).slice(0, 200)}`));
@@ -2037,7 +2142,7 @@ try {
       bounds: window.__cyclingApp?.map?.getBounds?.()?.toArray?.(),
     }));
     console.log('\n[basemap-fallback]', JSON.stringify(st));
-    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.8.0' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
+    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.9.1' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
     ok('basemap-fallback', 'fallback style is CARTO', (st.styleName || '').includes('Protomaps'), `style=${st.styleName}`);
     ok('basemap-fallback', 'app layers re-added after fallback', st.hasPcn);
     ok('basemap-fallback', 'island still fits after fallback', (st.zoom || 0) >= 8.5 && (st.zoom || 0) <= 10.5, `zoom=${st.zoom}`);

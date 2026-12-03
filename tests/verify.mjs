@@ -342,8 +342,38 @@ check('app uses the combined OneMap + Photon search', app.includes('createCombin
 check('app reads a ?onemapProxy= testing override', app.includes("get('onemapProxy')"));
 check('OneMap credited in ATTRIBUTION.md', read('ATTRIBUTION.md').includes('OneMap (Singapore Land Authority)'));
 check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land Authority)') && app.includes('Cloudflare Worker proxy'));
-check('app version is v0.8.0', app.includes("version: '0.8.0'"));
-check('About sheet shows v0.8.0', app.includes('Cycling App v0.8.0'));
+// v0.9.1 — single source of truth for the displayed version. Juz caught
+// v0.9.0 displaying v0.8.0 on Safari, Chrome and Edge: aboutHtml and
+// __cyclingApp hardcoded '0.8.0' while the SW cache had moved to
+// v0.9.0 — and the old checks pinned '0.8.0' too, so the suite passed
+// while the label was stale. The displayed version MUST equal the SW
+// cache version, so a stale label can never ship again.
+{
+  const appVersion = app.match(/const APP_VERSION = '([0-9.]+)';/)?.[1];
+  const swJs = read('sw.js');
+  const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
+  check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
+  check('displayed version is 0.9.1', appVersion === '0.9.1', `appVersion=${appVersion}`);
+  check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
+  check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
+  check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
+  check('no hardcoded stale version in the UI', !app.includes("version: '0.8.0'") && !app.includes('Cycling App v0.8.0'));
+}
+
+// v0.9.1 — update pill (Juz approved 2026-12-03): the server can serve
+// a new version while phones keep showing the old cached copy, so the
+// app must tell the rider an update is waiting (reference app's pill).
+{
+  const swJs = read('sw.js');
+  check('sw install does not auto-skipWaiting', !swJs.includes('.then(() => self.skipWaiting())'));
+  check('sw precaches with cache:reload', swJs.includes("new Request(u, { cache: 'reload' })"));
+  check('sw handles SKIP_WAITING message', swJs.includes('SKIP_WAITING') && swJs.includes('self.skipWaiting()'));
+  check('sw still claims clients on activate', swJs.includes('clients.claim()'));
+  check('update pill element exists', read('index.html').includes('id="updatePill"'));
+  check('update pill wired in app', app.includes('updatefound') && app.includes('controllerchange') && app.includes("postMessage({ type: 'SKIP_WAITING' })"));
+  check('update pill suppressed while riding', app.includes('if (!pill || state.ride') && app.includes('renderPendingUpdate()'));
+  check('update pill CSS exists', read('css/style.css').includes('.update-pill'));
+}
 
 // v0.8.0 — Liberty basemap (Juz approved 2026-12-03, daylight only).
 {
@@ -1078,7 +1108,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.9.0', sw.includes('cycling-app-v0.9.0'));
+check('sw cache v0.9.1', sw.includes('cycling-app-v0.9.1'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
