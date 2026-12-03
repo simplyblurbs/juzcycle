@@ -22,14 +22,28 @@
 //
 // v0.7.1: while Piper is still loading, prompts are HELD in the Piper
 // queue instead of falling back instantly to the built-in voice —
-// v0.7.0 fell back at once, so during the whole ~90 MB first download
-// every prompt went to speechSynthesis, which is silent on Juz's
-// iPhone speaker (audible only on earphones) and the prompt was then
-// lost. The hold is bounded (30 s); only a definitive Piper failure
-// falls back immediately. A failed load stays failed for the page
-// session — the rider retries by reloading on Wi-Fi, as the HUD note
-// says; restarting the load on every unlock would make the next
-// prompt hold for a load that already failed once.
+// v0.7.0 fell back at once, so during the whole first download every
+// prompt went to speechSynthesis, silent on Juz's iPhone speaker, and
+// was lost. Only a definitive Piper failure falls back immediately. A
+// failed load stays failed for the page session — the rider retries
+// by reloading on Wi-Fi, as the HUD note says; restarting the load on
+// every unlock would make the next prompt hold for a load that already
+// failed once.
+//
+// v0.7.2: the v0.7.1 hold was bounded at 30 s from enqueue — but the
+// ~90 MB first download on mobile data takes longer than that, so
+// each held confirmation expired into the silent built-in fallback
+// and was lost. Each toggle re-enqueued a fresh confirmation with a
+// fresh 30 s window; only after enough toggles (and minutes) was
+// Piper ready when a toggle happened — the toggle dance Juz reported.
+// The hold is now UNBOUNDED while Piper is still loading: a prompt
+// waits until Piper is ready or definitively fails, however long the
+// download takes. The queue cap (max 5), per-turn supersede and the
+// stop/mute generation bump already bound the queue, so nothing
+// wedges. A download that makes no progress for a long window is
+// surfaced honestly in the toggle/HUD (stalled) instead of silently
+// falling back — the stall guard lives at the LOAD level, never at
+// the prompt level.
 //
 // Pure module except for speechSynthesis, AudioContext, localStorage
 // and the dynamic Piper import, so it is unit-testable in node and
@@ -62,11 +76,16 @@ export function setVoiceOn(on) {
 // carries on); 'unsupported' — no module import / no AudioContext.
 export const PIPER_VOICE_ID = 'en_GB-alba-medium';
 const PIPER_MAX_QUEUE = 5; // a stale backlog must never speak turn prompts minutes late
-// How long a prompt enqueued while Piper is still loading waits for
-// the natural voice before falling back to the built-in one (v0.7.1).
-// First load is ~90 MB; 30 s covers a slow download while bounding
-// the wait, so a stalled download can never hold a prompt forever.
-const PIPER_HOLD_MS = 30000;
+// Load-level stall guard (v0.7.2): if the Piper download makes NO
+// progress for this long, the toggle/HUD say so honestly ("download
+// stalled — check connection") instead of silently falling back.
+// Prompts still wait — the guard never expires a held prompt; it only
+// surfaces the stall. There is NO prompt-level timeout any more: the
+// v0.7.1 30 s bound expired on slow mobile downloads and caused the
+// toggle dance (each toggle re-enqueued with a fresh window).
+const PIPER_STALL_MS = 120000;
+let piperStallTimer = null;
+let piperLastProgressAt = 0;
 let piperSession = null;
 let piperLoadPromise = null;
 let piperAudioCtx = null;
@@ -80,11 +99,14 @@ function piperReady() { return voiceState.piper === 'ready' && !!piperSession; }
 export function piperStatus() { return voiceState.piper; }
 export function voiceEngine() { return piperReady() ? 'piper' : 'speech'; }
 export function voiceStatus() {
-  return { on: isVoiceOn(), engine: voiceEngine(), piper: voiceState.piper, piperProgress: voiceState.piperProgress, available: voiceState.available };
+  return { on: isVoiceOn(), engine: voiceEngine(), piper: voiceState.piper, piperProgress: voiceState.piperProgress, piperStalled: voiceState.piperStalled, available: voiceState.available };
 }
 export function onVoiceStatusChange(fn) {
   if (typeof fn === 'function') piperStatusListeners.add(fn);
   return () => piperStatusListeners.delete(fn);
+}
+function notifyPiperListeners(s) {
+  for (const fn of piperStatusListeners) { try { fn(s); } catch { /* listener must never break voice */ } }
 }
 function setPiperState(s) {
   if (voiceState.piper === s) return;
@@ -95,7 +117,7 @@ function setPiperState(s) {
   // claiming voice works. When the built-in API exists, the 3 s
   // voices check (armVoicesCheck) decides availability instead.
   if (s === 'failed' && typeof speechSynthesis === 'undefined') voiceState.available = false;
-  for (const fn of piperStatusListeners) { try { fn(s); } catch { /* listener must never break voice */ } }
+  notifyPiperListeners(s);
 }
 
 // Start loading Piper in the background (v0.7.0): engine + voice,
@@ -122,6 +144,9 @@ export function ensurePiperLoading() {
 async function loadPiper() {
   setPiperState('loading');
   voiceState.piperProgress = null;
+  voiceState.piperStalled = false;
+  piperLastProgressAt = performance.now();
+  armStallWatchdog();
   try {
     const tts = await import('@jtsage/piper-tts-web');
     // Download progress (v0.7.1): the library reports per-file
@@ -133,11 +158,13 @@ async function loadPiper() {
     const reader = new tts.CachedFileReader({
       progress: ({ url, total, loaded }) => {
         if (typeof url !== 'string' || !url.includes('.onnx') || url.endsWith('.json') || !(total > 0)) return;
+        piperLastProgressAt = performance.now();
+        if (voiceState.piperStalled) { voiceState.piperStalled = false; notifyPiperListeners('loading'); }
         const frac = Math.max(0, Math.min(1, loaded / total));
         const pct = Math.floor(frac * 100);
         if (voiceState.piperProgress == null || Math.floor(voiceState.piperProgress * 100) !== pct) {
           voiceState.piperProgress = frac;
-          for (const fn of piperStatusListeners) { try { fn('loading'); } catch { /* listener must never break voice */ } }
+          notifyPiperListeners('loading');
         }
       },
     });
@@ -145,15 +172,49 @@ async function loadPiper() {
     await session.waitReady;
     piperSession = session;
     voiceState.piperProgress = null;
+    voiceState.piperStalled = false;
+    clearStallWatchdog();
     setPiperState('ready');
   } catch {
     // CDN unreachable, tab memory pressure, old browser — fall back
     // silently to the built-in voice. The ride never waits on this.
     piperSession = null;
     voiceState.piperProgress = null;
+    voiceState.piperStalled = false;
+    clearStallWatchdog();
     setPiperState('failed');
   }
   return piperSession;
+}
+
+// Load-level stall guard (v0.7.2): while Piper is still loading, a
+// watchdog checks every 30 s whether the download has made any
+// progress (a progress event, or the load starting). After
+// PIPER_STALL_MS with none, the toggle/HUD say the download is
+// stalled — honestly, instead of silently falling back. The guard
+// never expires a held prompt: progress clears the flag and prompts
+// keep waiting. Cleared when the load settles either way, so no timer
+// outlives the load (and node test runs: the timer is unref'd where
+// the platform supports it).
+function armStallWatchdog() {
+  clearStallWatchdog();
+  const check = () => {
+    piperStallTimer = null;
+    if (voiceState.piper !== 'loading') return;
+    if (performance.now() - piperLastProgressAt > PIPER_STALL_MS && !voiceState.piperStalled) {
+      voiceState.piperStalled = true;
+      notifyPiperListeners('loading');
+    }
+    if (voiceState.piper === 'loading') {
+      piperStallTimer = setTimeout(check, 30000);
+      if (typeof piperStallTimer.unref === 'function') piperStallTimer.unref();
+    }
+  };
+  piperStallTimer = setTimeout(check, 30000);
+  if (typeof piperStallTimer.unref === 'function') piperStallTimer.unref();
+}
+function clearStallWatchdog() {
+  if (piperStallTimer != null) { clearTimeout(piperStallTimer); piperStallTimer = null; }
 }
 
 // Synchronous audio unlock in a user tap (v0.7.0, from the v8 proof
@@ -216,13 +277,17 @@ async function pumpPiperQueue() {
       const gen = piperGeneration;
       if (!piperReady()) {
         // Piper is still loading: HOLD the prompt for the natural
-        // voice (bounded wait) instead of falling back instantly to
-        // the built-in voice — v0.7.0 fell back at once, so during
-        // the whole first download every prompt went to
-        // speechSynthesis, silent on Juz's iPhone speaker, and was
-        // then lost. Only a definitive failure or the bound running
-        // out falls back; a stop/mute while waiting drops the prompt.
-        const ready = await waitForPiperReady(item.enqueuedAtPerf);
+        // voice instead of falling back to the built-in voice —
+        // v0.7.0 fell back at once, so during the whole first
+        // download every prompt went to speechSynthesis, silent on
+        // Juz's iPhone speaker, and was then lost. The hold is
+        // UNBOUNDED while loading (v0.7.2: the v0.7.1 30 s bound
+        // expired on slow mobile downloads and caused the toggle
+        // dance — each toggle re-enqueued with a fresh window). Only
+        // a definitive failure falls back; a stop/mute while waiting
+        // drops the prompt. The queue cap, per-turn supersede and the
+        // generation bump already bound the queue, so nothing wedges.
+        const ready = await waitForPiperReady();
         if (gen !== piperGeneration || !isVoiceOn()) continue;
         if (!ready) { speakBuiltIn(item.text); continue; }
       }
@@ -275,20 +340,29 @@ async function pumpPiperQueue() {
 }
 
 // Wait for Piper to become ready for a prompt enqueued while it was
-// still loading — bounded so a stalled download can never hold a
-// prompt forever. Returns true when Piper is ready, false when it has
-// definitively failed, is unsupported, or the bound ran out (the
-// caller then falls back to the built-in voice). Wakes early when the
-// load settles instead of polling on a fixed timer.
-async function waitForPiperReady(enqueuedAtPerf) {
-  const deadline = enqueuedAtPerf + PIPER_HOLD_MS;
+// still loading — UNBOUNDED (v0.7.2): there is no deadline any more.
+// The v0.7.1 30 s bound expired on slow mobile downloads, so each
+// held prompt fell back to the silent built-in voice and was lost,
+// and each toggle re-enqueued with a fresh window (the toggle dance).
+// Returns true when Piper is ready, false only when it has
+// definitively failed, is unsupported, or can never load (voice
+// muted). Wakes early when the load settles instead of polling on a
+// fixed timer: the race on the load promise resolves the moment the
+// load finishes, so a held prompt speaks at once when Piper is ready
+// — no second tap, no toggle. A stop/mute ends the wait via the
+// generation check in the caller (the pump re-checks gen after this
+// returns); the loop itself also bails when voice is off.
+async function waitForPiperReady() {
   for (;;) {
     if (piperReady()) return true;
     const s = voiceState.piper;
     if (s === 'failed' || s === 'unsupported') return false;
-    const remaining = deadline - performance.now();
-    if (remaining <= 0) return false;
-    const sleep = new Promise((r) => setTimeout(r, Math.min(remaining, 1000)));
+    if (!isVoiceOn()) return false;
+    if (s === 'idle') {
+      ensurePiperLoading();
+      if (!piperLoadPromise) return false;
+    }
+    const sleep = new Promise((r) => setTimeout(r, 1000));
     if (piperLoadPromise) await Promise.race([piperLoadPromise.then(() => undefined, () => undefined), sleep]);
     else await sleep;
   }
@@ -296,10 +370,10 @@ async function waitForPiperReady(enqueuedAtPerf) {
 
 // Speak one prompt. Piper first when ready (queued, never overlapping);
 // while Piper is still loading the prompt is HELD in the Piper queue
-// (v0.7.1, bounded wait) instead of falling back instantly — the
-// built-in voice is silent on Juz's iPhone speaker, so an instant
-// fallback loses the prompt. Only a definitive Piper failure falls
-// back at once. Returns false when muted or when no voice is
+// (v0.7.1, unbounded since v0.7.2) instead of falling back instantly
+// — the built-in voice is silent on Juz's iPhone speaker, so an
+// instant fallback loses the prompt. Only a definitive Piper failure
+// falls back at once. Returns false when muted or when no voice is
 // available — callers must not treat a false return as an error.
 export function speak(text, key) {
   if (!isVoiceOn()) return false;
@@ -389,10 +463,12 @@ export const voiceState = {
   available: true, unlocked: false, voices: 0, heard: false,
   engine: 'speech', piper: 'idle',
   // Piper download progress 0..1 while loading (null when unknown or
-  // cached), and how many prompts were held for Piper while it loaded
-  // (v0.7.1 — the harness asserts the hold instead of an instant
-  // built-in fallback).
-  piperProgress: null, piperHeld: 0,
+  // cached), whether the download has made no progress for a long
+  // window (v0.7.2 stall guard — surfaced honestly, never expires a
+  // held prompt), and how many prompts were held for Piper while it
+  // loaded (v0.7.1 — the harness asserts the hold instead of an
+  // instant built-in fallback).
+  piperProgress: null, piperStalled: false, piperHeld: 0,
   // Piper prompt timings (v0.7.0, measured in the harness): delay from
   // speak() to playback start. firstPiperDelayMs is the cold first
   // synthesis (includes ONNX warmup); lastPiperDelayMs is the most
@@ -568,7 +644,9 @@ export function unlockVoice(confirmText) {
     // at once through the built-in voice, which is silent on Juz's
     // iPhone speaker, so the rider heard nothing and the confirmation
     // was lost. The banner shows the text immediately; the voice
-    // joins in once Piper is ready (bounded hold, then built-in).
+    // joins in once Piper is ready (unbounded hold since v0.7.2 —
+    // it waits for Piper however long the download takes, and only
+    // a definitive failure falls back to built-in).
     // The AudioContext was already unlocked synchronously in this
     // tap, so the later playback — issued from a timer/GPS callback,
     // not the gesture chain — is still allowed.

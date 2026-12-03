@@ -1036,6 +1036,10 @@ function voiceToggleLabel() {
   // toggle still claimed voice was on).
   if (st.piper === 'failed') return '⚠️ Voice failed to load — reload on Wi-Fi';
   if (st.piper === 'loading') {
+    // v0.7.2: a download that has made no progress for a long window
+    // says so plainly — the rider is not left wondering why nothing
+    // has been heard. Prompts are still held for Piper, not lost.
+    if (st.piperStalled) return '⚠️ Voice download stalled — check connection';
     return st.piperProgress != null
       ? `🔊 Voice guidance on — voice loading… ${Math.round(st.piperProgress * 100)}%`
       : '🔊 Voice guidance on — voice loading…';
@@ -1447,7 +1451,12 @@ function syncVoiceNote() {
   if (!note || !state.ride) return;
   if (!isVoiceOn()) { note.hidden = true; refreshVoiceToggles(); return; }
   const st = voiceStatus();
-  if (st.piper === 'failed' && voiceAvailable()) {
+  // v0.7.2: a stalled download says so plainly — prompts are held,
+  // not lost, and speak once the download resumes.
+  if (st.piper === 'loading' && st.piperStalled) {
+    note.textContent = 'Natural voice download stalled — check your connection. Prompts are held and will speak once it resumes.';
+    note.hidden = false;
+  } else if (st.piper === 'failed' && voiceAvailable()) {
     note.textContent = 'Natural voice failed to load — reload on Wi-Fi to retry. Built-in voice is being used instead.';
     note.hidden = false;
   } else if (!voiceAvailable()) {
@@ -1811,7 +1820,7 @@ function aboutHtml() {
   const s = state.stats;
   const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
   return `<dl class="sheet-list">
-    <dt>Cycling App v0.7.1 — Singapore</dt>
+    <dt>Cycling App v0.7.2 — Singapore</dt>
     <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording, Singapore address search. No accounts, no tracking. Address search goes through a small proxy (OneMap) only when configured — otherwise it is keyless Photon — and typed searches carry no identity either way.</dd>
     <dt>Data (live counts)</dt>
     <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
@@ -1976,7 +1985,15 @@ async function boot() {
     else setTimeout(() => preloadPiperVoice(), 1500);
   };
   schedulePiperPreload();
+  // v0.7.2: start the voice download on the FIRST interaction
+  // anywhere (one tap on search, layers, plan — anything), not only
+  // at idle. The rider usually taps around long before Start Ride, so
+  // the ~90 MB first download is already running by the time they
+  // ride, and no toggle or Wi-Fi pre-activation is ever needed: the
+  // voice joins automatically once ready. One-time; preload is
+  // idempotent and skips when voice is off.
+  window.addEventListener('pointerdown', () => preloadPiperVoice(), { once: true });
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.7.1', map, voice: voiceState };
+  window.__cyclingApp = { state, region, version: '0.7.2', map, voice: voiceState };
 }
 document.addEventListener('DOMContentLoaded', boot);
