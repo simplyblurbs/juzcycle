@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.6.5)
+# Cycling App — Singapore (v0.9.0)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -48,10 +48,13 @@ search (see v0.5.0 notes); everything else is static.
 - **Map Layers panel** (left) — collapsible card with a master
   **All Paths** switch that genuinely turns every path layer off and
   back on, per-loop toggles with live km, Rail Corridor, cycling
-  paths, parks, bike parking, MRT, rain zones, and a **Fun rides**
-  group of curated routes built from the app's own official data
-  (full PCN loops, Rail Corridor end-to-end). Every row frames its
-  layer on the map.
+  paths, parks, bike parking, MRT, rain zones, and a **Theme routes**
+  group of genuinely themed rides — 3 shape routes (Star, Heart,
+  Butterfly, each tracing its shape on the map) and 12 interest themes
+  (Heritage, Hawker, Parks, Coastal, Sunset, Reservoirs, Marina Icons,
+  Street Art, City Lights, Family Easy, WWII History, River Trail) plus
+  the Rail Corridor end-to-end. Every row frames its route on the map,
+  and one tap rides it.
 - **Weather card** (first card in the bottom sheet) — temperature,
   condition, go/no-go verdict, severity rail, UV and PM2.5 with
   plain-language words. **Honest labels:** a value is shown as live
@@ -135,6 +138,31 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.9.0 release notes
+
+- **Real theme routes.** The v0.8.0 "Theme Routes" were the same PCN
+  loops relabelled with a theme word — Juz corrected that, so the
+  section now lists only genuinely themed rides, each one-tap ride:
+  3 shape routes of our own design (Star 44.5 km, Heart 44.0 km,
+  Butterfly 44.5 km — each validated to trace its shape on the map)
+  and 12 interest themes (Heritage Trail 10.1 km, Hawker Trail
+  13.4 km, Parks Tour 26.6 km, Coastal Ride 36.9 km, Sunset Ride
+  9.6 km, Reservoirs Loop 28.7 km, Marina Icons 6.1 km, Street Art
+  Trail 5.3 km, City Lights 12.8 km, Family Easy 22.1 km, WWII
+  History Trail 78.9 km, River Trail 6.4 km), plus the Rail Corridor
+  end-to-end where it was. Every themed stop's coordinates were
+  verified against Photon, Nominatim or the app's own NParks/LTA
+  data — never guessed (Maxwell Food Centre is left out: it verified
+  on neither Photon nor Nominatim). The 7 loop rows keep their own
+  "Park Connector loops" section and their one-tap ride, with no
+  theme labels on them. Shape routes and interest themes are grouped
+  under their own sub-headings in the panel. The waypoint-chain +
+  A* machinery is shared with the loops (circuits join at the
+  nearest waypoint and close; linear trails start at the first stop
+  and end at the last), so Start Ride, voice guide and reroute work
+  unchanged. Static suite 496/0, browser harness 305/0, zero app
+  console errors.
 
 ## v0.6.5 release notes
 
