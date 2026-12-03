@@ -158,7 +158,7 @@ check('voice confirmation is never gated on the voice list', !voice.includes('vo
 check('voiceschanged only updates voice bookkeeping, never gates speaking', voice.includes("addEventListener('voiceschanged'") && voice.includes('refreshVoiceCount()'));
 check('voice state turns unavailable when voices never arrive after a confirmation', voice.includes('VOICE_CHECK_DELAY_MS = 3000') && voice.includes('if (voiceState.heard) return'));
 check('confirmation is never skipped when a prompt is speaking (v0.6.4: it queues behind it)', !voice.includes('primePlaying') && voice.includes('function playPendingConfirm()'));
-check('ride HUD syncs the voice-unavailable note every second', app.includes('syncVoiceNote()') && app.includes('note.hidden = voiceAvailable()'));
+check('ride HUD syncs the voice note every second (incl. Piper-failed state)', app.includes('syncVoiceNote()') && app.includes('Natural voice failed to load') && app.includes('Voice guidance is not available on this device.'));
 check('voice surfaces an unavailable state instead of failing silently', voice.includes('voiceAvailable') && voice.includes('voiceState'));
 check('voice choice is persisted, default on', voice.includes("PREF_KEY = 'juzcycle-voice'") && voice.includes("getItem(PREF_KEY) !== 'off'"));
 check('voice prompts at 200 m / 50 m / at the turn', voice.includes('VOICE_FAR_M = 200') && voice.includes('VOICE_NEAR_M = 50') && voice.includes('VOICE_NOW_M = 12'));
@@ -183,6 +183,20 @@ check('voice tries Piper first (natural voice, en_GB-alba-medium), falls back to
 // browser harness's 8 reroute checks caught it, but the static suite
 // did not. Pin the literal so it can never slip through again.
 check('voice guide reports offRoute: true when the projection is beyond OFF_ROUTE_M', voice.includes('if (proj.offM > OFF_ROUTE_M) return { next: nextInfo(proj.alongKm), arrived, offRoute: true }'));
+check('off-route threshold is 45 m (v0.7.1: 80 m missed wrong turns onto nearby parallel streets)', voice.includes('OFF_ROUTE_M = 45'));
+// v0.7.1: while Piper is still loading, prompts are HELD in the Piper
+// queue (bounded wait) instead of falling back instantly to the
+// built-in voice — v0.7.0 fell back at once, so during the whole first
+// download every prompt went to speechSynthesis, silent on Juz's
+// iPhone speaker, and was lost. Only a definitive failure falls back
+// at once; a failed load can be retried; the toggle shows real
+// download progress and says plainly when Piper has failed.
+check('voice holds prompts while Piper loads (bounded wait, no instant built-in fallback)', voice.includes('PIPER_HOLD_MS = 30000') && voice.includes('waitForPiperReady') && voice.includes("speakBuiltIn(item.text); continue;"));
+check('voice falls back at once only when Piper has definitively failed', voice.includes("return speakBuiltIn(text); // 'failed' | 'unsupported'"));
+check('Start Ride confirmation is queued for Piper while it loads, not spoken via built-in in the tap', voice.includes("speak(confirmText, 'confirm:once')"));
+check('failed Piper load is not silently restarted (ensurePiperLoading never resets state)', voice.includes("if (voiceState.piper !== 'idle' || piperLoadPromise) return piperLoadPromise;"));
+check('voice reports real download progress for the toggle', voice.includes('piperProgress') && voice.includes('progress: ({ url, total, loaded })'));
+check('voice toggle says plainly when Piper failed (reload on Wi-Fi)', app.includes('Voice failed to load — reload on Wi-Fi'));
 check('Piper preloads in the background at app idle, never at Start Ride', voice.includes('export function preloadPiperVoice()') && app.includes('requestIdleCallback') && app.includes('preloadPiperVoice()'));
 check('voice toggle honestly shows loading vs ready', app.includes('voice loading') && voice.includes('onVoiceStatusChange'));
 check('Piper prompts queue in order without overlap, stale prompts for a turn are dropped', voice.includes('piperQueue') && voice.includes('pumpPiperQueue') && voice.includes('promptGroup'));
@@ -199,7 +213,7 @@ check('voice module exposes its state for the harness', app.includes('voice: voi
 // destination, and a failed A* keeps the old route visible.
 const reroute = read('js/reroute.js');
 check('reroute module exists with sustained/cooldown/near-dest rules', reroute.includes('REROUTE_SUSTAIN_MS = 4000') && reroute.includes('REROUTE_COOLDOWN_MS = 30000') && reroute.includes('REROUTE_NEAR_DEST_M = 100'));
-check('reroute threshold matches voice off-route threshold (80 m)', reroute.includes('REROUTE_OFF_M = 80'));
+check('reroute threshold matches voice off-route threshold (45 m)', reroute.includes('REROUTE_OFF_M = 45'));
 check('reroute choice is persisted, default on', reroute.includes("PREF_KEY = 'juzcycle-reroute'") && reroute.includes("getItem(PREF_KEY) !== 'off'"));
 check('reroute toggle in Plan view + ride HUD', app.includes('id="reroute-toggle"') && app.includes('id="reroute-toggle-ride"'));
 check('wrong-turn alert vibrates where supported', app.includes('navigator.vibrate(200)'));
@@ -326,7 +340,7 @@ check('app uses the combined OneMap + Photon search', app.includes('createCombin
 check('app reads a ?onemapProxy= testing override', app.includes("get('onemapProxy')"));
 check('OneMap credited in ATTRIBUTION.md', read('ATTRIBUTION.md').includes('OneMap (Singapore Land Authority)'));
 check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land Authority)') && app.includes('Cloudflare Worker proxy'));
-check('app version is v0.7.0', app.includes("version: '0.7.0'"));
+check('app version is v0.7.1', app.includes("version: '0.7.1'"));
 
 // OneMap module unit tests (pure modules — no browser needed).
 const { formatOneMapLabel, parseOneMapResults, mergeAddressResults, createOneMapSearch, createCombinedAddressSearch } = await import('../js/address.js');
@@ -663,6 +677,79 @@ const { createRerouteTracker } = await import('../js/reroute.js');
   t4.update({ offRoute: true, distToDestM: 50 }, 0);
   const near = t4.update({ offRoute: true, distToDestM: 50 }, 5000);
   check('reroute tracker never reroutes within 100 m of the destination', near.reroute === false && near.reason === 'near-destination', JSON.stringify(near));
+  // v0.7.1: a single on-route fix inside an excursion is GPS flicker
+  // — it must not reset the 4 s sustain clock (the old rule reset on
+  // ANY on-route fix, so a real wrong turn with noisy GPS never
+  // rerouted). Two in a row end the excursion.
+  const t5 = createRerouteTracker();
+  t5.update({ offRoute: true, distToDestM: 5000 }, 0);
+  t5.update({ offRoute: true, distToDestM: 5000 }, 1000);
+  const flick = t5.update({ offRoute: false, distToDestM: 5000 }, 1500);
+  check('reroute tracker tolerates a single on-route flicker (no reroute yet, clock kept)', flick.reroute === false && t5.rerouteCount === 0, JSON.stringify(flick));
+  t5.update({ offRoute: true, distToDestM: 5000 }, 2000);
+  t5.update({ offRoute: true, distToDestM: 5000 }, 3000);
+  const fired = t5.update({ offRoute: true, distToDestM: 5000 }, 4000);
+  check('reroute tracker still fires after 4 s despite the flicker', fired.reroute === true && t5.rerouteCount === 1, JSON.stringify(fired));
+  const t6 = createRerouteTracker();
+  t6.update({ offRoute: true, distToDestM: 5000 }, 0);
+  t6.update({ offRoute: false, distToDestM: 5000 }, 1000);
+  t6.update({ offRoute: false, distToDestM: 5000 }, 2000);
+  const again = t6.update({ offRoute: true, distToDestM: 5000 }, 3000);
+  check('two consecutive on-route fixes end the excursion (alert fires again)', again.alert === true && again.reroute === false, JSON.stringify(again));
+}
+// Ride distance + instantaneous speed (v0.7.1, js/ride-stats.js):
+// standstill GPS jitter must not accumulate distance or read as
+// speed; steady movement must count and read a sane speed, distinct
+// from the average; absurd jumps re-anchor without counting.
+check('ride uses the ride-stats filter for distance (not raw fix deltas)', app.includes('createRideStats()') && app.includes('state.ride.stats.noteFix(pos'));
+check('ride HUD Speed shows instantaneous speed, Average stays distance/elapsed', app.includes('state.ride.stats.speedKmh()') && app.includes('state.ride.distKm / hrs'));
+check('ride-stats module cached offline by the service worker', read('sw.js').includes('./js/ride-stats.js'));
+const { createRideStats } = await import('../js/ride-stats.js');
+{
+  const jitter = createRideStats();
+  const base = [103.8198, 1.3521];
+  // Stationary, 30 s of fixes wandering ±3 m (GPS jitter): nothing counts.
+  jitter.noteFix(base, { nowMs: 0 });
+  for (let i = 1; i <= 30; i++) {
+    const d = (i % 2 === 0 ? 1 : -1) * 0.00002; // ~2.2 m
+    jitter.noteFix([base[0] + d, base[1] + d * 0.5], { nowMs: i * 1000 });
+  }
+  check('stationary GPS jitter accumulates ~0 distance', jitter.distKm < 0.001, `distKm=${jitter.distKm}`);
+  check('stationary GPS jitter reads 0.0 km/h speed', jitter.speedKmh(30000) === 0, `speed=${jitter.speedKmh(30000)}`);
+  // Steady riding at 5 m/s (~18 km/h) with Doppler speed reported:
+  // distance counts, speed reads ~18 km/h.
+  const ride = createRideStats();
+  ride.noteFix(base, { speedMs: 5, nowMs: 0 });
+  for (let i = 1; i <= 10; i++) {
+    ride.noteFix([base[0] + i * 0.000045, base[1]], { speedMs: 5, nowMs: i * 1000 }); // ~5 m per fix east
+  }
+  check('steady riding accumulates real distance', ride.distKm > 0.04 && ride.distKm < 0.06, `distKm=${ride.distKm.toFixed(3)}`);
+  check('steady riding reads ~18 km/h instantaneous speed', Math.abs(ride.speedKmh(10000) - 18) < 1, `speed=${ride.speedKmh(10000).toFixed(1)}`);
+  // Same ride without Doppler speed: displacement fallback still reads a sane speed.
+  const noDoppler = createRideStats();
+  noDoppler.noteFix(base, { nowMs: 0 });
+  for (let i = 1; i <= 10; i++) {
+    noDoppler.noteFix([base[0] + i * 0.000045, base[1]], { nowMs: i * 1000 });
+  }
+  check('no-Doppler fallback reads a sane speed from displacement', noDoppler.speedKmh(10000) > 10 && noDoppler.speedKmh(10000) < 25, `speed=${noDoppler.speedKmh(10000).toFixed(1)}`);
+  check('no-Doppler fallback counts the same distance', Math.abs(noDoppler.distKm - ride.distKm) < 0.001, `distKm=${noDoppler.distKm.toFixed(3)}`);
+  // Slow riding (2.8 m/fix, ~10 km/h) still counts — the anchor
+  // design accumulates sub-floor steps instead of dropping them.
+  const slow = createRideStats();
+  slow.noteFix(base, { nowMs: 0 });
+  for (let i = 1; i <= 10; i++) {
+    slow.noteFix([base[0] + i * 0.000025, base[1]], { nowMs: i * 1000 }); // ~2.8 m per fix
+  }
+  check('slow riding still accumulates distance (anchor, not per-fix floor)', slow.distKm > 0.02, `distKm=${slow.distKm.toFixed(3)}`);
+  // Absurd jump (GPS glitch): re-anchors, counts nothing.
+  const jump = createRideStats();
+  jump.noteFix(base, { nowMs: 0 });
+  const j = jump.noteFix([base[0] + 0.01, base[1]], { nowMs: 1000 }); // ~1.1 km in 1 s
+  check('absurd one-fix jump counts no distance', j.kind === 'jump' && jump.distKm === 0, JSON.stringify(j));
+  const j2 = jump.noteFix([base[0] + 0.01 + 0.000045, base[1]], { nowMs: 2000 });
+  check('riding resumes from the new anchor after a jump', j2.kind === 'move' && jump.distKm > 0.004, JSON.stringify(j2));
+  // Stale: no fix for > 3 s — speed is 0, not the last value.
+  check('speed is 0 when fixes stop (stale)', ride.speedKmh(20000) === 0, `speed=${ride.speedKmh(20000)}`);
 }
 check('small parks hidden below zoom 12 (ha < 50)', app.includes("['step', ['zoom']") && app.includes("['>=', ['coalesce', ['get', 'ha'], 0], 50]"));
 check('small parks hidden below zoom 15 (ha < 5)', app.includes("['>=', ['coalesce', ['get', 'ha'], 0], 5]"));
@@ -817,7 +904,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.7.0', sw.includes('cycling-app-v0.7.0'));
+check('sw cache v0.7.1', sw.includes('cycling-app-v0.7.1'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -1,4 +1,4 @@
-// v0.7.0 headless browser check — mobile 390x844 + desktop 1280x800.
+// v0.7.1 headless browser check — mobile 390x844 + desktop 1280x800.
 // Requires Playwright Chromium (playwright-core):  npm i -D playwright-core
 // Run: node tests/verify-browser.mjs   (serves the app on :8123 first)
 // Exits 2 if Playwright is not installed (check not run, not passed).
@@ -235,7 +235,7 @@ async function ensurePiperCdn() {
   }
   return true;
 }
-async function piperRoutes(page) {
+async function piperRoutes(page, { onnxDelayMs = 0 } = {}) {
   const pmime = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm', '.data': 'application/octet-stream', '.onnx': 'application/octet-stream' };
   const match = (url) => { for (const [needle, file] of PIPER_ROUTE_MAP) if (url.includes(needle)) return file; return null; };
   await page.route('**/cdn.jsdelivr.net/**', (r) => {
@@ -243,9 +243,12 @@ async function piperRoutes(page) {
     if (!f) { console.log('[piper-voice] UNMAPPED jsdelivr:', r.request().url()); return r.abort(); }
     return r.fulfill({ body: fs.readFileSync(path.join(PIPER_CDN_DIR, f)), contentType: pmime[path.extname(f)] || 'application/octet-stream' });
   });
-  await page.route('**/huggingface.co/**', (r) => {
+  await page.route('**/huggingface.co/**', async (r) => {
     const f = match(r.request().url());
     if (!f) { console.log('[piper-voice] UNMAPPED huggingface:', r.request().url()); return r.abort(); }
+    // v0.7.1: optionally stall the 63 MB voice model so the test can
+    // start a ride while Piper is still loading (slow first download).
+    if (f === 'en_GB-alba-medium.onnx' && onnxDelayMs > 0) await new Promise((res) => setTimeout(res, onnxDelayMs));
     return r.fulfill({ body: fs.readFileSync(path.join(PIPER_CDN_DIR, f)), contentType: pmime[path.extname(f)] || 'application/octet-stream' });
   });
 }
@@ -305,7 +308,7 @@ try {
       };
     });
     console.log(`\n[${label} ${w}x${h}]`, JSON.stringify(state, null, 2));
-    ok(label, 'app booted v0.7.0', state?.version === '0.7.0');
+    ok(label, 'app booted v0.7.1', state?.version === '0.7.1');
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);
@@ -915,7 +918,7 @@ try {
     await page.waitForTimeout(600);
     const about = await page.evaluate(() => {
       const t = document.querySelector('#sheet-content')?.textContent || '';
-      return { version: t.includes('v0.7.0'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
+      return { version: t.includes('v0.7.1'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
     });
     ok(label, 'About sheet opens with version', about.version);
     ok(label, 'About sheet carries the full credits', about.osm && about.ofm && about.sgd, JSON.stringify(about));
@@ -1264,6 +1267,257 @@ try {
     }
   }
 
+  // v0.7.1: hold while Piper loads — the v0.7.0 ride heard nothing on
+  // the speaker because every prompt fell back instantly to the
+  // built-in voice while the ~90 MB first download was still running.
+  // Here the voice model is stalled 12 s, so Start Ride happens while
+  // Piper is loading: the confirmation must be HELD for Piper (never
+  // spoken via built-in), the toggle must say loading, and the held
+  // confirmation must speak via Piper once ready — unlocked in the
+  // tap, played later from the queue worker, not the gesture chain.
+  // Then a turn prompt issued from a GPS fix (also not a tap) must
+  // speak via Piper too.
+  {
+    const label = 'piper-hold';
+    const cdnReady = await ensurePiperCdn();
+    if (!cdnReady) {
+      console.log(`\n[${label}] SKIP — Piper CDN files unavailable (no internet to download them)`);
+    } else {
+      const { ctx, page, errors } = await newPage(label, 390, 844);
+      await piperRoutes(page, { onnxDelayMs: 12000 });
+      await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+      // Wait until the background preload is actually loading (not
+      // idle, not ready yet).
+      let piperState = null;
+      for (let i = 0; i < 30; i++) {
+        await page.waitForTimeout(1000);
+        piperState = await page.evaluate(() => window.__cyclingApp?.voice?.piper);
+        if (piperState === 'loading') break;
+      }
+      ok(label, 'Piper is still loading when the rider starts (slow first download)', piperState === 'loading', `piper=${piperState}`);
+      await page.click('#plan-ride-btn');
+      await page.waitForTimeout(600);
+      await page.fill('#plan-from', 'Orchard');
+      await page.waitForTimeout(600);
+      await page.click('#plan-from-sugg li');
+      await page.waitForTimeout(500);
+      await page.fill('#plan-to', 'East Coast Park');
+      await page.waitForTimeout(600);
+      await page.click('#plan-to-sugg li');
+      await page.waitForTimeout(500);
+      await page.click('#show-routes');
+      await page.waitForTimeout(3500);
+      await page.click('#start-ride');
+      await page.waitForTimeout(1000);
+      const held = await page.evaluate(() => ({
+        builtIn: window.__speechCalls.slice(),
+        held: window.__cyclingApp?.voice?.piperHeld,
+        toggle: document.querySelector('#voice-toggle-ride')?.textContent || '',
+      }));
+      console.log(`[${label}] held state:`, JSON.stringify(held));
+      ok(label, 'Start Ride confirmation is held for Piper (no built-in fallback while loading)', !held.builtIn.some((t) => t.includes('Voice guidance on. Riding to')) && held.held >= 1, JSON.stringify(held));
+      ok(label, 'HUD toggle shows voice loading while Piper downloads', /loading/i.test(held.toggle), held.toggle);
+      // Wait for Piper to become ready, then the held confirmation
+      // speaks via Piper (delayed playback, unlocked in the tap).
+      let st = null;
+      for (let i = 0; i < 60; i++) {
+        await page.waitForTimeout(2000);
+        st = await page.evaluate(() => ({ piper: window.__cyclingApp?.voice?.piper, n: window.__cyclingApp?.voice?.piperSyntheses, peak: window.__cyclingApp?.voice?.lastPiperPeak }));
+        if (st.piper === 'ready' && st.n >= 1) break;
+      }
+      console.log(`[${label}] held confirmation played:`, JSON.stringify(st));
+      ok(label, 'held confirmation speaks via Piper once ready', st.piper === 'ready' && st.n >= 1 && (st.peak || 0) > 0.05, JSON.stringify(st));
+      const scAfter = await page.evaluate(() => window.__speechCalls.slice());
+      ok(label, 'held confirmation never fell back to built-in speech', !scAfter.some((t) => t.includes('Voice guidance on. Riding to')), JSON.stringify(scAfter.slice(-3)));
+      // Delayed playback from a GPS fix (not a tap): move 150 m before
+      // a turn — the guide's speak() runs in the watch callback and
+      // must produce Piper audio.
+      const p150 = await page.evaluate(() => {
+        const st2 = window.__cyclingApp.state;
+        const route = st2.routes[st2.selectedRoute];
+        const guide = st2.ride.voice;
+        const hav = (a, b) => {
+          const R = 6371, dLa = (b[1] - a[1]) * Math.PI / 180, dLo = (b[0] - a[0]) * Math.PI / 180;
+          const la1 = a[1] * Math.PI / 180, la2 = b[1] * Math.PI / 180;
+          const h = Math.sin(dLa / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLo / 2) ** 2;
+          return 2 * R * Math.asin(Math.sqrt(h));
+        };
+        const cum = [0];
+        for (let i = 1; i < route.coords.length; i++) cum.push(cum[i - 1] + hav(route.coords[i - 1], route.coords[i]));
+        const atKm = (km) => {
+          let i = 0;
+          while (i < cum.length - 1 && cum[i + 1] < km) i++;
+          const seg = Math.max(1e-9, cum[Math.min(i + 1, cum.length - 1)] - cum[i]);
+          const f = Math.max(0, Math.min(1, (km - cum[i]) / seg));
+          const a = route.coords[i], b = route.coords[Math.min(i + 1, route.coords.length - 1)];
+          return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+        };
+        const turns = guide.turns;
+        let j = turns.findIndex((t) => t.km > 0.5);
+        if (j < 0) j = 0;
+        return atKm(turns[j].km - 0.15);
+      });
+      const nBefore = (await page.evaluate(() => window.__cyclingApp?.voice?.piperSyntheses)) || 0;
+      await ctx.setGeolocation({ latitude: p150[1], longitude: p150[0] });
+      let nAfter = nBefore;
+      for (let i = 0; i < 30; i++) {
+        await page.waitForTimeout(2000);
+        nAfter = await page.evaluate(() => window.__cyclingApp?.voice?.piperSyntheses);
+        if (nAfter > nBefore) break;
+      }
+      ok(label, 'turn prompt from a GPS fix speaks via Piper (delayed playback, not a tap)', nAfter > nBefore, `before=${nBefore} after=${nAfter}`);
+      const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test|jsdelivr|huggingface/i.test(e));
+      ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+      await ctx.close();
+    }
+  }
+
+  // v0.7.1: wrong turn onto a nearby parallel street (55 m off the
+  // line) with a noisy GPS flicker — the v0.7.0 ride got NO alert and
+  // NO reroute: the 80 m threshold missed the deviation and one
+  // on-route fix reset the sustain clock. At 45 m with a
+  // flicker-tolerant sustain, the alert must fire at once and the
+  // reroute must fire after 4 s despite the flicker.
+  {
+    const label = 'reroute-near-miss';
+    const { ctx, page, errors } = await newPage(label, 390, 844);
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await page.click('#plan-ride-btn');
+    await page.waitForTimeout(600);
+    await page.fill('#plan-from', 'Orchard');
+    await page.waitForTimeout(600);
+    await page.click('#plan-from-sugg li');
+    await page.waitForTimeout(500);
+    await page.fill('#plan-to', 'East Coast Park');
+    await page.waitForTimeout(600);
+    await page.click('#plan-to-sugg li');
+    await page.waitForTimeout(500);
+    await page.click('#show-routes');
+    await page.waitForTimeout(3500);
+    await page.click('#start-ride');
+    await page.waitForTimeout(1500);
+    const nearMiss = await page.evaluate(() => {
+      const st = window.__cyclingApp.state;
+      const route = st.routes[st.selectedRoute];
+      const i = Math.floor(route.coords.length * 0.4);
+      const mid = route.coords[i];
+      const prev = route.coords[Math.max(0, i - 1)];
+      const next = route.coords[Math.min(route.coords.length - 1, i + 1)];
+      // 55 m perpendicular to the local route direction (parallel street).
+      const kx = 111320 * Math.cos((mid[1] * Math.PI) / 180), ky = 110540;
+      let dx = (next[0] - prev[0]) * kx, dy = (next[1] - prev[1]) * ky;
+      const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
+      const px = -dy, py = dx;
+      return { offPt: [mid[0] + (px * 55) / kx, mid[1] + (py * 55) / ky], onPt: mid };
+    });
+    const moveTo = async (coord) => { await ctx.setGeolocation({ latitude: coord[1], longitude: coord[0] }); await page.waitForTimeout(900); };
+    const speechCalls = () => page.evaluate(() => window.__speechCalls.slice());
+    await moveTo(nearMiss.offPt);
+    const alertState = await page.evaluate(() => ({
+      banner: document.querySelector('#turn-banner')?.textContent || '',
+      hidden: document.querySelector('#turn-banner')?.hidden,
+      vibrates: window.__vibrateCalls.length,
+    }));
+    ok(label, '55 m deviation alerts at once (off-route banner)', alertState.hidden === false && alertState.banner.includes('Off route'), JSON.stringify(alertState));
+    ok(label, '55 m deviation vibrates', alertState.vibrates > 0, JSON.stringify(alertState));
+    // Noisy GPS: one on-route flicker mid-excursion, then back off.
+    await moveTo(nearMiss.offPt);
+    await moveTo(nearMiss.onPt);
+    await moveTo(nearMiss.offPt);
+    await moveTo(nearMiss.offPt);
+    await moveTo(nearMiss.offPt);
+    const sc = await speechCalls();
+    ok(label, '55 m deviation with a GPS flicker still reroutes after 4 s', sc.some((t) => t.includes('Rerouting')), JSON.stringify(sc.slice(-5)));
+    const count = await page.evaluate(() => window.__cyclingApp.state.ride?.reroute?.rerouteCount);
+    ok(label, 'tracker recorded the near-miss reroute', count === 1, `reroutes=${count}`);
+    const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
+    ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+    await ctx.close();
+  }
+
+  // v0.7.1: Speed and Average in the ride HUD. v0.7.0 showed
+  // distance/elapsed in BOTH fields and counted every raw GPS delta,
+  // so a stationary rider read 3.9 km/h in both (Juz's ride: 0.04 km
+  // while stationary). Stationary jitter must read 0.0 km/h and
+  // 0.00 km; steady riding must read a sane instantaneous speed,
+  // distinct from the average.
+  {
+    const label = 'ride-speed';
+    const { ctx, page, errors } = await newPage(label, 390, 844);
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await page.click('#plan-ride-btn');
+    await page.waitForTimeout(600);
+    await page.fill('#plan-from', 'Orchard');
+    await page.waitForTimeout(600);
+    await page.click('#plan-from-sugg li');
+    await page.waitForTimeout(500);
+    await page.fill('#plan-to', 'East Coast Park');
+    await page.waitForTimeout(600);
+    await page.click('#plan-to-sugg li');
+    await page.waitForTimeout(500);
+    await page.click('#show-routes');
+    await page.waitForTimeout(3500);
+    await page.click('#start-ride');
+    await page.waitForTimeout(1500);
+    const moveTo = async (coord) => { await ctx.setGeolocation({ latitude: coord[1], longitude: coord[0] }); await page.waitForTimeout(900); };
+    const hud = () => page.evaluate(() => ({
+      dist: document.querySelector('#ride-dist')?.textContent || '',
+      speed: document.querySelector('#ride-speed')?.textContent || '',
+      avg: document.querySelector('#ride-avg')?.textContent || '',
+    }));
+    const anchor = await page.evaluate(() => window.__cyclingApp.state.routes[window.__cyclingApp.state.selectedRoute].coords[0]);
+    await moveTo(anchor);
+    // Stationary, 6 fixes wandering ±2 m (GPS jitter): nothing counts.
+    const jitter = [[0.00001, 0.000008], [-0.000012, 0.00001], [0.000008, -0.000014], [-0.00001, -0.000008], [0.000014, 0.000006], [-0.000008, 0.000012]];
+    for (const [dx, dy] of jitter) await moveTo([anchor[0] + dx, anchor[1] + dy]);
+    await page.waitForTimeout(1500);
+    const still = await hud();
+    console.log(`[${label}] stationary:`, JSON.stringify(still));
+    ok(label, 'stationary jitter reads 0.00 km distance', still.dist === '0.00 km', JSON.stringify(still));
+    ok(label, 'stationary jitter reads 0.0 km/h speed', still.speed === '0.0 km/h', JSON.stringify(still));
+    // Steady riding: ~7 m steps along the route, 900 ms apart
+    // (~28 km/h — interpolated along the polyline, because the raw
+    // route coords are ~50 m apart and stepping between them would
+    // read 200 km/h). The speed must read sane and differ from the average.
+    const walkPts = await page.evaluate(() => {
+      const st = window.__cyclingApp.state;
+      const route = st.routes[st.selectedRoute];
+      const hav = (a, b) => {
+        const R = 6371, dLa = (b[1] - a[1]) * Math.PI / 180, dLo = (b[0] - a[0]) * Math.PI / 180;
+        const la1 = a[1] * Math.PI / 180, la2 = b[1] * Math.PI / 180;
+        const h = Math.sin(dLa / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLo / 2) ** 2;
+        return 2 * R * Math.asin(Math.sqrt(h));
+      };
+      const cum = [0];
+      for (let i = 1; i < route.coords.length; i++) cum.push(cum[i - 1] + hav(route.coords[i - 1], route.coords[i]));
+      const atKm = (km) => {
+        let i = 0;
+        while (i < cum.length - 1 && cum[i + 1] < km) i++;
+        const seg = Math.max(1e-9, cum[Math.min(i + 1, cum.length - 1)] - cum[i]);
+        const f = Math.max(0, Math.min(1, (km - cum[i]) / seg));
+        const a = route.coords[i], b = route.coords[Math.min(i + 1, route.coords.length - 1)];
+        return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+      };
+      const pts = [];
+      for (let i = 0; i < 12; i++) pts.push(atKm(i * 0.007));
+      return pts;
+    });
+    for (const p of walkPts) await moveTo(p);
+    await page.waitForTimeout(1500);
+    const moving = await hud();
+    console.log(`[${label}] moving:`, JSON.stringify(moving));
+    const speedVal = parseFloat(moving.speed);
+    const avgVal = parseFloat(moving.avg);
+    ok(label, 'steady riding reads a sane instantaneous speed (~28 km/h)', speedVal > 15 && speedVal < 40, JSON.stringify(moving));
+    ok(label, 'instantaneous speed differs from the average', Math.abs(speedVal - avgVal) > 5, JSON.stringify(moving));
+    ok(label, 'steady riding accumulates real distance', parseFloat(moving.dist) > 0.05, JSON.stringify(moving));
+    const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
+    ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+    await ctx.close();
+  }
+
   // v0.6.5: ride summary + My Rides history. Finish a real ride (GPS
   // fixes along the route), check the finish card shows the real stats
   // + a small route map, that the ride is saved in localStorage, that
@@ -1292,15 +1546,37 @@ try {
     await page.click('#start-ride');
     await page.waitForTimeout(1500);
     // Walk the rider along the route so the ride has real distance +
-    // a track to draw on the summary map.
+    // a track to draw on the summary map. v0.7.1: walk in realistic
+    // ~7 m steps interpolated along the route (900 ms apart ≈ 28 km/h),
+    // not two teleports and not sparse raw coords — the distance
+    // filter re-anchors (without counting) on absurd one-fix jumps,
+    // so teleports no longer count as distance, and the average must
+    // read like real riding, not 300 km/h.
     const walk = await page.evaluate(() => {
       const st = window.__cyclingApp.state;
       const route = st.routes[st.selectedRoute];
-      return { mid: route.coords[Math.floor(route.coords.length / 2)], dest: st.destination.coords };
+      const hav = (a, b) => {
+        const R = 6371, dLa = (b[1] - a[1]) * Math.PI / 180, dLo = (b[0] - a[0]) * Math.PI / 180;
+        const la1 = a[1] * Math.PI / 180, la2 = b[1] * Math.PI / 180;
+        const h = Math.sin(dLa / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLo / 2) ** 2;
+        return 2 * R * Math.asin(Math.sqrt(h));
+      };
+      const cum = [0];
+      for (let i = 1; i < route.coords.length; i++) cum.push(cum[i - 1] + hav(route.coords[i - 1], route.coords[i]));
+      const atKm = (km) => {
+        let i = 0;
+        while (i < cum.length - 1 && cum[i + 1] < km) i++;
+        const seg = Math.max(1e-9, cum[Math.min(i + 1, cum.length - 1)] - cum[i]);
+        const f = Math.max(0, Math.min(1, (km - cum[i]) / seg));
+        const a = route.coords[i], b = route.coords[Math.min(i + 1, route.coords.length - 1)];
+        return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+      };
+      const pts = [];
+      for (let i = 0; i < 20; i++) pts.push(atKm(i * 0.007));
+      return { pts };
     });
     const moveTo = async (coord) => { await ctx.setGeolocation({ latitude: coord[1], longitude: coord[0] }); await page.waitForTimeout(900); };
-    await moveTo(walk.mid);
-    await moveTo(walk.dest);
+    for (const p of walk.pts) await moveTo(p);
     const before = await page.evaluate(() => {
       const r = window.__cyclingApp.state.ride;
       return { distKm: r.distKm, elapsedMs: Date.now() - r.start - r.pausedMs, track: r.track.length };
@@ -1423,7 +1699,7 @@ try {
       bounds: window.__cyclingApp?.map?.getBounds?.()?.toArray?.(),
     }));
     console.log('\n[basemap-fallback]', JSON.stringify(st));
-    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.7.0' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
+    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.7.1' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
     ok('basemap-fallback', 'fallback style is CARTO', (st.styleName || '').includes('Protomaps'), `style=${st.styleName}`);
     ok('basemap-fallback', 'app layers re-added after fallback', st.hasPcn);
     ok('basemap-fallback', 'island still fits after fallback', (st.zoom || 0) >= 8.5 && (st.zoom || 0) <= 10.5, `zoom=${st.zoom}`);
