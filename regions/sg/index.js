@@ -111,49 +111,142 @@ export function layerStats(data) {
   };
 }
 
-// Curated "Fun rides" — built only from this region's own official data
-// (PCN loops + Rail Corridor), never copied from another app's curated
-// routes. Each ride is a named, coloured route with a mapped length and
-// a description, shown as a group in the Layers panel.
-// v0.8.0: each ride carries a theme (one ride per theme — the themes are
-// the honest grouping of the five real rides, not invented routes) and,
-// for loop rides, the loopName it rides so a tap can ride it directly.
+// Theme routes (v0.9.0) — genuinely themed rides, not a relabelled
+// PCN loop. Juz corrected the v0.8.0 mistake 2026-12-03: the five
+// "Theme routes" were the same loops with a theme word on them.
+// These are original designs, in two groups:
+//  - Shape routes: the route traces a shape on the map (our own
+//    waypoint designs — NOT copies of CycleSG's animal Strava-art
+//    tracks, whose GeoJSON is happydugong's own work). Validated
+//    2026-12-03 with the waypoint-chain probe (place-snapped
+//    vertices, A* legs): each traces its shape, 44–45 km, 78–87%
+//    of route points within 8% of the ideal outline. The 10-vertex
+//    butterfly and the node-snapped/densified variants did NOT
+//    validate (74–97 km, gap detours) and were dropped.
+//  - Interest themes: routes built around themed stops. Every stop's
+//    coordinates were verified 2026-12-03 against Photon, Nominatim
+//    or this app's own NParks/LTA dataset — never guessed. Maxwell
+//    Food Centre is excluded: it verified on neither Photon nor
+//    Nominatim (both returned Amoy Street / nothing).
+// A stop is [label, spec]: spec is a park/MRT name (resolved via the
+// search index) or a literal [lng, lat]. `kind` is 'circuit' (rides
+// the stops and closes back to the entry) or 'linear' (rides the
+// stops in order, ends at the last). `profile` is the A* profile for
+// the legs (config/regions.js): shape legs use fastest/balanced so
+// they track the outline; city trails use safest unless a leg
+// detoured, in which case the profile that traced cleanly is recorded.
+export const THEME_RIDES = [
+  // Shape routes.
+  { id: 'shape-star', group: 'Shape routes', name: 'Star Ride', theme: 'Shape',
+    description: 'Route that traces a star shape.',
+    kind: 'circuit', profile: 'fastest', color: '#D97706',
+    waypoints: [['Lentor MRT', 'Lentor MRT'], ['Ang Mo Kio MRT', 'Ang Mo Kio MRT'], ['Parry Ave Interim Park', 'Parry Ave Interim Park'], ['Kallang Linear Park', 'Kallang Linear Park'], ['Boon Keng MRT', 'Boon Keng MRT'], ['Caldecott MRT', 'Caldecott MRT'], ['Botanic Gardens MRT', 'Botanic Gardens MRT'], ['Windsor Nature Park', 'Windsor Nature Park'], ['Upper Peirce Reservoir Park', 'Upper Peirce Reservoir Park'], ['Lower Peirce Reservoir Park', 'Lower Peirce Reservoir Park']] },
+  { id: 'shape-heart', group: 'Shape routes', name: 'Heart Ride', theme: 'Shape',
+    description: 'Route that traces a heart shape.',
+    kind: 'circuit', profile: 'balanced', color: '#DC2626',
+    waypoints: [['Caldecott MRT', 'Caldecott MRT'], ['Novena MRT', 'Novena MRT'], ['Bendemeer MRT', 'Bendemeer MRT'], ['Oasis@mulberry Park', 'Oasis@mulberry Park'], ['Chartwell Dr Park', 'Chartwell Dr Park'], ['Ang Mo Kio Town Garden West', 'Ang Mo Kio Town Garden West'], ['Lentor MRT', 'Lentor MRT'], ['Mayflower MRT', 'Mayflower MRT'], ['Windsor Nature Park', 'Windsor Nature Park'], ['Sixth Avenue MRT', 'Sixth Avenue MRT'], ['Sbg Lc Zone 3 (nog/pv)', 'Sbg Lc Zone 3 (nog/pv)'], ['Malcolm Park', 'Malcolm Park']] },
+  { id: 'shape-butterfly', group: 'Shape routes', name: 'Butterfly Ride', theme: 'Shape',
+    description: 'Route that traces a butterfly shape.',
+    kind: 'circuit', profile: 'fastest', color: '#7C3AED',
+    waypoints: [['Thomson Nature Park', 'Thomson Nature Park'], ['Parry Ave Interim Park', 'Parry Ave Interim Park'], ['Mar Thoma Road Park', 'Mar Thoma Road Park'], ['Sbg Lc Arbo/prc/pru', 'Sbg Lc Arbo/prc/pru'], ['Holland Green Linear Park', 'Holland Green Linear Park'], ['Hillview MRT', 'Hillview MRT']] },
+  // Interest themes — Heritage Trail (all stops Photon-verified).
+  { id: 'heritage-trail', group: 'Interest themes', name: 'Heritage Trail', theme: 'Heritage',
+    description: 'Chinatown, Little India and Kampong Glam — the old city in one ride.',
+    kind: 'circuit', profile: 'safest', color: '#92400E',
+    waypoints: [['Buddha Tooth Relic Temple', [103.8441892, 1.2815093]], ['National Gallery Singapore', [103.8514709, 1.2902557]], ['Fort Canning Park', 'Fort Canning Park'], ['Tekka Centre', [103.8506146, 1.3061912]], ['Sultan Mosque', [103.8592898, 1.3019784]]] },
+  // Hawker Trail (all stops Photon-verified).
+  { id: 'hawker-trail', group: 'Interest themes', name: 'Hawker Trail', theme: 'Food',
+    description: 'Five of the great hawker centres, in one tasty ride.',
+    kind: 'linear', profile: 'safest', color: '#EA580C',
+    waypoints: [['Chinatown Complex Food Centre', [103.8429495, 1.2854002]], ['Amoy Street Food Centre', [103.8466661, 1.2793519]], ['Lau Pa Sat', [103.8504802, 1.2806167]], ['Newton Food Centre', [103.8392877, 1.312079]], ['Old Airport Road Food Centre', [103.8858564, 1.3082727]]] },
+  // Parks Tour (Jurong Lake Gardens Photon; the rest app NParks data).
+  { id: 'parks-tour', group: 'Interest themes', name: 'Parks Tour', theme: 'Nature',
+    description: 'Six big parks, west to centre, mostly on green paths.',
+    kind: 'linear', profile: 'safest', color: '#16A34A',
+    waypoints: [['Jurong Lake Gardens', [103.7272711, 1.3345561]], ['Chinese Gardens', 'Chinese Gardens'], ['Bukit Batok Nature Park', 'Bukit Batok Nature Park'], ['Bukit Timah Nature Reserve', 'Bukit Timah Nature Reserve'], ['MacRitchie Reservoir Park', 'Macritchie Reservoir Park'], ['Bishan–Ang Mo Kio Park', 'Bishan-ang Mo Kio Park (river Plains)']] },
+  // Coastal Ride (ECP Areas A–G + Changi Beach + Pasir Ris, all app data).
+  { id: 'coastal-ride', group: 'Interest themes', name: 'Coastal Ride', theme: 'Coastal',
+    description: 'The east coast, end to end — East Coast Park to Changi and Pasir Ris.',
+    kind: 'linear', profile: 'safest', color: '#0284C7',
+    waypoints: [['East Coast Park Area A', 'East Coast Park Area A'], ['East Coast Park Area C', 'East Coast Park Area C'], ['East Coast Park Area E', 'East Coast Park Area E'], ['East Coast Park Area G', 'East Coast Park Area G'], ['Changi Point Ferry Terminal', 'Changi Pt Ferry Terminal'], ['Changi Beach Park', 'Changi Beach Park'], ['Pasir Ris Park', 'Pasir Ris Park']] },
+  // Sunset Ride (West Coast Park app data; Pandan Reservoir Photon; Jurong Lake Gardens Photon; Chinese Gardens app data).
+  { id: 'sunset-ride', group: 'Interest themes', name: 'Sunset Ride', theme: 'Sunset',
+    description: 'West Coast Park to Jurong Lake, along the water as the sun goes down.',
+    kind: 'linear', profile: 'safest', color: '#DB2777',
+    waypoints: [['West Coast Park', 'West Coast Park'], ['Pandan Reservoir Fitness Corner', [103.7487, 1.3175]], ['Jurong Lake Gardens', [103.7272711, 1.3345561]], ['Chinese Gardens', 'Chinese Gardens']] },
+  // Reservoirs Loop (all four reservoirs app data).
+  { id: 'reservoirs-loop', group: 'Interest themes', name: 'Reservoirs Loop', theme: 'Nature',
+    description: 'MacRitchie, Upper Peirce, Lower Peirce and Seletar — a nature loop.',
+    kind: 'circuit', profile: 'safest', color: '#0D9488',
+    waypoints: [['MacRitchie Reservoir Park', 'Macritchie Reservoir Park'], ['Upper Peirce Reservoir Park', 'Upper Peirce Reservoir Park'], ['Lower Peirce Reservoir Park', 'Lower Peirce Reservoir Park'], ['Lower Seletar Reservoir Park', 'Lower Seletar Reservoir Park']] },
+  // Marina Icons (all four stops Photon-verified).
+  { id: 'marina-icons', group: 'Interest themes', name: 'Marina Icons', theme: 'City',
+    description: 'Merlion, Marina Bay Sands, Gardens by the Bay and the Flyer — short and photogenic.',
+    kind: 'circuit', profile: 'safest', color: '#4F46E5',
+    waypoints: [['Merlion Park', [103.8541592, 1.2856852]], ['Marina Bay Sands', [103.8607226, 1.2836965]], ['Gardens by the Bay', [103.86496, 1.2811486]], ['Singapore Flyer', [103.8632598, 1.2894379]]] },
+  // Street Art Trail (all four stops Photon-verified; balanced — safest failed to build).
+  { id: 'street-art-trail', group: 'Interest themes', name: 'Street Art Trail', theme: 'Street art',
+    description: 'The murals of Little India, Chinatown and Kampong Glam.',
+    kind: 'linear', profile: 'balanced', color: '#9333EA',
+    waypoints: [['Chinatown Street Art', [103.8442439, 1.2823727]], ['Haji Lane', [103.8587337, 1.3012268]], ['Race Horse Mural', [103.8509739, 1.3082171]], ['Little India Mural', [103.854133, 1.3098098]]] },
+  // City Lights (ION Orchard + the four Marina icons, all Photon-verified).
+  { id: 'city-lights', group: 'Interest themes', name: 'City Lights', theme: 'Night',
+    description: 'A night ride through Marina Bay and Orchard when everything is lit up.',
+    kind: 'circuit', profile: 'safest', color: '#1E40AF',
+    waypoints: [['ION Orchard', [103.8319051, 1.3039479]], ['Merlion Park', [103.8541592, 1.2856852]], ['Marina Bay Sands', [103.8607226, 1.2836965]], ['Gardens by the Bay', [103.86496, 1.2811486]], ['Singapore Flyer', [103.8632598, 1.2894379]]] },
+  // Family Easy — East Coast (ECP Areas A–H, all app data). Juz listed
+  // ECP, Bishan–Ang Mo Kio Park and Jurong Lake Gardens, but one short
+  // easy loop cannot span all three (15+ km apart), so the family
+  // route is the flat ECP stretch only.
+  { id: 'family-easy', group: 'Interest themes', name: 'Family Easy', theme: 'Family',
+    description: 'Flat and easy along East Coast Park — playgrounds all the way.',
+    kind: 'circuit', profile: 'safest', color: '#65A30D',
+    waypoints: [['East Coast Park Area A', 'East Coast Park Area A'], ['East Coast Park Area C', 'East Coast Park Area C'], ['East Coast Park Area E', 'East Coast Park Area E'], ['East Coast Park Area G', 'East Coast Park Area G'], ['East Coast Park Area H', 'East Coast Park Area H']] },
+  // WWII History Trail (Fort Canning + Labrador app data; Kranji and Changi Chapel Photon-verified).
+  { id: 'wwii-history', group: 'Interest themes', name: 'WWII History Trail', theme: 'History',
+    description: 'Fort Canning, Labrador, Kranji and Changi Chapel — a full-day ride through the war years.',
+    kind: 'circuit', profile: 'safest', color: '#78350F',
+    waypoints: [['Fort Canning Park', 'Fort Canning Park'], ['Labrador Nature Reserve', 'Labrador Nature Reserve'], ['Kranji War Memorial', [103.7580397, 1.4190605]], ['Changi Chapel Museum', [103.973266, 1.3622753]]] },
+  // River Trail (Kallang Riverside Park app data; Rochor Canal, Clarke Quay, Boat Quay, Merlion Park Photon-verified).
+  { id: 'river-trail', group: 'Interest themes', name: 'River Trail', theme: 'Rivers',
+    description: 'The Singapore River, Kallang River and Rochor Canal, following the water through the city.',
+    kind: 'linear', profile: 'safest', color: '#0891B2',
+    waypoints: [['Kallang Riverside Park', 'Kallang Riverside Park'], ['Rochor Canal', [103.8579956, 1.3056891]], ['Clarke Quay', [103.8464276, 1.2882413]], ['Boat Quay', [103.8493665, 1.2874442]], ['Merlion Park', [103.8541592, 1.2856852]]] },
+];
+
+// A curated ride for the Map Layers panel: one themed ride, one tap
+// to ride it. `km` starts at 0 and is filled by the background
+// precompute (real built distance) — the panel shows 'tap to ride'
+// until then, never a guessed number.
 export function curatedRoutes(data) {
   const stats = layerStats(data);
-  const byName = new Map(stats.loops.map((l) => [l.name, l]));
   const rides = [];
-  const add = (id, name, description, loopName, color, theme) => {
-    const loop = byName.get(loopName);
-    if (!loop) return;
+  const placeIndex = new Map();
+  for (const f of data.parks?.features || []) placeIndex.set(f.properties.name, f.geometry.coordinates);
+  for (const f of data.mrt?.features || []) placeIndex.set(`${f.properties.name} MRT`, f.geometry.coordinates);
+  const resolveStop = (spec) => (Array.isArray(spec) ? spec : (placeIndex.get(spec) || placeIndex.get(`${spec} MRT`) || null));
+  for (const t of THEME_RIDES) {
+    const coords = t.waypoints.map(([, spec]) => resolveStop(spec));
+    if (coords.some((c) => !c)) continue; // a stop that does not resolve is dropped, never ridden blind
     rides.push({
-      id, name, kind: 'Fun ride', description, theme, loopName,
-      km: loop.km, color: color || loop.color,
-      bounds: loop.bounds,
-      start: loop.features[0]?.geometry.coordinates[0] || null,
-      features: loop.features,
+      id: t.id, name: t.name, kind: 'Theme route', description: t.description,
+      group: t.group, theme: t.theme, color: t.color, km: 0,
+      bounds: boundsOf(coords.map((c) => ({ geometry: { type: 'Point', coordinates: c } }))),
+      start: coords[0],
+      routeDef: { kind: t.kind, profile: t.profile, waypoints: t.waypoints.map(([label, spec]) => ({ label, spec })) },
     });
-  };
-  add('fun-eastern-coastal', 'Eastern Coastal Loop — full loop',
-    'Singapore’s longest PCN loop: coast, parks and the East Coast all in one ride.',
-    'Eastern Coastal Loop', undefined, 'Coastal');
-  add('fun-central-urban', 'Central Urban Loop — full loop',
-    'A city-centre circuit linking the central parks and connectors.',
-    'Central Urban Loop', undefined, 'City');
-  add('fun-northern-explorer', 'Northern Explorer Loop — full loop',
-    'Woodlands, Mandai and the north — the explorer’s loop.',
-    'Northern Explorer Loop', undefined, 'Nature');
-  add('fun-western-adventure', 'Western Adventure Loop — full loop',
-    'Jurong and the west, the longest western circuit.',
-    'Western Adventure Loop', undefined, 'West');
-  const rail = stats.rail;
-  if (rail.km > 0) rides.push({
-    id: 'fun-rail-corridor', name: 'Rail Corridor end-to-end', kind: 'Fun ride',
-    description: 'The old railway line, end to end — off-road almost the whole way.',
-    theme: 'Heritage',
-    km: rail.km, color: '#4A3226', bounds: rail.bounds,
-    start: data.rail?.features[0]?.geometry.coordinates[0] || null,
-    features: data.rail?.features || [],
-  });
+  }
+  // Rail Corridor end-to-end (v0.8.0): not a loop and not a theme
+  // label — the old railway line as its own ride. It stays where it is.
+  if (stats.rail.km > 0) {
+    rides.push({
+      id: 'fun-rail-corridor', name: 'Rail Corridor end-to-end', kind: 'Theme route',
+      description: 'The old railway line, end to end — off-road almost the whole way.',
+      group: 'Interest themes', theme: 'Heritage', km: stats.rail.km, color: '#4A3226',
+      bounds: stats.rail.bounds, start: data.rail?.features[0]?.geometry.coordinates[0] || null,
+      features: data.rail?.features || [],
+    });
+  }
   return rides;
 }
 
