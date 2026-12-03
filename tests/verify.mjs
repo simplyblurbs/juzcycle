@@ -353,7 +353,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.9.2', appVersion === '0.9.2', `appVersion=${appVersion}`);
+  check('displayed version is 0.9.3', appVersion === '0.9.3', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
@@ -435,15 +435,20 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const unresolvedTheme = [];
   for (const t of THEME_RIDES) for (const [label, spec] of t.waypoints) if (!resolve(spec)) unresolvedTheme.push(`${t.id}:${label}`);
   check('every theme stop resolves to a place', unresolvedTheme.length === 0, unresolvedTheme.join(', '));
-  // v0.9.2: the six animal shape routes are our OWN waypoint designs
-  // (traced from visual reference descriptions, never CycleSG's
+  // v0.9.3: the six animal shape routes are our OWN waypoint designs
+  // (traced road-by-road from the reference app's road lists, with
+  // dense waypoints geocoded against real OSM geometry — never CycleSG's
   // GPL-3.0 GeoJSON): every shape waypoint is a literal [lng, lat]
-  // snapped to the routing graph, each shape is a Safest circuit of
-  // 15+ waypoints, and no Maxwell Food Centre (it verified on neither
-  // Photon nor Nominatim, so it is excluded, not shipped).
+  // snapped to the routing graph, each shape is a Fastest circuit of
+  // 15+ waypoints (Safest detours onto a nearby PCN even between
+  // waypoints 350 m apart on the same road — measured on AMK Ave 3:
+  // safest 0.97 km vs fastest 1.00 km for a 0.35 km chord, the safest
+  // 0.97 km being 0.92 km of cycleway — so shape legs use fastest to
+  // track the outline), and no Maxwell Food Centre (it verified on
+  // neither Photon nor Nominatim, so it is excluded, not shipped).
   const shapeRides = THEME_RIDES.filter((t) => t.group === 'Shape routes');
   check('six animal shape routes (Rabbit, Crocodile, T-Rex, Godzilla, Seahorse, Pig)', shapeRides.length === 6 && ['shape-rabbit', 'shape-crocodile', 'shape-trex', 'shape-godzilla', 'shape-seahorse', 'shape-pig'].every((id) => shapeRides.some((t) => t.id === id)), shapeRides.map((t) => t.id).join(', '));
-  check('animal shapes are our own designs: literal coords, Safest circuits, 15+ waypoints', shapeRides.every((t) => t.kind === 'circuit' && t.profile === 'safest' && t.waypoints.length >= 15 && t.waypoints.every(([, spec]) => Array.isArray(spec) && spec.length === 2)), shapeRides.map((t) => `${t.id}:${t.waypoints.length}`).join(', '));
+  check('animal shapes are our own designs: literal coords, Fastest circuits, 15+ waypoints', shapeRides.every((t) => t.kind === 'circuit' && t.profile === 'fastest' && t.waypoints.length >= 15 && t.waypoints.every(([, spec]) => Array.isArray(spec) && spec.length === 2)), shapeRides.map((t) => `${t.id}:${t.waypoints.length}`).join(', '));
   check('no Star/Heart/Butterfly shape routes remain', !THEME_RIDES.some((t) => /shape-star|shape-heart|shape-butterfly/i.test(t.id)));
   check('no Maxwell Food Centre stop (unverified on Photon and Nominatim)', !THEME_RIDES.some((t) => t.waypoints.some(([label]) => /maxwell/i.test(label))));
   // Pinned coordinates for the Photon-verified stops (never guessed).
@@ -540,8 +545,10 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const themeCfg = (await import('../config/regions.js')).REGIONS.sg.routing;
   const themeLeg = (profileName) => (a, b) => router.routeAllProfiles(graph, a, b, { [profileName]: themeCfg.profiles[profileName] }, themeCfg.cyclingSpeedKmh)[profileName];
   const themeRanges = {
-    'shape-rabbit': [38, 47], 'shape-crocodile': [35, 44], 'shape-trex': [115, 137],
-    'shape-godzilla': [80, 96], 'shape-seahorse': [14, 19], 'shape-pig': [22, 29],
+    // v0.9.3 re-traced distances (builder): rabbit 39.2, crocodile 37.1,
+    // trex 153.7, godzilla 149.0, seahorse 13.8, pig 30.6 km.
+    'shape-rabbit': [38, 47], 'shape-crocodile': [35, 44], 'shape-trex': [140, 165],
+    'shape-godzilla': [135, 160], 'shape-seahorse': [12, 19], 'shape-pig': [28, 34],
     'heritage-trail': [8, 14], 'hawker-trail': [10, 18], 'parks-tour': [22, 32],
     'coastal-ride': [32, 42], 'sunset-ride': [7, 13], 'reservoirs-loop': [24, 34],
     'marina-icons': [4, 9], 'street-art-trail': [4, 8], 'city-lights': [10, 17],
@@ -1136,7 +1143,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.9.2', sw.includes('cycling-app-v0.9.2'));
+check('sw cache v0.9.3', sw.includes('cycling-app-v0.9.3'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
