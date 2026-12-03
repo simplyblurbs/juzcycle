@@ -329,7 +329,7 @@ try {
     ok(label, 'bottom sheet peek', state?.sheet === 'peek');
     ok(label, '6 top icons present', (state?.topIcons || []).length === 6, `icons=${JSON.stringify(state?.topIcons)}`);
     ok(label, 'theme toggle is icon-only (no text label)', state?.themeBtnText === '', `text=${JSON.stringify(state?.themeBtnText)}`);
-    ok(label, 'Layers panel rows (19: master + 7 loops + 6 network + 5 fun)', state?.layerRows === 19, `rows=${state?.layerRows}`);
+    ok(label, 'Layers panel rows (30: master + 7 loops + 6 network + 16 theme)', state?.layerRows === 30, `rows=${state?.layerRows}`);
     ok(label, 'Plan a ride is the primary button on first paint', state?.planBtn);
     ok(label, 'Record a ride link present', state?.recordBtn);
     ok(label, 'weather card present in sheet', state?.wxCard);
@@ -1815,8 +1815,10 @@ try {
     await ctx.setGeolocation({ latitude: 1.30066, longitude: 103.91224 });
     await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
     await page.waitForTimeout(4000);
-    // Wait for the background loop-ride precompute (one loop per tick).
+    // Wait for the background loop-ride precompute (one loop per tick),
+    // then the theme-ride precompute (one theme per tick after the loops).
     await page.waitForFunction(() => (window.__cyclingApp?.state?.loopRideKm?.['Eastern Coastal Loop'] || 0) > 0, { timeout: 30000 }).catch(() => {});
+    await page.waitForFunction(() => (window.__cyclingApp?.state?.funRides?.find((r) => r.id === 'shape-star')?.km || 0) > 0, { timeout: 60000 }).catch(() => {});
     const openLayers = async () => {
       const isOpen = await page.evaluate(() => document.querySelector('#layers-panel').dataset.open === 'true');
       if (!isOpen) { await page.click('#layers-head'); await page.waitForTimeout(400); }
@@ -1842,17 +1844,21 @@ try {
       hasStart: !!document.querySelector('#start-ride'),
     }));
     // Panel: honest loop km (not the duplicate-inflated 92 km) + the
-    // Theme routes group with one theme per ride.
+    // Theme routes group with 16 genuine theme rides, grouped.
     await openLayers();
     const panel = await page.evaluate(() => ({
       loopFact: document.querySelector('.layer-row[data-row="loop:Eastern Coastal Loop"] .layer-fact')?.textContent || '',
       themeGroup: [...document.querySelectorAll('.layers-group')].map((g) => g.textContent),
       themeRows: [...document.querySelectorAll('.layer-row[data-row^="fun:"]')].map((r) => ({ id: r.dataset.row, fact: r.querySelector('.layer-fact')?.textContent || '' })),
+      loopFacts: [...document.querySelectorAll('.layer-row[data-row^="loop:"]')].map((r) => r.querySelector('.layer-fact')?.textContent || ''),
     }));
     console.log('\n[loop-rides panel]', JSON.stringify(panel));
     ok(label, 'loop panel shows the honest ride km (~45 km, not the inflated 92 km)', /4[0-9]\.\d km/.test(panel.loopFact) && !panel.loopFact.includes('92'), panel.loopFact);
     ok(label, 'Theme routes group exists (not "Fun rides")', panel.themeGroup.includes('Theme routes') && !panel.themeGroup.includes('Fun rides'), JSON.stringify(panel.themeGroup));
-    ok(label, '5 theme rides, one theme each (Coastal/City/Nature/West/Heritage)', panel.themeRows.length === 5 && ['Coastal', 'City', 'Nature', 'West', 'Heritage'].every((t) => panel.themeRows.some((r) => r.fact.includes(t))), JSON.stringify(panel.themeRows));
+    ok(label, '16 theme rides, grouped Shape routes then Interest themes', panel.themeRows.length === 16 && panel.themeGroup.includes('Shape routes') && panel.themeGroup.includes('Interest themes'), JSON.stringify(panel.themeRows.map((r) => r.id)));
+    ok(label, 'shape routes come first in the Theme routes group', panel.themeRows.slice(0, 3).every((r) => r.id.startsWith('fun:shape-')) && panel.themeRows.slice(3).every((r) => !r.id.startsWith('fun:shape-')), JSON.stringify(panel.themeRows.map((r) => r.id)));
+    ok(label, 'no fake theme labels on loop rows (Coastal/City/Nature/West/Heritage)', panel.loopFacts.every((f) => !/Coastal|City|Nature|West|Heritage/.test(f)), JSON.stringify(panel.loopFacts));
+    ok(label, 'theme rows show their honest km once precomputed (Star ~44 km)', panel.themeRows.some((r) => r.id === 'fun:shape-star' && /44\.\d km/.test(r.fact)), JSON.stringify(panel.themeRows));
     // 1. Loop-row tap -> Plan view with ONE Loop ride card (40-50 km).
     await page.click('.layer-row[data-row="loop:Eastern Coastal Loop"] .layer-main');
     await page.waitForTimeout(2500);
@@ -1884,34 +1890,80 @@ try {
     console.log('\n[loop-rides peek-rack]', JSON.stringify(rackPlan));
     ok(label, 'Nearby rack tap routes to that rack (3 profiles)', rackPlan.cards.length === 3 && /bike rack/i.test(rackPlan.heading), JSON.stringify({ heading: rackPlan.heading, cards: rackPlan.cards.length }));
     await closePlan();
-    // 4. Theme-ride tap (loop) -> the same one-tap loop ride.
+    // 4. Every theme-ride row rides (v0.9.0): one tap opens the Plan
+    // view — a single Theme ride card for the 15 themed rides (in the
+    // measured distance range, with turn-by-turn), three profiles for
+    // the Rail Corridor (nearer end). The static ranges are ride-only,
+    // so park the rider at each ride's first stop before tapping —
+    // otherwise the built route includes the approach leg from wherever
+    // the rider happens to be (e.g. Heritage reads 17.8 km from East
+    // Coast Park: 10.1 km ride + a 7.7 km approach). Parking the rider
+    // is NOT a plain setGeolocation: the app takes one fix at load and
+    // only re-reads GPS through the follow watch (or the ride watch),
+    // and the headless mock fires a spurious code-2 error at every
+    // active geolocation request on a position change — the follow
+    // watch's error handler stops follow, so the watch dies before the
+    // new position arrives (a sandbox quirk: a real phone delivers
+    // positions without the spurious error, and the app is unchanged).
+    // So parkRider moves the mock, then taps the locate FAB: with
+    // follow off, the FAB's getCurrentPosition reads the settled mock
+    // directly and updates state.userPos. The Rail Corridor keeps the
+    // original rider position (parking it at the corridor's start
+    // would make the nearer-end route ~0 km). Rows near the panel
+    // bottom are covered by the peek sheet, so scroll each into view
+    // first (the sheet overlaps the panel's bottom rows on a phone;
+    // scrollIntoView alone is a no-op because the row is already in
+    // the viewport, just covered).
     await openLayers();
-    await page.click('.layer-row[data-row="fun:fun-eastern-coastal"] .layer-main');
-    await page.waitForTimeout(2500);
-    const themePlan = await planState();
-    console.log('\n[loop-rides theme-loop]', JSON.stringify(themePlan));
-    ok(label, 'theme-ride tap rides the loop (one Loop ride card, 40–50 km)', themePlan.cards.length === 1 && themePlan.cards[0].h === 'Loop ride' && (themePlan.routeKm || 0) >= 40 && (themePlan.routeKm || 0) <= 50, JSON.stringify(themePlan));
-    await closePlan();
-    // 5. Theme-ride tap (Rail Corridor, end to end) -> route to the
-    // nearer end (three profiles, not a loop card). The rail row is the
-    // last row in the panel, so scroll the panel body so it sits above
-    // the peek sheet (the sheet overlaps the panel's bottom rows on a
-    // phone; scrollIntoView alone is a no-op because the row is already
-    // in the viewport, just covered).
-    await openLayers();
-    await page.evaluate(() => {
-      const body = document.querySelector('#layers-body');
-      const row = document.querySelector('.layer-row[data-row="fun:fun-rail-corridor"]');
-      if (body && row) body.scrollTop = row.offsetTop - 10;
-    });
-    await page.waitForTimeout(400);
-    await page.click('.layer-row[data-row="fun:fun-rail-corridor"] .layer-main');
-    await page.waitForTimeout(2500);
-    const railPlan = await planState();
-    console.log('\n[loop-rides theme-rail]', JSON.stringify(railPlan));
-    ok(label, 'Rail Corridor theme ride routes to an end (3 profiles)', railPlan.cards.length === 3 && /Rail Corridor/.test(railPlan.heading), JSON.stringify({ heading: railPlan.heading, cards: railPlan.cards.length }));
-    await closePlan();
-    // 6. Layer toggle still works after the change: swatch off removes
+    const riderHome = { latitude: 1.30066, longitude: 103.91224 };
+    const parkRider = async (lngLat) => {
+      await ctx.setGeolocation({ latitude: lngLat[1], longitude: lngLat[0] });
+      await page.waitForTimeout(1000); // let the stale follow watch's spurious error fire + die
+      const followOn = await page.evaluate(() => !!window.__cyclingApp?.state?.follow);
+      if (followOn) { await page.click('#fab-locate'); await page.waitForTimeout(400); }
+      await page.click('#fab-locate'); // follow off → getCurrentPosition re-reads the mock
+      await page.waitForFunction((want) => {
+        const u = window.__cyclingApp?.state?.userPos;
+        return u && Math.abs(u[0] - want[0]) < 0.0005 && Math.abs(u[1] - want[1]) < 0.0005;
+      }, lngLat, { timeout: 8000 }).catch(() => {});
+    };
+    const expectedKm = { 'shape-star': [40, 50], 'shape-heart': [40, 50], 'shape-butterfly': [40, 50], 'heritage-trail': [8, 14], 'hawker-trail': [10, 18], 'parks-tour': [22, 32], 'coastal-ride': [32, 42], 'sunset-ride': [7, 13], 'reservoirs-loop': [24, 34], 'marina-icons': [4, 9], 'street-art-trail': [4, 8], 'city-lights': [10, 17], 'family-easy': [18, 27], 'wwii-history': [70, 90], 'river-trail': [5, 9] };
+    const themeResults = [];
+    for (const id of [...Object.keys(expectedKm), 'fun-rail-corridor']) {
+      if (id === 'fun-rail-corridor') {
+        await parkRider([riderHome.longitude, riderHome.latitude]);
+      } else {
+        const start = await page.evaluate((rowId) => window.__cyclingApp?.state?.funRides?.find((r) => r.id === rowId)?.start || null, id);
+        if (start) await parkRider(start);
+      }
+      await page.evaluate((rowId) => {
+        const body = document.querySelector('#layers-body');
+        const row = document.querySelector(`.layer-row[data-row="fun:${rowId}"]`);
+        if (body && row) body.scrollTop = row.offsetTop - 10;
+      }, id);
+      await page.waitForTimeout(300);
+      await page.click(`.layer-row[data-row="fun:${id}"] .layer-main`);
+      await page.waitForTimeout(2500);
+      const s = await planState();
+      themeResults.push({ id, cards: s.cards.map((c) => c.h), km: s.routeKm, turns: s.turns, heading: s.heading, selected: s.selected });
+      console.log(`\n[loop-rides theme:${id}]`, JSON.stringify(themeResults[themeResults.length - 1]));
+      await closePlan();
+      await openLayers();
+    }
+    // Rider back home (follow watch updates userPos), then follow off —
+    // the loop toggle and voice steps below expect the original state.
+    await parkRider([riderHome.longitude, riderHome.latitude]);
+    const followLeftOn = await page.evaluate(() => !!window.__cyclingApp?.state?.follow);
+    if (followLeftOn) { await page.click('#fab-locate'); await page.waitForTimeout(400); }
+    for (const r of themeResults) {
+      if (r.id === 'fun-rail-corridor') {
+        ok(label, 'Rail Corridor theme ride routes to an end (3 profiles)', r.cards.length === 3 && /Rail Corridor/.test(r.heading), JSON.stringify(r));
+      } else {
+        const [lo, hi] = expectedKm[r.id];
+        ok(label, `theme row ${r.id} opens one Theme ride card (${lo}–${hi} km, turns, Start Ride)`, r.cards.length === 1 && r.cards[0] === 'Theme ride' && (r.km || 0) >= lo && (r.km || 0) <= hi && r.turns > 2 && r.selected === 'theme', JSON.stringify(r));
+      }
+    }
+    // 5. Layer toggle still works after the change: swatch off removes
     // just that loop, swatch on restores it.
     await openLayers();
     await page.click('.layer-row[data-row="loop:Eastern Coastal Loop"] .swatch');
@@ -1922,7 +1974,7 @@ try {
     await page.waitForTimeout(400);
     const loopOn = await page.evaluate(() => JSON.stringify(window.__cyclingApp.map.getFilter('pcn')));
     ok(label, 'loop swatch toggles the layer back on', loopOn.includes('Eastern Coastal Loop'), loopOn.slice(0, 200));
-    // 7. The voice guide produces turn prompts along a LOOP route:
+    // 6. The voice guide produces turn prompts along a LOOP route:
     // start the loop ride, walk the rider to 150 m before a turn on
     // the loop, and assert the 200 m heads-up speaks + the banner shows.
     // (The loop doubles back near the entry, so the guide's
