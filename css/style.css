@@ -218,6 +218,12 @@ body.fabs-left .fabs{right:auto;left:14px}
 /* Toast */
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--dockh) + 76px + env(safe-area-inset-bottom));z-index:40;max-width:calc(100vw - 32px);background:var(--ink);color:var(--bg);border-radius:999px;padding:10px 16px;font-size:14px;font-weight:600;box-shadow:var(--shadow)}
 .toast[hidden]{display:none}
+/* Update pill (v0.9.1): a new version is waiting — blue banner at the
+   top, tap to switch. Hidden by default; .show fades it in. */
+.update-pill{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 12px);transform:translate(-50%,-8px);z-index:50;display:flex;align-items:center;gap:8px;background:#2563eb;color:#fff;border:0;border-radius:999px;padding:10px 16px;font-size:14px;font-weight:700;box-shadow:var(--shadow);opacity:0;pointer-events:none;transition:opacity .25s ease,transform .25s ease;cursor:pointer;font-family:inherit}
+.update-pill.show{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+.update-pill svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;flex:0 0 auto}
+.update-pill[hidden]{display:none}
 
 /* About / feedback sheet content */
 .sheet-list{font-size:14px;line-height:1.5}
