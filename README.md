@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.9.0)
+# Cycling App — Singapore (v0.9.1)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.6.5-blue)
+![Version](https://img.shields.io/badge/version-v0.9.1-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -138,6 +138,23 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.9.1 release notes
+
+- **Correct version label.** v0.9.0 shipped with the code right but the
+  About sheet still saying v0.8.0 — Juz caught it on Safari, Chrome and
+  Edge. One `APP_VERSION` constant now feeds both the About sheet and
+  `window.__cyclingApp.version`, the service-worker cache is bumped to
+  `cycling-app-v0.9.1` so phones pick up the fix, and a static check
+  pins the displayed version to the SW cache version so a stale label
+  can never ship again. No feature changes.
+- **Update pill.** The new service worker waits instead of taking over
+  silently, and the app shows a "Map updated — tap to refresh" pill
+  when a new version is ready (never during a ride — it waits until
+  the ride ends). Tapping it switches to the new version and reloads.
+  The pill only helps from v0.9.1 onward: a phone already stuck on an
+  old worker needs one manual refresh to get here. Static suite 508/0,
+  browser harness 323/0, zero app console errors.
 
 ## v0.9.0 release notes
 

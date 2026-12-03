@@ -1,5 +1,5 @@
-/* Cycling App v0.8.0 service worker — cache-first for app shell + data, network-first for tiles/weather. */
-const CACHE = 'cycling-app-v0.9.0';
+/* Cycling App v0.9.1 service worker — cache-first for app shell + data, network-first for tiles/weather. */
+const CACHE = 'cycling-app-v0.9.1';
 const SHELL = [
   './', './index.html', './css/style.css', './js/app.js', './js/router.js',
   './js/weather.js', './js/gpx.js', './js/voice.js', './js/reroute.js', './js/address.js', './js/rides.js', './js/ride-stats.js', './config/regions.js', './regions/sg/index.js',
@@ -13,7 +13,19 @@ const SHELL = [
   './manifest.webmanifest',
 ];
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // v0.9.1: precache and WAIT (no auto-skipWaiting) — the page shows an
+  // update pill and the rider chooses when to switch, so a new version
+  // never reloads someone mid-ride. {cache:'reload'} forces each asset
+  // from the network, not the HTTP cache — otherwise a version bump can
+  // precache stale files and ship a half-updated app.
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(
+    SHELL.map((u) => new Request(u, { cache: 'reload' })),
+  )));
+});
+
+// The page posts this when the rider taps "refresh" on the update pill.
+self.addEventListener('message', (e) => {
+  if (e.data === 'SKIP_WAITING' || e.data?.type === 'SKIP_WAITING') self.skipWaiting();
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
