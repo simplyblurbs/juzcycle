@@ -17,6 +17,12 @@ import { createRideStats } from './ride-stats.js';
 import { createCombinedAddressSearch, dedupeAgainstLocal, pickTypedMatch, ADDRESS_MIN_CHARS, ADDRESS_DEBOUNCE_MS } from './address.js';
 
 const region = getRegion('sg');
+// Single source of truth for the displayed version (v0.9.1): the About
+// sheet and window.__cyclingApp both read this — never hardcode a
+// version string in the UI again (v0.9.0 shipped displaying v0.8.0
+// while the code was v0.9.0; Juz caught it). A static check pins this
+// to the service-worker cache version.
+const APP_VERSION = '0.9.1';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -1553,6 +1559,9 @@ function updateTurnBanner(v) {
 }
 function startRide(route) {
   state.ride = { start: Date.now(), paused: false, pausedMs: 0, distKm: 0, track: [], lastPos: null, lastFixAt: null, gpsError: null, zoomedToRider: false, route, stats: createRideStats() };
+  // v0.9.1: never show (or keep) the update pill during a ride — a
+  // pending update waits until the ride ends (see finishRide).
+  const up = $('#updatePill'); if (up && !up.hidden) { up.classList.remove('show'); up.hidden = true; }
   $('#fab-compass').hidden = false;
   $('#fab-record').hidden = false;
   $('#fab-record').classList.add('pop');
@@ -1837,6 +1846,7 @@ function finishRide() {
   };
   saveRide(ride); // bounded history in localStorage (v0.6.5)
   state.ride = null;
+  renderPendingUpdate(); // v0.9.1: an update that arrived mid-ride may show its pill now
   updateRideMarker(); // back to the small blue dot off-ride
   updateOffRouteLine(null); // no route, no connector
   $('#fab-compass').hidden = true;
@@ -2146,7 +2156,7 @@ function aboutHtml() {
   const s = state.stats;
   const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
   return `<dl class="sheet-list">
-    <dt>Cycling App v0.8.0 — Singapore</dt>
+    <dt>Cycling App v${APP_VERSION} — Singapore</dt>
     <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording, Singapore address search. No accounts, no tracking. Address search goes through a small proxy (OneMap) only when configured — otherwise it is keyless Photon — and typed searches carry no identity either way.</dd>
     <dt>Data (live counts)</dt>
     <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
@@ -2239,6 +2249,56 @@ function initTopBar() {
 }
 
 // ---------- Boot ----------
+// ---------- Service-worker update pill (v0.9.1) ----------
+// A new version precaches in the background then waits; we surface a
+// tappable pill so the rider updates when they choose (never mid-ride),
+// then reload once the new worker takes control. Mirrors the reference
+// app's pill. The pill only exists from v0.9.1 onward — a phone stuck on
+// an older worker still needs one manual refresh to get here.
+let pendingUpdateWorker = null, updateChosen = false;
+function showUpdatePill(worker) {
+  pendingUpdateWorker = worker;
+  const pill = $('#updatePill');
+  if (!pill || state.ride || (pill._wired === worker && !pill.hidden)) return;
+  pill._wired = worker; // guard: reg.waiting and updatefound can both fire
+  pill.hidden = false;
+  requestAnimationFrame(() => pill.classList.add('show'));
+  pill.onclick = () => {
+    updateChosen = true;
+    pendingUpdateWorker = null;
+    pill.classList.remove('show');
+    worker.postMessage({ type: 'SKIP_WAITING' });
+  };
+  // Include the new version in the pill text when we can read it: the
+  // waiting worker's sw.js names its cache cycling-app-vX.Y.Z.
+  fetch('sw.js', { cache: 'reload' }).then((r) => r.text()).then((t) => {
+    const m = t.match(/cycling-app-v([0-9.]+)/);
+    if (m) { const el = $('#updatePillText'); if (el) el.textContent = `Map updated to v${m[1]} — tap to refresh`; }
+  }).catch(() => {});
+}
+function renderPendingUpdate() {
+  if (pendingUpdateWorker && !state.ride) showUpdatePill(pendingUpdateWorker);
+}
+function watchServiceWorkerUpdates() {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (updateChosen) location.reload(); // reload only on an opted-in update, not first install
+  });
+  navigator.serviceWorker.ready.then((reg) => {
+    if (!reg || typeof reg.addEventListener !== 'function') return;
+    if (reg.waiting && navigator.serviceWorker.controller) showUpdatePill(reg.waiting); // update already downloaded
+    reg.addEventListener('updatefound', () => {
+      const nw = reg.installing;
+      if (!nw) return;
+      nw.addEventListener('statechange', () => {
+        if (nw.state === 'installed' && navigator.serviceWorker.controller) showUpdatePill(nw); // controller present => update, not first install
+      });
+    });
+    // Re-check when the app returns to the foreground, so a re-opened PWA finds updates promptly.
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && typeof reg.update === 'function') reg.update().catch(() => {}); });
+  }).catch(() => {});
+}
+
 async function boot() {
   document.documentElement.dataset.theme = state.theme === 'night' ? 'night' : 'daylight';
   document.body.classList.toggle('fabs-left', state.fabSide === 'left');
@@ -2323,7 +2383,8 @@ async function boot() {
   // voice joins automatically once ready. One-time; preload is
   // idempotent and skips when voice is off.
   window.addEventListener('pointerdown', () => preloadPiperVoice(), { once: true });
+  watchServiceWorkerUpdates(); // v0.9.1: show the update pill when a new version is waiting
   // Expose a small test hook (used by tests/verify.mjs, harmless in prod).
-  window.__cyclingApp = { state, region, version: '0.8.0', map, voice: voiceState };
+  window.__cyclingApp = { state, region, version: APP_VERSION, map, voice: voiceState };
 }
 document.addEventListener('DOMContentLoaded', boot);
