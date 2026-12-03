@@ -64,6 +64,7 @@ button{font:inherit;cursor:pointer}
 .layers-body{display:none;max-height:66vh;overflow-y:auto;padding:0 8px 10px}
 .layers[data-open="true"] .layers-body{display:block}
 .layers-group{font-size:11px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);padding:10px 6px 4px}
+.layers-subgroup{font-size:10px;padding:6px 6px 2px;color:var(--muted);text-transform:none;letter-spacing:0;font-weight:700}
 .layers-divider{height:1px;background:var(--card-border);margin:8px 4px}
 .layer-row{display:flex;align-items:center;gap:8px;padding:6px;border-radius:10px}
 .layer-row:hover{background:var(--chip)}
