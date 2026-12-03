@@ -1,4 +1,4 @@
-// v0.7.1 headless browser check — mobile 390x844 + desktop 1280x800.
+// v0.7.2 headless browser check — mobile 390x844 + desktop 1280x800.
 // Requires Playwright Chromium (playwright-core):  npm i -D playwright-core
 // Run: node tests/verify-browser.mjs   (serves the app on :8123 first)
 // Exits 2 if Playwright is not installed (check not run, not passed).
@@ -228,7 +228,13 @@ async function ensurePiperCdn() {
     const p = path.join(PIPER_CDN_DIR, file);
     if (fs.existsSync(p) && fs.statSync(p).size > 0) continue;
     try {
-      const res = await fetch(url);
+      // v0.7.2: a hung download must fail loudly, never hang the run
+      // (v0.7.0 stalled ~8 min here when /tmp was wiped and the fetch
+      // had no timeout). 60 s per file.
+      const ctrl = new AbortController();
+      const to = setTimeout(() => ctrl.abort(), 60000);
+      let res;
+      try { res = await fetch(url, { signal: ctrl.signal }); } finally { clearTimeout(to); }
       if (!res.ok) { console.log(`[piper-voice] download failed ${res.status} ${url}`); return false; }
       fs.writeFileSync(p, Buffer.from(await res.arrayBuffer()));
     } catch (e) { console.log(`[piper-voice] download error ${url}: ${String(e).slice(0, 120)}`); return false; }
@@ -308,7 +314,7 @@ try {
       };
     });
     console.log(`\n[${label} ${w}x${h}]`, JSON.stringify(state, null, 2));
-    ok(label, 'app booted v0.7.1', state?.version === '0.7.1');
+    ok(label, 'app booted v0.7.2', state?.version === '0.7.2');
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);
@@ -918,7 +924,7 @@ try {
     await page.waitForTimeout(600);
     const about = await page.evaluate(() => {
       const t = document.querySelector('#sheet-content')?.textContent || '';
-      return { version: t.includes('v0.7.1'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
+      return { version: t.includes('v0.7.2'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
     });
     ok(label, 'About sheet opens with version', about.version);
     ok(label, 'About sheet carries the full credits', about.osm && about.ofm && about.sgd, JSON.stringify(about));
@@ -1372,6 +1378,115 @@ try {
     }
   }
 
+  // v0.7.2: hold past the old 30 s bound — the v0.7.1 ride heard
+  // nothing until many toggles because the ~90 MB first download on
+  // mobile data outlasted the 30 s hold, so each held confirmation
+  // expired into the silent built-in fallback and was lost. Here the
+  // voice model is stalled 90 s: Start Ride while loading, then a
+  // turn prompt from a GPS fix while still loading. Both must be HELD
+  // (zero built-in calls) well past 30 s, the toggle must keep
+  // showing loading, and the moment Piper becomes ready both must
+  // speak via Piper with NO further tap or toggle.
+  {
+    const label = 'piper-hold-long';
+    const cdnReady = await ensurePiperCdn();
+    if (!cdnReady) {
+      console.log(`\n[${label}] SKIP — Piper CDN files unavailable (no internet to download them)`);
+    } else {
+      const { ctx, page, errors } = await newPage(label, 390, 844);
+      await piperRoutes(page, { onnxDelayMs: 90000 });
+      await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+      let piperState = null;
+      for (let i = 0; i < 30; i++) {
+        await page.waitForTimeout(1000);
+        piperState = await page.evaluate(() => window.__cyclingApp?.voice?.piper);
+        if (piperState === 'loading') break;
+      }
+      ok(label, 'Piper is still loading when the rider starts (slow first download)', piperState === 'loading', `piper=${piperState}`);
+      await page.click('#plan-ride-btn');
+      await page.waitForTimeout(600);
+      await page.fill('#plan-from', 'Orchard');
+      await page.waitForTimeout(600);
+      await page.click('#plan-from-sugg li');
+      await page.waitForTimeout(500);
+      await page.fill('#plan-to', 'East Coast Park');
+      await page.waitForTimeout(600);
+      await page.click('#plan-to-sugg li');
+      await page.waitForTimeout(500);
+      await page.click('#show-routes');
+      await page.waitForTimeout(3500);
+      const rideStartAt = Date.now();
+      await page.click('#start-ride');
+      // Turn prompt from a GPS fix while still loading (150 m before
+      // a turn, same move as the piper-hold block): it must be held
+      // for Piper too, not lost to built-in.
+      const p150 = await page.evaluate(() => {
+        const st2 = window.__cyclingApp.state;
+        const route = st2.routes[st2.selectedRoute];
+        const guide = st2.ride.voice;
+        const hav = (a, b) => {
+          const R = 6371, dLa = (b[1] - a[1]) * Math.PI / 180, dLo = (b[0] - a[0]) * Math.PI / 180;
+          const la1 = a[1] * Math.PI / 180, la2 = b[1] * Math.PI / 180;
+          const h = Math.sin(dLa / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLo / 2) ** 2;
+          return 2 * R * Math.asin(Math.sqrt(h));
+        };
+        const cum = [0];
+        for (let i = 1; i < route.coords.length; i++) cum.push(cum[i - 1] + hav(route.coords[i - 1], route.coords[i]));
+        const atKm = (km) => {
+          let i = 0;
+          while (i < cum.length - 1 && cum[i + 1] < km) i++;
+          const seg = Math.max(1e-9, cum[Math.min(i + 1, cum.length - 1)] - cum[i]);
+          const f = Math.max(0, Math.min(1, (km - cum[i]) / seg));
+          const a = route.coords[i], b = route.coords[Math.min(i + 1, route.coords.length - 1)];
+          return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+        };
+        const turns = guide.turns;
+        let j = turns.findIndex((t) => t.km > 0.5);
+        if (j < 0) j = 0;
+        return atKm(turns[j].km - 0.15);
+      });
+      await ctx.setGeolocation({ latitude: p150[1], longitude: p150[0] });
+      await page.waitForTimeout(1000);
+      // Sample every 5 s until both held prompts have spoken via
+      // Piper: built-in calls must stay 0 the whole time, and at
+      // least one sample past the old 30 s bound must still show
+      // Piper loading (the hold outlasted it). No further tap or
+      // toggle happens after Start Ride.
+      const samples = [];
+      let st = null;
+      let readyAt = null;
+      let spokenAt = null;
+      for (let i = 0; i < 40; i++) {
+        await page.waitForTimeout(5000);
+        st = await page.evaluate(() => ({
+          piper: window.__cyclingApp?.voice?.piper,
+          n: window.__cyclingApp?.voice?.piperSyntheses,
+          peak: window.__cyclingApp?.voice?.lastPiperPeak,
+          firstDelay: window.__cyclingApp?.voice?.firstPiperDelayMs,
+          builtIn: window.__speechCalls.slice(),
+          toggle: document.querySelector('#voice-toggle-ride')?.textContent || '',
+        }));
+        const t = Math.round((Date.now() - rideStartAt) / 1000);
+        samples.push({ t, piper: st.piper, n: st.n, builtIn: st.builtIn.length, toggle: st.toggle.slice(0, 40) });
+        if (st.piper === 'ready' && readyAt == null) readyAt = t;
+        if (st.n >= 1 && spokenAt == null) spokenAt = t;
+        if (st.piper === 'ready' && st.n >= 2) break;
+      }
+      console.log(`[${label}] samples:`, JSON.stringify(samples));
+      const anyBuiltIn = samples.some((s) => s.builtIn > 0);
+      const pastBoundLoading = samples.some((s) => s.t >= 35 && s.piper === 'loading');
+      const loadingToggle = samples.filter((s) => s.piper === 'loading').every((s) => /loading/i.test(s.toggle));
+      ok(label, 'held prompts never fall back to built-in while loading (90 s stall)', !anyBuiltIn, JSON.stringify(samples.map((s) => [s.t, s.builtIn])));
+      ok(label, 'hold outlasts the old 30 s bound (still loading at 35 s+)', pastBoundLoading, JSON.stringify(samples.map((s) => [s.t, s.piper])));
+      ok(label, 'toggle keeps showing loading while Piper downloads', loadingToggle, JSON.stringify(samples.map((s) => [s.t, s.toggle])));
+      ok(label, 'held confirmation + turn prompt speak via Piper once ready, no further tap', st.piper === 'ready' && st.n >= 2 && (st.peak || 0) > 0.05, JSON.stringify(st));
+      console.log(`[${label}] ready at ~${readyAt}s, first speech at ~${spokenAt}s after Start Ride (5 s poll granularity); first held prompt delay ${st.firstDelay} ms`);
+      const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test|jsdelivr|huggingface/i.test(e));
+      ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+      await ctx.close();
+    }
+  }
+
   // v0.7.1: wrong turn onto a nearby parallel street (55 m off the
   // line) with a noisy GPS flicker — the v0.7.0 ride got NO alert and
   // NO reroute: the 80 m threshold missed the deviation and one
@@ -1699,7 +1814,7 @@ try {
       bounds: window.__cyclingApp?.map?.getBounds?.()?.toArray?.(),
     }));
     console.log('\n[basemap-fallback]', JSON.stringify(st));
-    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.7.1' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
+    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.7.2' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
     ok('basemap-fallback', 'fallback style is CARTO', (st.styleName || '').includes('Protomaps'), `style=${st.styleName}`);
     ok('basemap-fallback', 'app layers re-added after fallback', st.hasPcn);
     ok('basemap-fallback', 'island still fits after fallback', (st.zoom || 0) >= 8.5 && (st.zoom || 0) <= 10.5, `zoom=${st.zoom}`);

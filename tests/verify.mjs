@@ -184,14 +184,16 @@ check('voice tries Piper first (natural voice, en_GB-alba-medium), falls back to
 // did not. Pin the literal so it can never slip through again.
 check('voice guide reports offRoute: true when the projection is beyond OFF_ROUTE_M', voice.includes('if (proj.offM > OFF_ROUTE_M) return { next: nextInfo(proj.alongKm), arrived, offRoute: true }'));
 check('off-route threshold is 45 m (v0.7.1: 80 m missed wrong turns onto nearby parallel streets)', voice.includes('OFF_ROUTE_M = 45'));
-// v0.7.1: while Piper is still loading, prompts are HELD in the Piper
-// queue (bounded wait) instead of falling back instantly to the
-// built-in voice — v0.7.0 fell back at once, so during the whole first
-// download every prompt went to speechSynthesis, silent on Juz's
-// iPhone speaker, and was lost. Only a definitive failure falls back
-// at once; a failed load can be retried; the toggle shows real
-// download progress and says plainly when Piper has failed.
-check('voice holds prompts while Piper loads (bounded wait, no instant built-in fallback)', voice.includes('PIPER_HOLD_MS = 30000') && voice.includes('waitForPiperReady') && voice.includes("speakBuiltIn(item.text); continue;"));
+// v0.7.2: the hold is UNBOUNDED while Piper is still loading — the
+// v0.7.1 30 s bound expired on slow mobile downloads, so each held
+// prompt fell back to the silent built-in voice and was lost, and
+// each toggle re-enqueued with a fresh window (the toggle dance Juz
+// reported). There is no prompt-level timeout any more; a stalled
+// download is surfaced honestly at the LOAD level instead.
+check('voice holds prompts while Piper loads with NO expiry (no prompt-level timeout)', !voice.includes('PIPER_HOLD_MS') && voice.includes('waitForPiperReady()') && voice.includes("speakBuiltIn(item.text); continue;"));
+check('voice stall guard lives at the load level (120 s of no progress surfaces honestly)', voice.includes('PIPER_STALL_MS = 120000') && voice.includes('piperStalled') && voice.includes('armStallWatchdog'));
+check('voice download starts on the first interaction anywhere, not only at idle (no toggle dance)', app.includes("addEventListener('pointerdown'") && app.includes('preloadPiperVoice()'));
+check('voice toggle says plainly when the download stalls (prompts still held)', app.includes('Voice download stalled'));
 check('voice falls back at once only when Piper has definitively failed', voice.includes("return speakBuiltIn(text); // 'failed' | 'unsupported'"));
 check('Start Ride confirmation is queued for Piper while it loads, not spoken via built-in in the tap', voice.includes("speak(confirmText, 'confirm:once')"));
 check('failed Piper load is not silently restarted (ensurePiperLoading never resets state)', voice.includes("if (voiceState.piper !== 'idle' || piperLoadPromise) return piperLoadPromise;"));
@@ -340,7 +342,7 @@ check('app uses the combined OneMap + Photon search', app.includes('createCombin
 check('app reads a ?onemapProxy= testing override', app.includes("get('onemapProxy')"));
 check('OneMap credited in ATTRIBUTION.md', read('ATTRIBUTION.md').includes('OneMap (Singapore Land Authority)'));
 check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land Authority)') && app.includes('Cloudflare Worker proxy'));
-check('app version is v0.7.1', app.includes("version: '0.7.1'"));
+check('app version is v0.7.2', app.includes("version: '0.7.2'"));
 
 // OneMap module unit tests (pure modules — no browser needed).
 const { formatOneMapLabel, parseOneMapResults, mergeAddressResults, createOneMapSearch, createCombinedAddressSearch } = await import('../js/address.js');
@@ -904,7 +906,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.7.1', sw.includes('cycling-app-v0.7.1'));
+check('sw cache v0.7.2', sw.includes('cycling-app-v0.7.2'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
