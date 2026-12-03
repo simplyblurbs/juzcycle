@@ -86,7 +86,7 @@ for (const [name, hay, needle] of [
   ['contracted graph in app', app, 'buildContractedGraph'],
   ['mrt layer', app, "'mrt'"],
   ['vendored MapLibre script', html, 'vendor/maplibre/maplibre-gl.js'],
-  ['OpenFreeMap basemap', read('config/regions.js'), 'tiles.openfreemap.org/styles/positron'],
+  ['OpenFreeMap basemap (Liberty, v0.8.0)', read('config/regions.js'), 'tiles.openfreemap.org/styles/liberty'],
   ['CARTO basemap fallback', read('config/regions.js'), 'fallbackStyles'],
   ['initial view fitBounds via cameraForBounds + jumpTo', app, 'cameraForBounds'],
   ['peek dock shows Plan a ride first', css, '[data-detent="peek"] #plan-ride-btn'],
@@ -342,7 +342,106 @@ check('app uses the combined OneMap + Photon search', app.includes('createCombin
 check('app reads a ?onemapProxy= testing override', app.includes("get('onemapProxy')"));
 check('OneMap credited in ATTRIBUTION.md', read('ATTRIBUTION.md').includes('OneMap (Singapore Land Authority)'));
 check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land Authority)') && app.includes('Cloudflare Worker proxy'));
-check('app version is v0.7.2', app.includes("version: '0.7.2'"));
+check('app version is v0.8.0', app.includes("version: '0.8.0'"));
+check('About sheet shows v0.8.0', app.includes('Cycling App v0.8.0'));
+
+// v0.8.0 — Liberty basemap (Juz approved 2026-12-03, daylight only).
+{
+  const regions = read('config/regions.js');
+  check('daylight basemap is OpenFreeMap Liberty', regions.includes("daylight: 'https://tiles.openfreemap.org/styles/liberty'"));
+  check('night basemap is still Dark', regions.includes("night: 'https://tiles.openfreemap.org/styles/dark'"));
+  check('daylight fallback is CARTO Voyager (colourful)', regions.includes("daylight: 'https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json'"));
+  check('basemap comment names Liberty, not Positron', regions.includes('Liberty style') && !regions.includes('Positron family'));
+  check('no positron daylight style URL remains', !regions.includes('styles/positron'));
+}
+
+// v0.8.0 — clickable loops + theme routes: data + wiring (static).
+{
+  const sg = await import('../regions/sg/index.js');
+  const { LOOP_RIDES, loopChainPath, searchIndex, curatedRoutes, layerStats } = sg;
+  const data = { pcn: geo['pcn.loops'], rail: geo['rail.corridor'], paths: geo['lta.paths'], parks: geo.parks, racks: geo.racks, crossings: geo.crossings, mrt: geo.mrt, zones: geo['wx.zones'] };
+  const index = searchIndex(data);
+  const loopNames = new Set((geo['pcn.loops']?.features || []).map((x) => x.properties.loop));
+  check('LOOP_RIDES covers all 7 loops', Object.keys(LOOP_RIDES).length === 7 && [...loopNames].every((n) => LOOP_RIDES[n]), Object.keys(LOOP_RIDES).join(','));
+  // Every waypoint name resolves in the search index (parks + MRT),
+  // allowing for the index's double-'MRT' station names.
+  const resolve = (w) => {
+    if (Array.isArray(w)) return { coords: w };
+    return index.find((i) => i.name === w && ['Park', 'Nature reserve', 'MRT'].includes(i.kind))
+      || index.find((i) => i.name === w)
+      || index.find((i) => i.name === `${w} MRT` && i.kind === 'MRT');
+  };
+  const unresolved = [];
+  for (const [name, def] of Object.entries(LOOP_RIDES)) {
+    for (const w of def.waypoints || []) if (!resolve(w)) unresolved.push(`${name}:${typeof w === 'string' ? w : JSON.stringify(w)}`);
+  }
+  check('every loop waypoint resolves to a place', unresolved.length === 0, unresolved.join(', '));
+  check('Urban Central loop is a chain loop (no waypoints)', LOOP_RIDES['Urban Central Loop']?.chain === true && !LOOP_RIDES['Urban Central Loop'].waypoints);
+  // The chain path is the loop's own geometry (0.97 km, Fort Canning).
+  const router = await import('../js/router.js');
+  const stats = layerStats(data);
+  const urban = stats.loops.find((l) => l.name === 'Urban Central Loop');
+  const chain = loopChainPath(urban?.features);
+  const chainKm = chain ? chain.reduce((s, c, i) => (i ? s + router.haversineKm(chain[i - 1], c) : s), 0) : 0;
+  check('Urban Central chain path is ~0.97 km', !!chain && chain.length >= 10 && Math.abs(chainKm - 0.97) < 0.15, `points=${chain?.length} km=${chainKm.toFixed(2)}`);
+  // Theme routes: all 5 curated rides carry a theme; loop rides carry
+  // the loopName they ride so one tap can ride them directly.
+  const rides = curatedRoutes(data);
+  const themes = new Set(rides.map((r) => r.theme));
+  check('all 5 curated rides have a theme', rides.length === 5 && rides.every((r) => typeof r.theme === 'string' && r.theme.length > 0), rides.map((r) => `${r.id}:${r.theme}`).join(', '));
+  check('themes are the five real groupings (Coastal/City/Nature/West/Heritage)', ['Coastal', 'City', 'Nature', 'West', 'Heritage'].every((t) => themes.has(t)));
+  check('loop theme rides carry their loopName', rides.filter((r) => r.loopName).length === 4 && rides.find((r) => r.id === 'fun-rail-corridor')?.loopName === undefined);
+  // Wiring in app.js: loop-row body rides, swatch toggles, frame frames;
+  // Nearby cards ride; theme-ride rows ride; hint text matches.
+  check('loop-row body rides the loop (planLoopRide)', app.includes('planLoopRide(id.slice(5))') && app.includes('function planLoopRide(loopName)'));
+  check('loop builder reuses the route object shape + Safest legs', app.includes('function buildLoopRoute(loopName, from)') && app.includes("hasOnRoad: (mixKm.onroad || 0) > 0.05"));
+  check('loop ride opens the Plan view with one Loop ride card', app.includes("showPlannedRoutes(dest, { loop: built.route }, 'loop', { loop: 'Loop ride' })"));
+  check('theme-ride row rides (rideThemeRide)', app.includes('rideThemeRide(id.slice(4))') && app.includes('function rideThemeRide(rideId)'));
+  check('theme group is "Theme routes", not "Fun rides"', app.includes('layers-group">Theme routes') && !app.includes('layers-group">Fun rides'));
+  check('Nearby PCN card routes to the nearest entry', app.includes("pcnEl.onclick = () => planRoute({ name: pcn.f.properties.name, coords: pcn.f.geometry.coordinates[0], kind: 'pcn' })"));
+  check('Nearby rack card routes to that rack', app.includes("rackEl.onclick = () => planRoute({ name: rack.f.properties.name, coords: rack.f.geometry.coordinates, kind: 'rack' })"));
+  check('peek hint says loops are rides', app.includes('Tap a loop in Map Layers to ride it, or a Nearby card to ride there'));
+  check('loop panel shows the honest ride km, never the inflated segment total', app.includes('state.loopRideKm[loop.name]') && !app.includes("fact: `${fmtKm(loop.km)}"));
+  check('loop-ride kms are precomputed in the background after load', app.includes('precomputeLoopRideKms()') && app.includes('function precomputeLoopRideKms()'));
+  check('panel body has bottom padding on phones so the last row scrolls above the peek sheet', css.includes('.layers-body{padding-bottom:140px}'));
+  // Real loop routes (router + contracted graph, same legs as the app):
+  // Eastern Coastal (waypoints) and Urban Central (chain) must build to
+  // a rideable route with a sane distance, mostly off-road, and turns.
+  const graph = router.buildContractedGraph(graphJson);
+  const profiles = { safest: { offroad: 1.0, cycleway: 1.1, onroad: 6.0 } };
+  const speeds = { offroad: 16, cycleway: 18, onroad: 22 };
+  const leg = (a, b) => router.routeAllProfiles(graph, a, b, profiles, speeds).safest;
+  const buildWaypointLoop = (name, from) => {
+    const def = LOOP_RIDES[name];
+    const wps = def.waypoints.map((w) => resolve(w));
+    if (wps.some((w) => !w)) return null;
+    let ei = 0, ed = Infinity;
+    wps.forEach((w, i) => { const d = router.haversineKm(from, w.coords); if (d < ed) { ed = d; ei = i; } });
+    const ordered = [];
+    for (let k = 0; k < wps.length; k++) ordered.push(wps[(ei + k) % wps.length]);
+    const stops = [from, ordered[0].coords, ...ordered.slice(1).map((w) => w.coords), ordered[0].coords];
+    let coords = [], dist = 0, mix = { offroad: 0, cycleway: 0, onroad: 0 };
+    for (let i = 0; i < stops.length - 1; i++) {
+      if (router.haversineKm(stops[i], stops[i + 1]) < 0.01) continue;
+      const r = leg(stops[i], stops[i + 1]);
+      if (!r) return null;
+      coords.push(...(coords.length === 0 ? r.coords : r.coords.slice(1)));
+      dist += r.distanceKm;
+      for (const k of Object.keys(mix)) mix[k] += r.mixKm[k] || 0;
+    }
+    return { coords, dist, offPct: dist ? Math.round(((mix.offroad + mix.cycleway) / dist) * 100) : 0 };
+  };
+  const ecFrom = resolve(LOOP_RIDES['Eastern Coastal Loop'].waypoints[0]).coords;
+  const ecRider = [ecFrom[0] + 0.005, ecFrom[1]];
+  const ec = buildWaypointLoop('Eastern Coastal Loop', ecRider);
+  check('Eastern Coastal loop ride builds (40–50 km, ≥90% off-road, turns)', !!ec && ec.dist >= 40 && ec.dist <= 50 && ec.offPct >= 90 && router.turnByTurn(ec.coords, null).length > 10, ec ? `${ec.dist.toFixed(1)} km, ${ec.offPct}% off-road, ${router.turnByTurn(ec.coords, null).length} turns` : 'null');
+  const ucChain = loopChainPath(urban?.features);
+  const ucFrom = [ucChain[0][0] + 0.005, ucChain[0][1]];
+  const ucApproach = leg(ucFrom, ucChain[0]), ucClose = leg(ucChain[ucChain.length - 1], ucChain[0]);
+  const ucChainKm = ucChain.reduce((s, c, i) => (i ? s + router.haversineKm(ucChain[i - 1], c) : s), 0);
+  const ucDist = (ucApproach?.distanceKm || 0) + ucChainKm + (ucClose?.distanceKm || 0);
+  check('Urban Central chain loop ride builds (~3 km total, ~1.9 km loop)', !!ucApproach && !!ucClose && ucDist >= 2.5 && ucDist <= 3.5, `${ucDist.toFixed(2)} km (chain ${ucChainKm.toFixed(2)})`);
+}
 
 // OneMap module unit tests (pure modules — no browser needed).
 const { formatOneMapLabel, parseOneMapResults, mergeAddressResults, createOneMapSearch, createCombinedAddressSearch } = await import('../js/address.js');
@@ -906,7 +1005,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.7.2', sw.includes('cycling-app-v0.7.2'));
+check('sw cache v0.8.0', sw.includes('cycling-app-v0.8.0'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);

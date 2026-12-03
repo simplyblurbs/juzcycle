@@ -1,4 +1,4 @@
-// v0.7.2 headless browser check — mobile 390x844 + desktop 1280x800.
+// v0.8.0 headless browser check — mobile 390x844 + desktop 1280x800.
 // Requires Playwright Chromium (playwright-core):  npm i -D playwright-core
 // Run: node tests/verify-browser.mjs   (serves the app on :8123 first)
 // Exits 2 if Playwright is not installed (check not run, not passed).
@@ -116,9 +116,11 @@ async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock', photon
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(String(e)));
   // OpenFreeMap styles + tiles (harness only).
-  await page.route('**/tiles.openfreemap.org/styles/positron', (r) => {
+  // v0.8.0: daylight is Liberty (not Positron); the fallback is CARTO
+  // Voyager (not Positron). Both style JSONs are vendored in tests/vendor.
+  await page.route('**/tiles.openfreemap.org/styles/liberty', (r) => {
     if (ofmMode === 'fail') return r.abort();
-    return r.fulfill(vendor('positron-ofm.json', 'application/json'));
+    return r.fulfill(vendor('liberty-ofm.json', 'application/json'));
   });
   await page.route('**/tiles.openfreemap.org/styles/dark', (r) => {
     if (ofmMode === 'fail') return r.abort();
@@ -139,7 +141,9 @@ async function newPage(label, w, h, { neaMode = 'mock', ofmMode = 'mock', photon
     if (f && fs.existsSync(f)) return r.fulfill({ body: fs.readFileSync(f), contentType: 'application/x-protobuf' });
     return r.fulfill(emptyTile);
   });
-  // CARTO fallback styles (harness only).
+  // CARTO fallback styles (harness only). v0.8.0: Voyager is the
+  // daylight fallback (Positron was the v0.7.x fallback).
+  await page.route('**/basemaps.cartocdn.com/gl/voyager-gl-style/style.json', (r) => r.fulfill(vendor('voyager.json', 'application/json')));
   await page.route('**/basemaps.cartocdn.com/gl/positron-gl-style/style.json', (r) => r.fulfill(vendor('positron.json', 'application/json')));
   await page.route('**/basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json', (r) => r.fulfill(vendor('dark-matter.json', 'application/json')));
   await page.route('**/tiles.basemaps.cartocdn.com/**', (r) => r.fulfill(emptyTile));
@@ -314,7 +318,7 @@ try {
       };
     });
     console.log(`\n[${label} ${w}x${h}]`, JSON.stringify(state, null, 2));
-    ok(label, 'app booted v0.7.2', state?.version === '0.7.2');
+    ok(label, 'app booted v0.8.0', state?.version === '0.8.0');
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);
@@ -924,7 +928,7 @@ try {
     await page.waitForTimeout(600);
     const about = await page.evaluate(() => {
       const t = document.querySelector('#sheet-content')?.textContent || '';
-      return { version: t.includes('v0.7.2'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
+      return { version: t.includes('v0.8.0'), osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
     });
     ok(label, 'About sheet opens with version', about.version);
     ok(label, 'About sheet carries the full credits', about.osm && about.ofm && about.sgd, JSON.stringify(about));
@@ -1799,6 +1803,173 @@ try {
     await ctx.close();
   }
 
+  // v0.8.0: clickable loops + theme routes + Nearby cards ride.
+  // One page, mobile 390x844, rider at East Coast Park Area C (on the
+  // Eastern Coastal Loop, so the loop entry is ECP Area C and the
+  // approach is ~0). The loop-ride km precompute runs in the background
+  // after load, so the block waits for it before asserting panel kms.
+  {
+    const label = 'loop-rides';
+    const { ctx, page, errors } = await newPage(label, 390, 844);
+    const speechCalls = () => page.evaluate(() => window.__speechCalls.slice());
+    await ctx.setGeolocation({ latitude: 1.30066, longitude: 103.91224 });
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    // Wait for the background loop-ride precompute (one loop per tick).
+    await page.waitForFunction(() => (window.__cyclingApp?.state?.loopRideKm?.['Eastern Coastal Loop'] || 0) > 0, { timeout: 30000 }).catch(() => {});
+    const openLayers = async () => {
+      const isOpen = await page.evaluate(() => document.querySelector('#layers-panel').dataset.open === 'true');
+      if (!isOpen) { await page.click('#layers-head'); await page.waitForTimeout(400); }
+    };
+    const closePlan = async () => {
+      if (await page.evaluate(() => !!document.querySelector('#plan-close'))) { await page.click('#plan-close'); await page.waitForTimeout(600); }
+    };
+    // The peek dock hides the Nearby cards by design (peek-compaction
+    // CSS, Juz 2026-11-30) — expand the sheet to half detent to tap
+    // them, the way a rider does (tap the grabber).
+    const expandSheet = async () => {
+      const detent = await page.evaluate(() => document.querySelector('#sheet')?.dataset.detent);
+      if (detent === 'peek') { await page.click('#grab'); await page.waitForTimeout(500); }
+    };
+    const planState = async () => page.evaluate(() => ({
+      cards: [...document.querySelectorAll('.route-card')].map((c) => ({ h: c.querySelector('h3')?.textContent || '', meta: c.querySelector('.meta')?.textContent || '' })),
+      turns: document.querySelectorAll('.turns li').length,
+      to: document.querySelector('#plan-to')?.value || '',
+      heading: document.querySelector('#sheet-content h2')?.textContent || '',
+      selected: window.__cyclingApp?.state?.selectedRoute,
+      routeKm: window.__cyclingApp?.state?.routes?.[window.__cyclingApp?.state?.selectedRoute]?.distanceKm,
+      routeCoords: window.__cyclingApp?.state?.routes?.[window.__cyclingApp?.state?.selectedRoute]?.coords?.length || 0,
+      hasStart: !!document.querySelector('#start-ride'),
+    }));
+    // Panel: honest loop km (not the duplicate-inflated 92 km) + the
+    // Theme routes group with one theme per ride.
+    await openLayers();
+    const panel = await page.evaluate(() => ({
+      loopFact: document.querySelector('.layer-row[data-row="loop:Eastern Coastal Loop"] .layer-fact')?.textContent || '',
+      themeGroup: [...document.querySelectorAll('.layers-group')].map((g) => g.textContent),
+      themeRows: [...document.querySelectorAll('.layer-row[data-row^="fun:"]')].map((r) => ({ id: r.dataset.row, fact: r.querySelector('.layer-fact')?.textContent || '' })),
+    }));
+    console.log('\n[loop-rides panel]', JSON.stringify(panel));
+    ok(label, 'loop panel shows the honest ride km (~45 km, not the inflated 92 km)', /4[0-9]\.\d km/.test(panel.loopFact) && !panel.loopFact.includes('92'), panel.loopFact);
+    ok(label, 'Theme routes group exists (not "Fun rides")', panel.themeGroup.includes('Theme routes') && !panel.themeGroup.includes('Fun rides'), JSON.stringify(panel.themeGroup));
+    ok(label, '5 theme rides, one theme each (Coastal/City/Nature/West/Heritage)', panel.themeRows.length === 5 && ['Coastal', 'City', 'Nature', 'West', 'Heritage'].every((t) => panel.themeRows.some((r) => r.fact.includes(t))), JSON.stringify(panel.themeRows));
+    // 1. Loop-row tap -> Plan view with ONE Loop ride card (40-50 km).
+    await page.click('.layer-row[data-row="loop:Eastern Coastal Loop"] .layer-main');
+    await page.waitForTimeout(2500);
+    const loopPlan = await planState();
+    console.log('\n[loop-rides loop-row]', JSON.stringify(loopPlan));
+    ok(label, 'loop-row tap opens the Plan view with one Loop ride card', loopPlan.cards.length === 1 && loopPlan.cards[0].h === 'Loop ride', JSON.stringify(loopPlan.cards));
+    ok(label, 'loop route is 40–50 km (the real Eastern Coastal loop)', (loopPlan.routeKm || 0) >= 40 && (loopPlan.routeKm || 0) <= 50, `km=${loopPlan.routeKm}`);
+    ok(label, 'loop route has turn-by-turn (>10 turns)', loopPlan.turns > 10, `turns=${loopPlan.turns}`);
+    ok(label, 'loop route is selected and has Start Ride', loopPlan.selected === 'loop' && loopPlan.hasStart && loopPlan.routeCoords > 100, JSON.stringify({ selected: loopPlan.selected, coords: loopPlan.routeCoords }));
+    ok(label, 'loop destination names the loop ride', /Eastern Coastal Loop/.test(loopPlan.to), loopPlan.to);
+    await closePlan();
+    // 2. Nearby PCN card tap -> Plan view with the three profiles.
+    await expandSheet();
+    await page.click('#peek-pcn');
+    await page.waitForTimeout(2500);
+    const pcnPlan = await planState();
+    console.log('\n[loop-rides peek-pcn]', JSON.stringify(pcnPlan));
+    // The Nearby tap follows the "Cycle Here" path (planRoute directly),
+    // so it shows the "Route to {dest}" view (no Plan inputs) — assert
+    // the heading names the destination, not the #plan-to input.
+    ok(label, 'Nearby PCN tap routes to the nearest PCN entry (3 profiles)', pcnPlan.cards.length === 3 && pcnPlan.cards.some((c) => c.h.includes('Safest')), JSON.stringify(pcnPlan.cards));
+    ok(label, 'Nearby PCN destination is the loop it enters', /Eastern Coastal Loop/.test(pcnPlan.heading), pcnPlan.heading);
+    await closePlan();
+    // 3. Nearby rack card tap -> Plan view with the three profiles.
+    await expandSheet();
+    await page.click('#peek-rack');
+    await page.waitForTimeout(2500);
+    const rackPlan = await planState();
+    console.log('\n[loop-rides peek-rack]', JSON.stringify(rackPlan));
+    ok(label, 'Nearby rack tap routes to that rack (3 profiles)', rackPlan.cards.length === 3 && /bike rack/i.test(rackPlan.heading), JSON.stringify({ heading: rackPlan.heading, cards: rackPlan.cards.length }));
+    await closePlan();
+    // 4. Theme-ride tap (loop) -> the same one-tap loop ride.
+    await openLayers();
+    await page.click('.layer-row[data-row="fun:fun-eastern-coastal"] .layer-main');
+    await page.waitForTimeout(2500);
+    const themePlan = await planState();
+    console.log('\n[loop-rides theme-loop]', JSON.stringify(themePlan));
+    ok(label, 'theme-ride tap rides the loop (one Loop ride card, 40–50 km)', themePlan.cards.length === 1 && themePlan.cards[0].h === 'Loop ride' && (themePlan.routeKm || 0) >= 40 && (themePlan.routeKm || 0) <= 50, JSON.stringify(themePlan));
+    await closePlan();
+    // 5. Theme-ride tap (Rail Corridor, end to end) -> route to the
+    // nearer end (three profiles, not a loop card). The rail row is the
+    // last row in the panel, so scroll the panel body so it sits above
+    // the peek sheet (the sheet overlaps the panel's bottom rows on a
+    // phone; scrollIntoView alone is a no-op because the row is already
+    // in the viewport, just covered).
+    await openLayers();
+    await page.evaluate(() => {
+      const body = document.querySelector('#layers-body');
+      const row = document.querySelector('.layer-row[data-row="fun:fun-rail-corridor"]');
+      if (body && row) body.scrollTop = row.offsetTop - 10;
+    });
+    await page.waitForTimeout(400);
+    await page.click('.layer-row[data-row="fun:fun-rail-corridor"] .layer-main');
+    await page.waitForTimeout(2500);
+    const railPlan = await planState();
+    console.log('\n[loop-rides theme-rail]', JSON.stringify(railPlan));
+    ok(label, 'Rail Corridor theme ride routes to an end (3 profiles)', railPlan.cards.length === 3 && /Rail Corridor/.test(railPlan.heading), JSON.stringify({ heading: railPlan.heading, cards: railPlan.cards.length }));
+    await closePlan();
+    // 6. Layer toggle still works after the change: swatch off removes
+    // just that loop, swatch on restores it.
+    await openLayers();
+    await page.click('.layer-row[data-row="loop:Eastern Coastal Loop"] .swatch');
+    await page.waitForTimeout(400);
+    const loopOff = await page.evaluate(() => JSON.stringify(window.__cyclingApp.map.getFilter('pcn')));
+    ok(label, 'loop swatch still toggles the layer off', !loopOff.includes('Eastern Coastal Loop'), loopOff.slice(0, 200));
+    await page.click('.layer-row[data-row="loop:Eastern Coastal Loop"] .swatch');
+    await page.waitForTimeout(400);
+    const loopOn = await page.evaluate(() => JSON.stringify(window.__cyclingApp.map.getFilter('pcn')));
+    ok(label, 'loop swatch toggles the layer back on', loopOn.includes('Eastern Coastal Loop'), loopOn.slice(0, 200));
+    // 7. The voice guide produces turn prompts along a LOOP route:
+    // start the loop ride, walk the rider to 150 m before a turn on
+    // the loop, and assert the 200 m heads-up speaks + the banner shows.
+    // (The loop doubles back near the entry, so the guide's
+    // nearest-segment projection is the thing under test here.)
+    await page.click('.layer-row[data-row="loop:Eastern Coastal Loop"] .layer-main');
+    await page.waitForTimeout(2500);
+    await page.click('#start-ride');
+    await page.waitForTimeout(1500);
+    const loopVoice = await page.evaluate(() => {
+      const st = window.__cyclingApp.state;
+      const route = st.routes[st.selectedRoute];
+      const guide = st.ride.voice;
+      const hav = (a, b) => {
+        const R = 6371, dLa = (b[1] - a[1]) * Math.PI / 180, dLo = (b[0] - a[0]) * Math.PI / 180;
+        const la1 = a[1] * Math.PI / 180, la2 = b[1] * Math.PI / 180;
+        const h = Math.sin(dLa / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLo / 2) ** 2;
+        return 2 * R * Math.asin(Math.sqrt(h));
+      };
+      const cum = [0];
+      for (let i = 1; i < route.coords.length; i++) cum.push(cum[i - 1] + hav(route.coords[i - 1], route.coords[i]));
+      const atKm = (km) => {
+        let i = 0;
+        while (i < cum.length - 1 && cum[i + 1] < km) i++;
+        const seg = Math.max(1e-9, cum[Math.min(i + 1, cum.length - 1)] - cum[i]);
+        const f = Math.max(0, Math.min(1, (km - cum[i]) / seg));
+        const a = route.coords[i], b = route.coords[Math.min(i + 1, route.coords.length - 1)];
+        return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+      };
+      const turns = guide.turns;
+      let j = turns.findIndex((t) => t.km > 0.5);
+      if (j < 0) j = 0;
+      return { nTurns: turns.length, p150: atKm(turns[j].km - 0.15), turnKm: turns[j].km, turnText: turns[j].text };
+    });
+    console.log('\n[loop-rides guide]', JSON.stringify(loopVoice));
+    ok(label, 'loop ride builds a voice guide with turns', loopVoice.nTurns >= 10, `turns=${loopVoice.nTurns}`);
+    const beforeGuide = (await speechCalls()).length;
+    await ctx.setGeolocation({ latitude: loopVoice.p150[1], longitude: loopVoice.p150[0] });
+    await page.waitForTimeout(1200);
+    const guideSc = await speechCalls();
+    const banner = await page.evaluate(() => ({ hidden: document.querySelector('#turn-banner')?.hidden, text: document.querySelector('#turn-banner')?.textContent || '' }));
+    ok(label, 'voice speaks the 200 m heads-up on a loop route', guideSc.slice(beforeGuide).some((t) => t.includes('In 200 metres')), JSON.stringify(guideSc.slice(beforeGuide)));
+    ok(label, 'turn banner shows on a loop route', banner.hidden === false && /m\b/.test(banner.text), JSON.stringify(banner));
+    const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
+    ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+    await ctx.close();
+  }
+
   // Basemap fallback: OpenFreeMap style fails -> CARTO fallback loads.
   {
     const { ctx, page, errors } = await newPage('basemap-fallback', 390, 844, { ofmMode: 'fail' });
@@ -1814,7 +1985,7 @@ try {
       bounds: window.__cyclingApp?.map?.getBounds?.()?.toArray?.(),
     }));
     console.log('\n[basemap-fallback]', JSON.stringify(st));
-    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.7.2' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
+    ok('basemap-fallback', 'app boots with CARTO fallback style', st.version === '0.8.0' && st.canvas && st.styleLoaded === true, JSON.stringify(st));
     ok('basemap-fallback', 'fallback style is CARTO', (st.styleName || '').includes('Protomaps'), `style=${st.styleName}`);
     ok('basemap-fallback', 'app layers re-added after fallback', st.hasPcn);
     ok('basemap-fallback', 'island still fits after fallback', (st.zoom || 0) >= 8.5 && (st.zoom || 0) <= 10.5, `zoom=${st.zoom}`);
