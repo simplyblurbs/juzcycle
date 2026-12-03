@@ -134,6 +134,11 @@ body.fabs-left .fabs{right:auto;left:14px}
 .nearby-card{border:1px solid var(--card-border);border-radius:12px;padding:10px 12px;font-size:14px}
 .nearby-card b{font-size:15px}
 .nearby-card .dist{color:var(--muted)}
+/* v0.8.0: the Nearby cards ride (tap to route there) — they read as
+   tappable, not as static facts. */
+.nearby-card.rideable{cursor:pointer}
+.nearby-card.rideable:active{background:var(--chip)}
+.nearby-card .ride-hint{color:var(--accent);font-weight:600;white-space:nowrap}
 .cta{width:100%;min-height:52px;border:0;border-radius:14px;background:var(--accent);color:var(--accent-ink);font-size:17px;font-weight:700;margin-top:12px}
 .cta.secondary{background:var(--chip);color:var(--ink);border:1px solid var(--card-border)}
 .cta-row{display:flex;gap:8px}
@@ -232,5 +237,10 @@ textarea.feedback{width:100%;min-height:110px;border:1px solid var(--card-border
 @media (max-width:560px){
   .brand-name{font-size:15px}
   .layers{width:calc(100vw - 24px)}
+  /* v0.8.0: the peek sheet covers the panel's bottom rows on a phone,
+     and the panel body cannot scroll past its content — so the last
+     rows (the theme rides) are untappable. Bottom padding gives the
+     body room to scroll the last row above the sheet. */
+  .layers-body{padding-bottom:140px}
 }
 @media (max-width:390px){ .brand-name{display:none} .brand{padding:0 10px} /* Six top icons now (v0.6.5 adds My Rides): shrink them slightly so the row still fits a 360px phone even when the Install button shows. */ .icon-row{gap:6px} .icon-btn{width:40px;height:40px} }
