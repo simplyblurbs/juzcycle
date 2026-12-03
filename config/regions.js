@@ -30,17 +30,19 @@ export const REGIONS = {
       // bounds forced the camera to zoom 11.15 (found 2026-11-30).
       bounds: [[103.6, 1.22], [104.05, 1.48]],
       maxBounds: [[103.2, 0.8], [104.5, 1.9]],
-      // v0.2 basemap: OpenFreeMap vector styles (free, no key) — the
-      // Positron family, as used by the reference. If an OpenFreeMap
-      // style fails to load, the app falls back to the CARTO style of
-      // the same family (see js/app.js); a local minimal style is the
-      // last resort. MapLibre itself is vendored locally (vendor/).
+      // v0.8.0 basemap: OpenFreeMap vector styles (free, no key) — the
+      // Liberty style in daylight (colourful OSM look, as used by
+      // CycleSG; Juz approved the switch 2026-12-03) and Dark at night.
+      // If an OpenFreeMap style fails to load, the app falls back to
+      // the CARTO style of the same family (see js/app.js); a local
+      // minimal style is the last resort. MapLibre itself is vendored
+      // locally (vendor/).
       styles: {
-        daylight: 'https://tiles.openfreemap.org/styles/positron',
+        daylight: 'https://tiles.openfreemap.org/styles/liberty',
         night: 'https://tiles.openfreemap.org/styles/dark',
       },
       fallbackStyles: {
-        daylight: 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
+        daylight: 'https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json',
         night: 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json',
       },
     },
