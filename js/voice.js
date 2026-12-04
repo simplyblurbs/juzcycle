@@ -45,6 +45,42 @@
 // falling back — the stall guard lives at the LOAD level, never at
 // the prompt level.
 //
+// v0.9.5 (foolproof voice): the v0.7.2 code was proven right indoors
+// but still failed on Juz's rides, and every failure was SILENT —
+// the toggle said "on" while nothing was heard. The audit found the
+// failure modes and this release kills each one: (1) voice status is
+// a first-class, always-visible state — never a bare "on"; (2) a
+// pre-ride Test voice button proves audibility through the real path
+// (synthesis + peak + running context + onended); (3) Start Ride
+// gates on a voice verdict; (4) on iOS speechSynthesis is NEVER a
+// fallback — it is proven silent on Juz's iPhone speaker, so a prompt
+// with no working voice is dropped and COUNTED, not spoken into
+// silence; (5) a missed-prompt counter on the HUD; (6) a real retry
+// (retryPiperLoad) instead of "reload on Wi-Fi"; (7) a slow-download
+// detector with a throughput ETA (a trickle never trips the 120 s
+// stall guard); (8) screen-lock resilience — a playback interrupted
+// mid-way halts the queue and surfaces "tap to resume" instead of
+// losing prompts one by one; (9) the "heard" probe is dead —
+// speechSynthesis activity proves nothing about audibility, only a
+// finished Piper buffer with peak > 0.05 proves voice was heard;
+// (10) progress tracks the voice model file with a phase label —
+// the engine files never report progress and the 4.8 KB .json must
+// not masquerade as 100% of the download (the probe caught exactly
+// that: "100%" for a whole 90 s stall before the model started);
+// (11) the app version shows on the Plan screen, so a stale service
+// worker is diagnosable without digging. Core rule: never claim
+// voice works without proof, never route to speechSynthesis on iOS,
+// never lose a prompt without counting and showing it.
+//
+// v0.9.5 (reroute dead zone, guide half): the voice guide and the
+// reroute tracker used a 45 m off-route threshold while the dotted
+// off-route connector drew at 25 m — Juz's ride sat in the 25–45 m
+// band with the connector visible and no alert, no reroute. The
+// threshold is now ONE 25 m value everywhere. The guide also detects
+// a sideways departure by along-track stall (a rider crossing the
+// route barely advances along it while moving) and speaks "You're
+// off route" on the second consecutive off-route fix.
+//
 // Pure module except for speechSynthesis, AudioContext, localStorage
 // and the dynamic Piper import, so it is unit-testable in node and
 // stub-testable in the headless browser harness (audio cannot be heard
@@ -70,6 +106,21 @@ export function setVoiceOn(on) {
   if (!on) stopSpeaking();
 }
 
+// iOS detection (v0.9.5): on iPhone/iPad the built-in speechSynthesis
+// NEVER reaches the speaker (proven on Juz's phone: utterances start
+// and end normally, earphones work, laptop works — the speaker stays
+// silent). So speechSynthesis is never a fallback there: a prompt
+// that cannot go through Piper is dropped and counted, not spoken
+// into silence. Guarded for node (no navigator in the static suite).
+export function isIOS() {
+  try {
+    if (typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent || '';
+    if (/iPhone|iPad|iPod/i.test(ua)) return true;
+    return navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+  } catch { return false; }
+}
+
 // ---- Piper natural voice (v0.7.0) ----
 // 'idle' — never started; 'loading' — engine/voice downloading;
 // 'ready' — speaking; 'failed' — load or synthesis failed (fallback
@@ -92,14 +143,46 @@ let piperAudioCtx = null;
 let piperSource = null;   // the BufferSource playing now (for stop)
 let piperGeneration = 0;  // bumped by stopSpeaking: discards in-flight synthesis
 let piperBusy = false;    // queue worker running
-const piperQueue = [];    // pending {text, group, enqueuedAtPerf}
+const piperQueue = [];    // pending {text, group, enqueuedAtPerf, done}
 const piperStatusListeners = new Set();
+// v0.9.5: per-file download progress (url -> {total, loaded}) for the
+// aggregated progress + slow detection; a generation that lets a
+// retry discard a stale in-flight load; recent progress samples for
+// the throughput/ETA math; last-notified values so the status
+// listeners are not spammed by every progress event.
+const piperFileProgress = new Map();
+let piperLoadGen = 0;
+const piperProgressSamples = [];
+let piperLastNotifiedPct = null;
+let piperLastNotifiedPhase = null;
 
 function piperReady() { return voiceState.piper === 'ready' && !!piperSession; }
 export function piperStatus() { return voiceState.piper; }
 export function voiceEngine() { return piperReady() ? 'piper' : 'speech'; }
+// Voice status (v0.9.5): one verdict for the UI — never a bare "on".
+// Precedence: a paused playback outranks everything (the rider must
+// tap to resume); then failure, stall, slow, loading; ready is
+// "proven" only when a Piper prompt actually finished playing on
+// this phone (heard), otherwise "unproven".
 export function voiceStatus() {
-  return { on: isVoiceOn(), engine: voiceEngine(), piper: voiceState.piper, piperProgress: voiceState.piperProgress, piperStalled: voiceState.piperStalled, available: voiceState.available };
+  const s = {
+    on: isVoiceOn(), engine: voiceEngine(), piper: voiceState.piper,
+    piperProgress: voiceState.piperProgress, piperPhase: voiceState.piperPhase,
+    piperStalled: voiceState.piperStalled, piperSlow: voiceState.piperSlow,
+    piperEtaSec: voiceState.piperEtaSec, available: voiceState.available,
+    heard: voiceState.heard, lastHeardAt: voiceState.lastHeardAt,
+    missedPrompts: voiceState.missedPrompts, playbackStalled: voiceState.playbackStalled,
+    voiceTest: voiceState.voiceTest,
+  };
+  s.status = !s.on ? 'off'
+    : s.playbackStalled ? 'playback-stalled'
+    : s.piper === 'failed' || s.piper === 'unsupported' ? 'failed'
+    : s.piperStalled ? 'stalled'
+    : s.piperSlow ? 'slow'
+    : s.piper === 'loading' ? 'loading'
+    : s.piper === 'ready' ? (s.heard ? 'ready-proven' : 'ready-unproven')
+    : 'idle';
+  return s;
 }
 export function onVoiceStatusChange(fn) {
   if (typeof fn === 'function') piperStatusListeners.add(fn);
@@ -133,54 +216,105 @@ export function preloadPiperVoice() {
 // A failed load stays failed for the page session (v0.7.1): do NOT
 // restart it here — restarting on every unlockVoice would put Piper
 // back to 'loading' and make the next speak() hold its prompt for a
-// load that already failed once. The rider retries by reloading the
-// page on Wi-Fi, as the HUD note says; a fresh page starts a fresh load.
+// load that already failed once. The rider retries explicitly via
+// retryPiperLoad() (HUD note, Test voice button, Start Ride gate).
 export function ensurePiperLoading() {
   if (voiceState.piper !== 'idle' || piperLoadPromise) return piperLoadPromise;
   if (!isVoiceOn()) return null;
   piperLoadPromise = loadPiper().catch(() => null);
   return piperLoadPromise;
 }
+// Explicit retry (v0.9.5): the only way a failed load restarts.
+// Held prompts stay held — the pump waits on the NEW load promise.
+// A stale in-flight load is discarded by generation: its settle must
+// not clobber the retry's state. Returns false when there is nothing
+// to retry (already loading fine, already ready, or voice off).
+export function retryPiperLoad() {
+  const s = voiceState.piper;
+  if (s !== 'failed' && s !== 'unsupported' && !(s === 'loading' && (voiceState.piperStalled || voiceState.piperSlow))) return false;
+  if (!isVoiceOn()) return false;
+  piperLoadGen++;
+  piperSession = null;
+  piperLoadPromise = null;
+  piperFileProgress.clear();
+  piperProgressSamples.length = 0;
+  voiceState.piperProgress = null;
+  voiceState.piperStalled = false;
+  voiceState.piperSlow = false;
+  voiceState.piperEtaSec = null;
+  voiceState.piperPhase = null;
+  voiceState.playbackStalled = false;
+  clearStallWatchdog();
+  setPiperState('idle');
+  ensurePiperLoading();
+  return true;
+}
 async function loadPiper() {
+  const gen = piperLoadGen;
   setPiperState('loading');
   voiceState.piperProgress = null;
   voiceState.piperStalled = false;
+  voiceState.piperSlow = false;
+  voiceState.piperEtaSec = null;
+  voiceState.piperPhase = 'voice engine';
+  piperFileProgress.clear();
+  piperProgressSamples.length = 0;
+  piperLastNotifiedPct = null;
+  piperLastNotifiedPhase = null;
   piperLastProgressAt = performance.now();
   armStallWatchdog();
   try {
     const tts = await import('@jtsage/piper-tts-web');
-    // Download progress (v0.7.1): the library reports per-file
-    // {url, total, loaded} for the voice files. The .onnx model
-    // (~63 MB) dominates the first download, so its fraction is the
-    // honest "voice loading…" number for the toggle; the small .json
-    // and the phonemize data are not tracked. Cached files report no
-    // progress — the state just flips to ready.
+    // Download progress (v0.7.1, corrected in v0.9.5): the library
+    // reports per-file {url, total, loaded} for the VOICE files only —
+    // the phonemize engine files (~19 MB) never report through this
+    // callback, and the .onnx.json config (4.8 KB) would masquerade
+    // as 100% of the download while the 63 MB model has not started
+    // (the probe measured exactly that: "100%" for a whole 90 s
+    // stall). So only the .onnx model file drives the %; the .json
+    // still counts as activity (it resets the stall clock) but never
+    // as progress. Before the model starts there is no % — the phase
+    // label says what is downloading instead.
     const reader = new tts.CachedFileReader({
       progress: ({ url, total, loaded }) => {
-        if (typeof url !== 'string' || !url.includes('.onnx') || url.endsWith('.json') || !(total > 0)) return;
+        if (gen !== piperLoadGen) return; // superseded by a retry — this load's progress is not the new load's
+        if (typeof url !== 'string' || !(total > 0) || !(loaded >= 0)) return;
         piperLastProgressAt = performance.now();
         if (voiceState.piperStalled) { voiceState.piperStalled = false; notifyPiperListeners('loading'); }
-        const frac = Math.max(0, Math.min(1, loaded / total));
-        const pct = Math.floor(frac * 100);
-        if (voiceState.piperProgress == null || Math.floor(voiceState.piperProgress * 100) !== pct) {
-          voiceState.piperProgress = frac;
+        const isModel = url.includes('.onnx') && !url.endsWith('.json');
+        voiceState.piperPhase = isModel ? 'voice model' : 'voice engine';
+        if (!isModel) return;
+        piperFileProgress.set(url, { total, loaded });
+        voiceState.piperProgress = Math.max(0, Math.min(1, loaded / total));
+        piperProgressSamples.push({ at: performance.now(), loaded, total });
+        if (piperProgressSamples.length > 40) piperProgressSamples.shift();
+        const pct = Math.floor(voiceState.piperProgress * 100);
+        if (pct !== piperLastNotifiedPct || voiceState.piperPhase !== piperLastNotifiedPhase) {
+          piperLastNotifiedPct = pct;
+          piperLastNotifiedPhase = voiceState.piperPhase;
           notifyPiperListeners('loading');
         }
       },
     });
     const session = new tts.TtsSession({ voiceId: PIPER_VOICE_ID, fileReader: reader });
     await session.waitReady;
+    if (gen !== piperLoadGen) return null; // superseded by a retry — discard, don't touch state
     piperSession = session;
     voiceState.piperProgress = null;
     voiceState.piperStalled = false;
+    voiceState.piperSlow = false;
+    voiceState.piperEtaSec = null;
     clearStallWatchdog();
     setPiperState('ready');
   } catch {
+    if (gen !== piperLoadGen) return null; // superseded by a retry
     // CDN unreachable, tab memory pressure, old browser — fall back
     // silently to the built-in voice. The ride never waits on this.
     piperSession = null;
     voiceState.piperProgress = null;
     voiceState.piperStalled = false;
+    voiceState.piperSlow = false;
+    voiceState.piperEtaSec = null;
     clearStallWatchdog();
     setPiperState('failed');
   }
@@ -201,8 +335,56 @@ function armStallWatchdog() {
   const check = () => {
     piperStallTimer = null;
     if (voiceState.piper !== 'loading') return;
-    if (performance.now() - piperLastProgressAt > PIPER_STALL_MS && !voiceState.piperStalled) {
+    const now = performance.now();
+    if (now - piperLastProgressAt > PIPER_STALL_MS && !voiceState.piperStalled) {
       voiceState.piperStalled = true;
+      notifyPiperListeners('loading');
+    }
+    // Slow-download detection (v0.9.5): a trickle (a few KB/s on weak
+    // signal) keeps resetting the no-progress clock, so the 120 s
+    // stall guard never fires and the rider watches "3%" for the
+    // whole ride. Two ways to be slow: (a) progress IS arriving but
+    // advanced <1% of the known total over ~45 s — a throughput ETA
+    // is computed from the model samples; (b) NO progress event at
+    // all for 45+ s — the voice model fetch has not produced a byte
+    // yet, so the download is stalled in effect even though the
+    // 120 s guard has not fired (no ETA: there is no throughput to
+    // measure). Case (b) matters most: the reader reports only the
+    // voice files, so during a .onnx stall there may be a single
+    // sample (the .json) or none at all — a sample-count guard would
+    // never trip. Progress resuming clears it either way.
+    let slow = false;
+    let etaSec = null;
+    const samples = piperProgressSamples;
+    if (samples.length >= 2) {
+      const latest = samples[samples.length - 1];
+      let base = null;
+      for (let i = samples.length - 1; i >= 0; i--) {
+        if (now - samples[i].at >= 45000) { base = samples[i]; break; }
+      }
+      if (!base) base = samples[0];
+      // The stall is measured against NOW, not the last sample: once
+      // progress stops entirely no new samples arrive, so a window
+      // measured between samples would freeze and never trip. The
+      // throughput (for the ETA) is measured between samples, where
+      // it is defined — a full stall has no throughput, so no ETA.
+      const windowS = (latest.at - base.at) / 1000;
+      const stallS = (now - base.at) / 1000;
+      if (latest.total > 0 && stallS >= 45) {
+        const deltaFrac = (latest.loaded - base.loaded) / latest.total;
+        if (deltaFrac < 0.01) {
+          slow = true;
+          const bytesPerSec = windowS > 0 ? (latest.loaded - base.loaded) / windowS : 0;
+          let hasModel = false;
+          for (const u of piperFileProgress.keys()) { if (u.includes('.onnx') && !u.endsWith('.json')) { hasModel = true; break; } }
+          etaSec = bytesPerSec > 0 && hasModel ? Math.round((latest.total - latest.loaded) / bytesPerSec / 10) * 10 : null;
+        }
+      }
+    }
+    if (!slow && now - piperLastProgressAt >= 45000) { slow = true; etaSec = null; }
+    if (slow !== voiceState.piperSlow || etaSec !== voiceState.piperEtaSec) {
+      voiceState.piperSlow = slow;
+      voiceState.piperEtaSec = etaSec;
       notifyPiperListeners('loading');
     }
     if (voiceState.piper === 'loading') {
@@ -224,6 +406,7 @@ function clearStallWatchdog() {
 // it fails. No empty speechSynthesis utterance: the built-in path has
 // its own silent prime, and an empty utterance would pollute the
 // utterance log the harness asserts on.
+export function unlockAudio() { unlockAudioContextSync(); }
 function unlockAudioContextSync() {
   try {
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -257,15 +440,21 @@ function promptGroup(key) {
   if (parts.length < 2) return null;
   return parts.slice(0, -1).join(':');
 }
-function enqueuePiper(text, key) {
+function enqueuePiper(text, key, done) {
   const group = promptGroup(key);
   if (group) {
     for (let i = piperQueue.length - 1; i >= 0; i--) {
-      if (piperQueue[i].group === group) piperQueue.splice(i, 1);
+      if (piperQueue[i].group === group) {
+        const old = piperQueue.splice(i, 1)[0];
+        old.done?.({ ok: false, reason: 'superseded' });
+      }
     }
   }
-  piperQueue.push({ text, group, enqueuedAtPerf: performance.now() });
-  while (piperQueue.length > PIPER_MAX_QUEUE) piperQueue.shift();
+  piperQueue.push({ text, group, enqueuedAtPerf: performance.now(), done: typeof done === 'function' ? done : null });
+  while (piperQueue.length > PIPER_MAX_QUEUE) {
+    const dropped = piperQueue.shift();
+    dropped.done?.({ ok: false, reason: 'dropped' });
+  }
   pumpPiperQueue();
 }
 async function pumpPiperQueue() {
@@ -273,6 +462,7 @@ async function pumpPiperQueue() {
   piperBusy = true;
   try {
     while (piperQueue.length > 0 && isVoiceOn()) {
+      if (voiceState.playbackStalled) break; // resumePiperPlayback() restarts the pump after a tap / foreground resume
       const item = piperQueue.shift();
       const gen = piperGeneration;
       if (!piperReady()) {
@@ -288,21 +478,31 @@ async function pumpPiperQueue() {
         // drops the prompt. The queue cap, per-turn supersede and the
         // generation bump already bound the queue, so nothing wedges.
         const ready = await waitForPiperReady();
-        if (gen !== piperGeneration || !isVoiceOn()) continue;
-        if (!ready) { speakBuiltIn(item.text); continue; }
+        if (gen !== piperGeneration || !isVoiceOn()) { item.done?.({ ok: false, reason: 'stopped' }); continue; }
+        if (!ready) {
+          const spoke = speakBuiltIn(item.text);
+          item.done?.({ ok: false, reason: spoke ? 'fallback' : 'unavailable' });
+          continue;
+        }
       }
       try {
         const synthStart = performance.now();
         const wav = await piperSession.predict(item.text);
-        if (gen !== piperGeneration || !isVoiceOn()) continue; // muted/stopped mid-synthesis
+        if (gen !== piperGeneration || !isVoiceOn()) { item.done?.({ ok: false, reason: 'stopped' }); continue; } // muted/stopped mid-synthesis
         const synthMs = Math.round(performance.now() - synthStart);
         const ctx = getPiperAudioCtx();
         const buf = await ctx.decodeAudioData(await wav.arrayBuffer());
-        if (gen !== piperGeneration || !isVoiceOn()) continue;
+        if (gen !== piperGeneration || !isVoiceOn()) { item.done?.({ ok: false, reason: 'stopped' }); continue; }
         const d = buf.getChannelData(0);
         let peak = 0;
         for (let i = 0; i < d.length; i += 10) { const v = Math.abs(d[i]); if (v > peak) peak = v; }
         if (ctx.state !== 'running') { try { await ctx.resume(); } catch { /* suspended: playback stalls, the banner still shows */ } }
+        // Was the audio clock actually running when playback started?
+        // A suspended context (headless, or no gesture yet) never fires
+        // onended — the timeout below is the expected path there, not a
+        // failure. Only a context that WAS running and then stops is a
+        // real interruption (screen lock / background, M6).
+        const wasRunning = ctx.state === 'running';
         const src = ctx.createBufferSource();
         src.buffer = buf; src.connect(ctx.destination);
         piperSource = src;
@@ -315,16 +515,42 @@ async function pumpPiperQueue() {
         // Wait for playback to end so prompts never overlap — with a
         // timeout fallback (duration + 2 s) so a stalled audio clock
         // (headless, suspended context) can never wedge the queue.
+        let ended = false;
         await new Promise((resolve) => {
           let done = false;
-          const finish = () => { if (!done) { done = true; resolve(); } };
-          src.onended = finish;
+          const finish = (wasEnded) => { if (!done) { done = true; ended = wasEnded; resolve(); } };
+          src.onended = () => finish(true);
           src.start();
-          setTimeout(finish, Math.max(1000, buf.duration * 1000 + 2000));
+          setTimeout(() => finish(false), Math.max(1000, buf.duration * 1000 + 2000));
         });
         piperSource = null;
+        voiceState.lastPiperEnded = ended;
+        if (ended && peak > 0.05) {
+          // PROOF (v0.9.5): a real Piper buffer finished playing with
+          // audible amplitude. This — and only this — sets heard.
+          // speechSynthesis activity is NOT proof (it speaks silently
+          // on Juz's iPhone); the old heard probe is dead.
+          voiceState.heard = true;
+          voiceState.available = true;
+          voiceState.lastHeardAt = Date.now();
+        }
+        if (!ended && wasRunning && ctx.state !== 'running') {
+          // The context was running when playback started and is
+          // suspended now: the screen locked or the browser went to
+          // the background mid-playback (M6) and this prompt is lost.
+          // Halt the queue (the next prompts would die the same way),
+          // count the loss, and surface it — resumePiperPlayback()
+          // restarts the queue after a tap or foreground resume.
+          voiceState.playbackStalled = true;
+          voiceState.missedPrompts++;
+          notifyPiperListeners('playback-stalled');
+          item.done?.({ ok: false, peak, ctxRunning: wasRunning, ended, reason: 'playback-stalled' });
+          break;
+        }
+        item.done?.({ ok: ended && peak > 0.05, peak, ctxRunning: wasRunning, ended, reason: ended ? (peak > 0.05 ? undefined : 'silent') : 'playback did not finish' });
       } catch {
-        if (gen !== piperGeneration || !isVoiceOn()) continue; // stopped while this prompt was in flight
+        if (gen !== piperGeneration || !isVoiceOn()) { item.done?.({ ok: false, reason: 'stopped' }); continue; } // stopped while this prompt was in flight
+        item.done?.({ ok: false, reason: 'synthesis-failed' });
         // Any Piper failure — synthesis, decode, playback — falls back
         // silently to the built-in voice for this prompt, and the engine
         // is marked failed so the next prompt doesn't retry a broken
@@ -337,6 +563,39 @@ async function pumpPiperQueue() {
   } finally {
     piperBusy = false;
   }
+}
+
+// Restart the queue after a playback stall (v0.9.5): called from the
+// ride HUD's "Tap to resume voice" button (a user gesture, so the
+// audio unlock runs inside it) and from the foreground-return
+// handler. Held prompts are still queued — nothing was lost except
+// the one counted as missed.
+export function resumePiperPlayback() {
+  if (!voiceState.playbackStalled) return false;
+  voiceState.playbackStalled = false;
+  notifyPiperListeners('ready');
+  pumpPiperQueue();
+  return true;
+}
+// Resume the Piper AudioContext when the app returns to the
+// foreground (v0.9.5): iOS suspends it on screen lock / backgrounding.
+// If a playback stall was recorded and the context runs again, the
+// queue restarts. Returns whether the context is running now.
+export async function resumePiperAudio() {
+  if (!piperAudioCtx) return false;
+  try { await piperAudioCtx.resume(); } catch { return false; }
+  if (piperAudioCtx.state === 'running' && voiceState.playbackStalled) resumePiperPlayback();
+  return piperAudioCtx.state === 'running';
+}
+// Harness hook (v0.9.5): suspend the Piper AudioContext mid-playback
+// so the stall path can be proven end-to-end. Harmless in prod —
+// suspending the context is what iOS does on screen lock.
+export function suspendPiperAudio() {
+  if (!piperAudioCtx) return Promise.resolve(false);
+  return piperAudioCtx.suspend().then(() => true, () => false);
+}
+export function piperAudioState() {
+  return piperAudioCtx ? piperAudioCtx.state : 'none';
 }
 
 // Wait for Piper to become ready for a prompt enqueued while it was
@@ -389,15 +648,74 @@ export function speak(text, key) {
 }
 function speakBuiltIn(text) {
   if (!isVoiceOn()) return false;
-  if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') return false;
+  // v0.9.5: on iOS the built-in voice never reaches the speaker
+  // (proven on Juz's iPhone) — speaking into it is silence. Drop the
+  // prompt and count it instead of pretending voice worked. A prompt
+  // dropped because no voice path exists at all is counted too.
+  if (isIOS()) { voiceState.missedPrompts++; notifyPiperListeners('failed'); return false; }
+  if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') { voiceState.missedPrompts++; return false; }
   try {
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'en-SG';
     u.rate = 1;
     speechSynthesis.speak(u);
-    armHeardProbe();
     return true;
   } catch { return false; }
+}
+
+// Speak one prompt and report what actually happened (v0.9.5): the
+// Test voice button's probe. Same queue as ride prompts, but the
+// result resolves when the prompt plays (or drops) instead of
+// fire-and-forget. Never falls back to built-in — the test measures
+// the natural voice, and a built-in "success" would prove nothing.
+const TEST_PROMPT = 'In 200 metres, turn left onto Orchard Road';
+export function speakWithResult(text, key) {
+  return new Promise((resolve) => {
+    if (!isVoiceOn()) { resolve({ ok: false, reason: 'off' }); return; }
+    if (piperReady()) { enqueuePiper(text, key, resolve); return; }
+    const s = voiceState.piper;
+    if (s === 'loading' || s === 'idle') {
+      ensurePiperLoading();
+      enqueuePiper(text, key, resolve);
+      voiceState.piperHeld++;
+      return;
+    }
+    resolve({ ok: false, reason: 'failed' });
+  });
+}
+// Pre-ride voice test (v0.9.5): speaks a real turn prompt through the
+// same path as ride prompts and reports the measured result. Passes
+// only on the full proof — Piper synthesis OK, decoded peak > 0.05,
+// the AudioContext running at playback, and onended fired within
+// duration + 2 s. Anything else reports the specific reason, and the
+// result is stored in voiceState.voiceTest for the Plan screen.
+export async function testVoice(timeoutMs = 20000) {
+  const at = Date.now();
+  const result = { ok: false, reason: null, peak: null, at };
+  if (!isVoiceOn()) { result.reason = 'off'; voiceState.voiceTest = result; return result; }
+  const s = voiceState.piper;
+  if (s === 'failed' || s === 'unsupported') { result.reason = 'failed'; voiceState.voiceTest = result; return result; }
+  if (s === 'loading' || s === 'idle') {
+    ensurePiperLoading();
+    result.reason = 'loading';
+    result.progress = voiceStatus().piperProgress;
+    voiceState.voiceTest = result;
+    return result;
+  }
+  const done = await Promise.race([
+    speakWithResult(TEST_PROMPT, 'test:once'),
+    new Promise((r) => setTimeout(() => r({ ok: false, reason: 'timeout' }), timeoutMs)),
+  ]);
+  if (done.ok && done.ctxRunning && done.ended) {
+    result.ok = true;
+    result.peak = done.peak;
+  } else {
+    result.reason = done.reason || (!done.ctxRunning ? 'audio not running' : !done.ended ? 'playback did not finish' : 'silent');
+    result.peak = done.peak ?? null;
+  }
+  voiceState.voiceTest = result;
+  notifyPiperListeners('ready');
+  return result;
 }
 export function stopSpeaking() {
   // A pending confirmation is silenced too: pausing or finishing a
@@ -406,6 +724,7 @@ export function stopSpeaking() {
   // Piper: stop the prompt playing now and drop the queued ones. The
   // generation bump discards a synthesis already in flight.
   piperGeneration++;
+  for (const item of piperQueue) item.done?.({ ok: false, reason: 'stopped' });
   piperQueue.length = 0;
   try { if (piperSource) piperSource.stop(); } catch { /* already ended */ }
   piperSource = null;
@@ -476,6 +795,17 @@ export const voiceState = {
   // decoded Piper buffer (0 = silent).
   lastPiperDelayMs: null, firstPiperDelayMs: null, lastPiperSynthMs: null,
   lastPiperPeak: null, piperSyntheses: 0,
+  // v0.9.5 (foolproof voice): prompts dropped because no voice path
+  // could speak them — shown on the HUD, never silently lost; whether
+  // a playback was interrupted mid-way (screen lock / background);
+  // slow-download state with a throughput ETA; which phase the
+  // download is in; when a Piper prompt was last PROVEN heard
+  // (onended fired on a real buffer — speechSynthesis activity is NOT
+  // proof, it speaks silently on Juz's iPhone); whether the last
+  // playback ended normally; the last Test voice result.
+  missedPrompts: 0, playbackStalled: false,
+  piperSlow: false, piperEtaSec: null, piperPhase: null,
+  lastHeardAt: null, lastPiperEnded: null, voiceTest: null,
 };
 export function voiceAvailable() { return voiceState.available; }
 
@@ -488,8 +818,6 @@ export const VOICE_CHECK_DELAY_MS = 3000;
 let pendingConfirm = null;
 let voicesCheckTimer = null;
 let voicesListenerArmed = false;
-let heardProbeTimer = null;
-let heardProbesDone = 0;
 
 function cancelPendingConfirm() {
   pendingConfirm = null;
@@ -537,28 +865,12 @@ function armVoicesCheck() {
   }, VOICE_CHECK_DELAY_MS);
 }
 
-// Watch for an utterance actually playing (v0.6.3): the only evidence
-// that voice really works on a phone. Armed after every successful
-// speak(); one chain at a time, two looks at most. Observing speech
-// also restores availability if it was doubted.
-function armHeardProbe() {
-  if (voiceState.heard || heardProbeTimer != null) return;
-  heardProbesDone = 0;
-  const probe = () => {
-    heardProbeTimer = null;
-    try {
-      if (typeof speechSynthesis !== 'undefined' && (speechSynthesis.speaking || speechSynthesis.pending)) {
-        voiceState.heard = true;
-        voiceState.available = true;
-        return;
-      }
-    } catch { /* ignore */ }
-    // One more look a little later: a just-started utterance may not
-    // have registered as speaking yet.
-    if (++heardProbesDone < 2) heardProbeTimer = setTimeout(probe, 900);
-  };
-  heardProbeTimer = setTimeout(probe, 600);
-}
+// The heard probe is DEAD (v0.9.5): it watched speechSynthesis
+// speaking/pending and called that "heard" — but speechSynthesis
+// speaks silently on Juz's iPhone speaker, so a "heard" verdict from
+// it was a false positive. The only proof of audibility now is a
+// Piper buffer that finished playing with peak > 0.05 (see the
+// pump): that is where voiceState.heard is set.
 
 // A short silent utterance: the sacrificial first speak() after a
 // user gesture, which iOS may swallow. Never breaks the ride if it
@@ -566,13 +878,16 @@ function armHeardProbe() {
 // proves voice actually works.
 function speakSilent() {
   if (!isVoiceOn()) return false;
+  // No-op on iOS (v0.9.5): the silent prime exists to warm the
+  // built-in engine, which is never used there — speaking into it
+  // proves nothing and counts as nothing.
+  if (isIOS()) return false;
   try {
     const u = new SpeechSynthesisUtterance('Voice guidance on');
     u.lang = 'en-SG';
     u.volume = 0;
     u.rate = 1;
     speechSynthesis.speak(u);
-    armHeardProbe();
     return true;
   } catch { return false; }
 }
@@ -662,14 +977,19 @@ export function unlockVoice(confirmText) {
     if (voiceState.piper === 'failed' || voiceState.piper === 'unsupported') voiceState.available = false;
     return false;
   }
-  // Built-in path (v0.6.4, unchanged): prime + confirmation spoken
-  // synchronously in the tap. Speaking is never gated on voices (see
-  // the header note): on Juz's iPhone in Chrome getVoices() stays empty
-  // and voiceschanged never fires, so the confirmation waited forever
-  // before v0.6.3. A new request re-proves voice from scratch and
-  // restarts the voices-arrival window.
+  // Built-in path (v0.6.4, narrowed in v0.9.5): prime + confirmation
+  // spoken synchronously in the tap. Speaking is never gated on
+  // voices (see the header note): on Juz's iPhone in Chrome
+  // getVoices() stays empty and voiceschanged never fires, so the
+  // confirmation waited forever before v0.6.3. On iOS this path is
+  // never taken: Piper is the only voice that reaches the speaker,
+  // and if it has failed there is nothing to prime — saying so is
+  // honest, speaking into silence is not.
+  if (isIOS() && (voiceState.piper === 'failed' || voiceState.piper === 'unsupported')) {
+    voiceState.available = false;
+    return false;
+  }
   voiceState.available = true;
-  voiceState.heard = false;
   refreshVoiceCount();
   armVoicesListener();
   armVoicesCheck();
@@ -693,7 +1013,16 @@ export const VOICE_FAR_M = 200;
 export const VOICE_NEAR_M = 50;
 export const VOICE_NOW_M = 12;
 const ARRIVE_M = 25;      // "You have arrived" within this far of the end
-const OFF_ROUTE_M = 45;   // further than this from the route line: hold prompts
+export const OFF_ROUTE_M = 25;   // further than this from the route line: off-route (v0.9.5: was 45 — the dotted connector already drew at 25 m, so a rider 25–45 m off saw the connector but no alert and no reroute)
+// Directions-aware stall window (v0.9.5): a rider crossing the route
+// sideways, or riding a parallel street, barely advances along it
+// while still moving. 30 m of movement with <5 m along-track gain
+// means the rider is not following the route even if they sit within
+// OFF_ROUTE_M of the line. A stopped rider (at lights, on the route)
+// moves <5 m per fix, so the window never fills and it never fires.
+const STALL_MOVE_M = 30;
+const STALL_ALONG_M = 5;
+const STALL_STEP_M = 5;  // a fix counts as movement only above the GPS noise floor
 const CROSSING_M = 150;   // bridge/underpass heads-up within this far ahead
 
 // Short spoken form of a turn step: "Turn left onto X — 3.2 km in" ->
@@ -747,11 +1076,52 @@ export function createVoiceGuide(coords, turns, crossings = []) {
   });
   let idx = 0;            // next turn to prompt for
   let arrived = false;
+  // Direction-aware off-route state (v0.9.5): a parallel street keeps
+  // the rider within OFF_ROUTE_M of the line, so distance alone says
+  // "on route" while the rider is not progressing along it. Track
+  // movement since the along-track anchor was set; when the rider
+  // has moved 30 m with <5 m along-track gain, they are off-route.
+  let lastPos = null;
+  let stallMovedM = 0;      // metres travelled since the anchor
+  let stallAlongKm = null;  // along-track anchor (km)
+  let dirOffRoute = false;  // the stall verdict, until progress resumes
+  let offStreak = 0;        // consecutive off-route fixes (warning needs 2 — one blip is GPS noise)
+  let warnedOffRoute = false;
 
   function update(pos) {
     if (!pos || coords.length < 2) return { next: null, arrived, offRoute: false };
     const proj = projectOntoRoute(pos, coords, cumKm);
-    if (proj.offM > OFF_ROUTE_M) return { next: nextInfo(proj.alongKm), arrived, offRoute: true };
+    // --- direction-aware verdict (runs before the distance check) ---
+    if (lastPos) {
+      const stepM = haversineKm(lastPos, pos) * 1000;
+      if (stepM > 25) { stallMovedM = 0; stallAlongKm = proj.alongKm; } // GPS jump — re-anchor, don't count it
+      else {
+        if (stallAlongKm == null) stallAlongKm = proj.alongKm;
+        if (stepM > STALL_STEP_M) stallMovedM += stepM;
+        const alongDeltaM = (proj.alongKm - stallAlongKm) * 1000;
+        if (alongDeltaM >= STALL_ALONG_M) { stallMovedM = 0; stallAlongKm = proj.alongKm; dirOffRoute = false; }
+        else if (stallMovedM >= STALL_MOVE_M && alongDeltaM < STALL_ALONG_M) dirOffRoute = true;
+      }
+    } else {
+      stallAlongKm = proj.alongKm;
+    }
+    lastPos = pos;
+    const offRoute = proj.offM > OFF_ROUTE_M || dirOffRoute;
+    if (offRoute) {
+      offStreak++;
+      if (offStreak >= 2 && !warnedOffRoute) {
+        warnedOffRoute = true;
+        // Spoken off-route warning (v0.9.5): going off-route used to
+        // be silent on Juz's phone — no voice prompt, no iPhone
+        // vibration. Through the real voice path, so it holds while
+        // Piper loads and is dropped + counted (never silent
+        // built-in) on iOS when Piper failed.
+        speak("You're off route", 'offroute:once');
+      }
+      return { next: nextInfo(proj.alongKm), arrived, offRoute: true };
+    }
+    offStreak = 0;
+    warnedOffRoute = false;
     const alongKm = proj.alongKm;
     // Arrival: within ARRIVE_M of the end of the route.
     if (!arrived && (totalKm - alongKm) * 1000 <= ARRIVE_M) {

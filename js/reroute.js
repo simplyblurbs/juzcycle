@@ -28,7 +28,7 @@
 //     (default 100 m) — just let them arrive.
 //   * The rider can turn automatic rerouting off (persisted, default
 //     ON); when off, the app only warns and never reroutes on its own.
-export const REROUTE_OFF_M = 45;          // same threshold as voice.js OFF_ROUTE_M (v0.7.1: was 80 — a wrong turn onto a nearby parallel street stayed within 80 m of the line, so no alert and no reroute ever fired)
+export const REROUTE_OFF_M = 25;          // same 25 m threshold as voice.js OFF_ROUTE_M and the dotted connector (v0.9.5: was 45 — the connector drew at 25 m, so a rider 25–45 m off saw they were off the line but no reroute ever fired)
 export const REROUTE_SUSTAIN_MS = 4000;   // continuous off-route before a reroute fires
 export const REROUTE_COOLDOWN_MS = 30000; // minimum gap between reroute decisions
 export const REROUTE_NEAR_DEST_M = 100;   // don't reroute this close to the destination
