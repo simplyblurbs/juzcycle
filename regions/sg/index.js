@@ -407,10 +407,16 @@ export function curatedRoutes(data) {
 // leg in tests/loop-rebuild-astar4.tmp.mjs.
 // Validation (v0.9.6, same probe; % of built km within 30 m / 100 m
 // of the loop's own dataset segments, bbox vs dataset bbox):
-//  ECL 54.44 km, 44/51% — route follows the brochure green line; the
-//    coast-road legs (TMCR, Changi Pt) run parallel-offset from the
-//    dataset's Coastal PC lines, and the 42 km brochure figure is a
-//    PC-length sum, not a ridden distance.
+//  ECL 53.82 km, 47/56% — v0.9.8 rebuilt from the official NParks
+//    ECL brochure MAP (ecl-map.png), traced along the drawn green
+//    line in brochure order: Bay East Gardens -> ECP (Parkland
+//    Green) -> Changi Beach Park -> Changi Point Coastal Walk ->
+//    Pasir Ris Park -> Tampines PC -> Bedok PC (reservoir EAST side)
+//    -> Siglap PC -> ECP (Marine Parade, east via Siglap) -> Sports
+//    Hub -> Tanjong Rhu -> Bay East Gardens (close). Anchors are
+//    dataset vertices / graph nodes ON the brochure line (dense
+//    anchors, not sparse park centroids + free A*). The 42 km
+//    brochure figure is a PC-length sum, not a ridden distance.
 //  CUL 29.87 km, 44/53% — the dataset's eastern-arm segments are
 //    offset from the real PCN and the MRT anchors sit off-segment by
 //    design (the brochure's stops are the stations; the PCs run
@@ -444,18 +450,54 @@ export function curatedRoutes(data) {
 // there is no ride and no panel row for it. The chain-path helper
 // that only existed for it was deleted with it.
 export const LOOP_RIDES = {
-  // Eastern Coastal Loop — brochure order: Bay East Gardens (start)
-  // -> ECP Areas A/C/E/G -> Tanah Merah Coast Rd -> Changi Beach Park
-  // -> Changi Point Coastal Walk -> Pasir Ris Park -> Tampines PC
-  // (reservoir's EAST side — the park-centroid anchor forced a wrong
-  // detour around the west side) -> Bedok / Siglap PCs -> Sports Hub
-  // -> Tanjong Rhu -> Bay East Gardens (close). Leg 5 (TMCR ->
-  // Changi Beach) is Fastest: Safest detoured via Changi Village
-  // (14.82 km for a 5.99 km chord); Fastest traces TMCR (9.03 km).
-  // Bay East Gardens [103.8694599, 1.2893427] + Sports Hub
-  // [103.8743437, 1.304491] + TMCR [103.9764797, 1.3265102] are
-  // Photon/Nominatim-verified literals.
-  'Eastern Coastal Loop': { waypoints: [[103.8694599, 1.2893427], 'East Coast Park Area A', 'East Coast Park Area C', 'East Coast Park Area E', 'East Coast Park Area G', [103.9764797, 1.3265102], 'Changi Beach Park', 'Changi Pt Ferry Terminal', 'Pasir Ris Park', 'Tampines Eco Green Park', [103.8743437, 1.304491]], fastestLegs: [5] },
+  // Eastern Coastal Loop — v0.9.8 rebuilt from the official NParks
+  // ECL brochure MAP (tests/audit-loops-network-themes/official-
+  // nparks/ecl-map.png), traced along the drawn green line in
+  // brochure order: Bay East Gardens -> ECP (Parkland Green) ->
+  // Changi Beach Park -> Changi Point Coastal Walk -> Pasir Ris Park
+  // -> Tampines PC -> Bedok PC (reservoir EAST side) -> Siglap PC
+  // -> ECP (Marine Parade, east via Siglap, never diagonally through
+  // the estate) -> Sports Hub -> Tanjong Rhu -> Bay East Gardens
+  // (close). Anchors are dataset vertices / graph nodes ON the
+  // brochure line (dense anchors, not sparse park centroids + free
+  // A* — that is what drifted in v0.9.7). Park centroids are NOT
+  // used where they sit off the PC line (measured): ECP Area E
+  // centroid 131 m off the ECP line, Area G 56 m, Changi Beach Park
+  // 87 m, Tampines Eco Green Park 391 m, Sports Hub 640 m — each is
+  // replaced by a dataset vertex ON the line (pcn-77926, pcn-78416,
+  // pcn-77788-1, the Tampines PC chain, the Tanjong Rhu Promenade).
+  // The route still passes each park (the coastal road passes Pasir
+  // Ris Park; the Tampines PC passes east of Tampines Eco Green; the
+  // coastal path passes the Sports Hub) — it just does not detour to
+  // the centroid. Tanjong Rhu ring junction [103.86650, 1.29408]
+  // (three dataset segments share that endpoint; the old Bay East
+  // Gardens start forced a 0.71 km entry arm ridden twice). TMCR
+  // through-line graph node [103.97958, 1.32540] (degree 3; the old
+  // junction literal forced a hairpin overshoot NE and back).
+  // Tampines -> Bedok uses the southward Tampines PC chain
+  // (pcn-78458 -> pcn-78432 -> pcn-78450 -> Bedok PC pcn-78347, the
+  // brochure's line at lng ~103.95–103.967); the old western path
+  // (lng ~103.942) was 750 m off the brochure PC. Pasir Ris is the
+  // pcn-78458 north-end junction [103.95589, 1.37808] (degree-4 node)
+  // — the park centroid forced a retrace on pcn-78458. Changi Pt
+  // Ferry Terminal is the Coastal Walk vertex [103.98847, 1.39111]
+  // (pcn-77763) — the terminal building sits 115 m off the walk.
+  // Return uses
+  // the inland ECP Connector (~500–700 m north of the beachfront
+  // path) via [103.93486, 1.31417] -> Siglap PC x inland crossing
+  // [103.9188, 1.31] (Siglap PC is a single 4.91 km segment
+  // pcn-78020; Bedok PC east edge pcn-78347, 3.73 km) -> coastal path
+  // by the Sports Hub [103.87344, 1.29871] (Tanjong Rhu Promenade
+  // pcn-78120 vertex), so outbound and return never share the
+  // coastal path. Legs 5 (TMCR) and 7 (Changi Pt -> Pasir Ris
+  // junction) are Fastest: Safest detoured via Changi Village
+  // (14.82 km for a 5.99 km chord) and via pcn-78458 (a 3.52 km
+  // out-and-back); Fastest traces TMCR (8.28 km) and the coastal
+  // road to the junction. Measured v0.9.8: 53.82 km, closure 0 m,
+  // 0 km same-line retrace (bar probe PASS (a)); the only parallel
+  // run is ~0.95 km of two distinct paths (coastal road in,
+  // pcn-78458 out) running side-by-side at the Pasir Ris junction.
+  'Eastern Coastal Loop': { waypoints: [[103.86650, 1.29408], 'East Coast Park Area A', 'East Coast Park Area C', [103.93396, 1.30590], [103.95792, 1.31428], [103.97958, 1.32540], [104.00487, 1.37182], [103.98847, 1.39111], [103.95589, 1.37808], [103.96662, 1.36608], [103.96082, 1.35385], [103.95242, 1.34618], [103.95178, 1.32984], [103.95604, 1.32001], [103.93486, 1.31417], [103.9188, 1.31], [103.87344, 1.29871]], fastestLegs: [5, 7] },
   // Central Urban Loop — brochure order segments 1–13: Bishan-Ang Mo
   // Kio Park -> AMK Town Garden West -> AMK Ave 5 PC -> Buangkok PC
   // -> Serangoon PC -> Hougang Ave 3 PC -> Jalan Pelikat PC -> Paya
