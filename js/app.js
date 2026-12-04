@@ -2498,12 +2498,20 @@ function showInfoSheet(title, bodyHtml, detent = 'half') {
 }
 function aboutHtml() {
   const s = state.stats;
-  const totalPcn = s ? s.loops.reduce((a, l) => a + l.km, 0) : 0;
+  // v0.9.8 fix: count only loops the app actually lists as rides
+  // (same filter as the Map & Routes panel). The raw dataset still
+  // carries the removed seventh loop label on 8 Adam PC segments
+  // (drawn only under All Paths), so the unfiltered count said
+  // "7 PCN loops · 333 km" while the panel lists 6 loops totalling
+  // 193 km of rides — a visible contradiction. The segment total is
+  // the same figure the panel rows sum to (1,159).
+  const rideLoops = s ? s.loops.filter((l) => LOOP_RIDES[l.name]) : [];
+  const totalPcnSegs = rideLoops.reduce((a, l) => a + l.segments, 0);
   return `<dl class="sheet-list">
     <dt>Cycling App v${APP_VERSION} — Singapore</dt>
     <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording, Singapore address search. No accounts, no tracking. Address search goes through a small proxy (OneMap) only when configured — otherwise it is keyless Photon — and typed searches carry no identity either way.</dd>
     <dt>Data (live counts)</dt>
-    <dd>${s ? `${s.loops.length} PCN loops · ${totalPcn.toFixed(0)} km · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
+    <dd>${s ? `${rideLoops.length} PCN loops · ${totalPcnSegs.toLocaleString()} PCN segments · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
     <dd>Sources: NParks, LTA and NEA via data.gov.sg (Singapore Open Data Licence); OpenStreetMap contributors (ODbL); basemap © OpenFreeMap (CARTO basemap as fallback). Address search: OneMap (Singapore Land Authority) via a Cloudflare Worker proxy when configured, else Photon (komoot), built on OpenStreetMap data — typed searches are sent to the proxy or photon.komoot.io with no account or identity attached.</dd>
     <dt>Is it free?</dt><dd>Yes — completely free, no ads, no sign-up.</dd>
     <dt>Does it work offline?</dt><dd>Yes. Once loaded it caches the map, routing graph and network layers; route planning keeps working without a connection. Only live rain, weather and address search need a connection.</dd>
