@@ -64,6 +64,31 @@ export function boundsOf(features) {
   return [w, s, e, n];
 }
 
+// Densest-area bounds (v0.9.6): the Network rows frame to a zoom where
+// their content is actually visible — island-wide bounds fit at zoom
+// ~9, below the racks (minzoom 13) and MRT (minzoom 12) gates, so the
+// old frame showed nothing (Juz, 2026-12-04 audit). Grid the points
+// into ~1.1 km cells, take the densest cell, and return a ~2.2 km box
+// around its centre: framing that box lands at zoom 13–14, where the
+// gated layers render. Pure data — no hard-coded place. Falls back to
+// the full bounds when there are no points.
+export function denseBounds(features, getPoint) {
+  const pts = (features || []).map(getPoint).filter((c) => Array.isArray(c) && isFinite(c[0]) && isFinite(c[1]));
+  if (!pts.length) return boundsOf(features);
+  const CELL = 0.01;
+  const cells = new Map();
+  for (const c of pts) {
+    const k = `${Math.floor(c[0] / CELL)}|${Math.floor(c[1] / CELL)}`;
+    if (!cells.has(k)) cells.set(k, { n: 0, sx: 0, sy: 0 });
+    const cell = cells.get(k);
+    cell.n++; cell.sx += c[0]; cell.sy += c[1];
+  }
+  let best = null;
+  for (const cell of cells.values()) if (!best || cell.n > best.n) best = cell;
+  const cx = best.sx / best.n, cy = best.sy / best.n;
+  return [cx - CELL, cy - CELL, cx + CELL, cy + CELL];
+}
+
 // Live facts for the Map Layers panel, computed from the loaded data
 // (v0.1.1 full dataset) — no hard-coded distances.
 export function layerStats(data) {
@@ -95,15 +120,34 @@ export function layerStats(data) {
       reserves: (data.parks?.features || []).filter((f) => f.properties.kind === 'nature reserve').length,
       ha: (data.parks?.features || []).reduce((s, f) => s + (f.properties.ha || 0), 0),
       bounds: boundsOf(data.parks?.features || []),
+      // v0.9.6: frame to the densest park cluster at zoom >= 12 — the
+      // island-wide bounds fit at ~9, where only the 15 biggest parks
+      // render faintly. Parks are polygons: use the outer ring's first
+      // point as the cluster point.
+      denseBounds: denseBounds(data.parks?.features || [], (f) => {
+        const g = f.geometry;
+        if (!g) return null;
+        if (g.type === 'Point') return g.coordinates;
+        if (g.type === 'Polygon') return g.coordinates[0]?.[0] || null;
+        if (g.type === 'MultiPolygon') return g.coordinates[0]?.[0]?.[0] || null;
+        return null;
+      }),
     },
     racks: {
       count: data.racks?.features.length || 0,
       spaces: (data.racks?.features || []).reduce((s, f) => s + (f.properties.capacity || 0), 0),
       sheltered: (data.racks?.features || []).filter((f) => f.properties.sheltered).length,
       bounds: boundsOf(data.racks?.features || []),
+      // v0.9.6: frame to the densest rack cluster at zoom 14 — the old
+      // frame used the island bounds with maxZoom 12, below the racks
+      // layer's minzoom 13, so 0 of 396 racks ever rendered.
+      denseBounds: denseBounds(data.racks?.features || [], (f) => f.geometry?.coordinates),
     },
     mrtCount: data.mrt?.features.length || 0,
     mrtBounds: boundsOf(data.mrt?.features || []),
+    // v0.9.6: same fix as racks — the MRT layer's minzoom is 12 and
+    // the island-wide frame landed at ~9, showing 0 stations.
+    mrtDenseBounds: denseBounds(data.mrt?.features || [], (f) => f.geometry?.coordinates),
     zonesCount: data.zones?.features.length || 0,
     // No closure/diversion dataset is shipped in v0.1.1, so the panel
     // shows no Diversions row (it appears only when closures exist).
@@ -191,24 +235,39 @@ export const THEME_RIDES = [
     kind: 'linear', profile: 'safest', color: '#EA580C',
     waypoints: [['Chinatown Complex Food Centre', [103.8429495, 1.2854002]], ['Amoy Street Food Centre', [103.8466661, 1.2793519]], ['Lau Pa Sat', [103.8504802, 1.2806167]], ['Newton Food Centre', [103.8392877, 1.312079]], ['Old Airport Road Food Centre', [103.8858564, 1.3082727]]] },
   // Parks Tour (Jurong Lake Gardens Photon; the rest app NParks data).
+  // v0.9.6: the Bukit Timah stop moved from the interior footpath
+  // point (317 m off-network, unreachable by bike) to the Hindhede
+  // Drive visitor-centre entrance [103.775822, 1.3462913] — Nominatim:
+  // "Hindhede Drive, Nature Reserve" — cycleable, on-network.
   { id: 'parks-tour', group: 'Interest themes', name: 'Parks Tour', theme: 'Nature',
     description: 'Six big parks, west to centre, mostly on green paths.',
     kind: 'linear', profile: 'safest', color: '#16A34A',
-    waypoints: [['Jurong Lake Gardens', [103.7272711, 1.3345561]], ['Chinese Gardens', 'Chinese Gardens'], ['Bukit Batok Nature Park', 'Bukit Batok Nature Park'], ['Bukit Timah Nature Reserve', 'Bukit Timah Nature Reserve'], ['MacRitchie Reservoir Park', 'Macritchie Reservoir Park'], ['Bishan–Ang Mo Kio Park', 'Bishan-ang Mo Kio Park (river Plains)']] },
-  // Coastal Ride (ECP Areas A–G + Changi Beach + Pasir Ris, all app data).
+    waypoints: [['Jurong Lake Gardens', [103.7272711, 1.3345561]], ['Chinese Gardens', 'Chinese Gardens'], ['Bukit Batok Nature Park', 'Bukit Batok Nature Park'], ['Bukit Timah Nature Reserve — Hindhede Drive entrance', [103.775822, 1.3462913]], ['MacRitchie Reservoir Park', 'Macritchie Reservoir Park'], ['Bishan–Ang Mo Kio Park', 'Bishan-ang Mo Kio Park (river Plains)']] },
+  // Coastal Ride (ECP Areas A–G + Pasir Ris + Changi Beach + Changi Point, all app data).
+  // v0.9.6: reordered to ECP -> Pasir Ris -> Changi Beach -> Changi
+  // Point Ferry Terminal (the end), so the ride runs the coast once
+  // with no doubling back — the old order (Changi Point, then Changi
+  // Beach, then Pasir Ris) rode the coast twice.
   { id: 'coastal-ride', group: 'Interest themes', name: 'Coastal Ride', theme: 'Coastal',
-    description: 'The east coast, end to end — East Coast Park to Changi and Pasir Ris.',
+    description: 'The east coast, end to end — East Coast Park to Pasir Ris, Changi Beach and the ferry terminal.',
     kind: 'linear', profile: 'safest', color: '#0284C7',
-    waypoints: [['East Coast Park Area A', 'East Coast Park Area A'], ['East Coast Park Area C', 'East Coast Park Area C'], ['East Coast Park Area E', 'East Coast Park Area E'], ['East Coast Park Area G', 'East Coast Park Area G'], ['Changi Point Ferry Terminal', 'Changi Pt Ferry Terminal'], ['Changi Beach Park', 'Changi Beach Park'], ['Pasir Ris Park', 'Pasir Ris Park']] },
-  // Sunset Ride (West Coast Park app data; Pandan Reservoir Photon; Jurong Lake Gardens Photon; Chinese Gardens app data).
+    waypoints: [['East Coast Park Area A', 'East Coast Park Area A'], ['East Coast Park Area C', 'East Coast Park Area C'], ['East Coast Park Area E', 'East Coast Park Area E'], ['East Coast Park Area G', 'East Coast Park Area G'], ['Pasir Ris Park', 'Pasir Ris Park'], ['Changi Beach Park', 'Changi Beach Park'], ['Changi Point Ferry Terminal', 'Changi Pt Ferry Terminal']] },
+  // Sunset Ride (West Coast Park app data; Pandan Reservoir Photon; Jurong Lake Gardens Photon).
+  // v0.9.6: ends at Jurong Lake Gardens' western shore [103.7214896,
+  // 1.342582] (Nominatim: "Jurong Park Connector" — the lakeside PC on
+  // the west shore, the sunset spot) instead of Chinese Gardens.
   { id: 'sunset-ride', group: 'Interest themes', name: 'Sunset Ride', theme: 'Sunset',
     description: 'West Coast Park to Jurong Lake, along the water as the sun goes down.',
     kind: 'linear', profile: 'safest', color: '#DB2777',
-    waypoints: [['West Coast Park', 'West Coast Park'], ['Pandan Reservoir Fitness Corner', [103.7487, 1.3175]], ['Jurong Lake Gardens', [103.7272711, 1.3345561]], ['Chinese Gardens', 'Chinese Gardens']] },
-  // Reservoirs Loop (all four reservoirs app data).
-  { id: 'reservoirs-loop', group: 'Interest themes', name: 'Reservoirs Loop', theme: 'Nature',
-    description: 'MacRitchie, Upper Peirce, Lower Peirce and Seletar — a nature loop.',
-    kind: 'circuit', profile: 'safest', color: '#0D9488',
+    waypoints: [['West Coast Park', 'West Coast Park'], ['Pandan Reservoir Fitness Corner', [103.7487, 1.3175]], ['Jurong Lake Gardens', [103.7272711, 1.3345561]], ['Jurong Lake Gardens — west shore', [103.7214896, 1.342582]]] },
+  // Reservoirs Out-and-Back (all four reservoirs app data).
+  // v0.9.6: was "Reservoirs Loop", kind circuit — but there is no ring
+  // around the reservoirs: the ride retraced 100% of itself. Renamed
+  // and made linear: one way through the four reservoirs, ride it out
+  // and retrace your way back.
+  { id: 'reservoirs-out-and-back', group: 'Interest themes', name: 'Reservoirs Out-and-Back', theme: 'Nature',
+    description: 'MacRitchie, Upper Peirce, Lower Peirce and Seletar, one way — ride it out and retrace your way back.',
+    kind: 'linear', profile: 'safest', color: '#0D9488',
     waypoints: [['MacRitchie Reservoir Park', 'Macritchie Reservoir Park'], ['Upper Peirce Reservoir Park', 'Upper Peirce Reservoir Park'], ['Lower Peirce Reservoir Park', 'Lower Peirce Reservoir Park'], ['Lower Seletar Reservoir Park', 'Lower Seletar Reservoir Park']] },
   // Marina Icons (all four stops Photon-verified).
   { id: 'marina-icons', group: 'Interest themes', name: 'Marina Icons', theme: 'City',
@@ -225,19 +284,28 @@ export const THEME_RIDES = [
     description: 'A night ride through Marina Bay and Orchard when everything is lit up.',
     kind: 'circuit', profile: 'safest', color: '#1E40AF',
     waypoints: [['ION Orchard', [103.8319051, 1.3039479]], ['Merlion Park', [103.8541592, 1.2856852]], ['Marina Bay Sands', [103.8607226, 1.2836965]], ['Gardens by the Bay', [103.86496, 1.2811486]], ['Singapore Flyer', [103.8632598, 1.2894379]]] },
-  // Family Easy — East Coast (ECP Areas A–H, all app data). Juz listed
-  // ECP, Bishan–Ang Mo Kio Park and Jurong Lake Gardens, but one short
-  // easy loop cannot span all three (15+ km apart), so the family
-  // route is the flat ECP stretch only.
+  // Family Easy — East Coast (ECP Areas A–C, all app data).
+  // v0.9.6: was a 22.1 km "easy" ride to Area H — too long for a
+  // family ride and the description named no distance. Now genuinely
+  // easy: Area A to Area C and back, about 8 km, flat, playgrounds
+  // all the way. The circuit closes back to Area A by construction.
   { id: 'family-easy', group: 'Interest themes', name: 'Family Easy', theme: 'Family',
-    description: 'Flat and easy along East Coast Park — playgrounds all the way.',
+    description: 'Flat and easy along East Coast Park — Area A to Area C and back, about 8 km, playgrounds all the way.',
     kind: 'circuit', profile: 'safest', color: '#65A30D',
-    waypoints: [['East Coast Park Area A', 'East Coast Park Area A'], ['East Coast Park Area C', 'East Coast Park Area C'], ['East Coast Park Area E', 'East Coast Park Area E'], ['East Coast Park Area G', 'East Coast Park Area G'], ['East Coast Park Area H', 'East Coast Park Area H']] },
+    waypoints: [['East Coast Park Area A', 'East Coast Park Area A'], ['East Coast Park Area C', 'East Coast Park Area C']] },
   // WWII History Trail (Fort Canning + Labrador app data; Kranji and Changi Chapel Photon-verified).
+  // v0.9.6: Ford Factory added — it sits 96 m from the old
+  // Labrador -> Kranji leg, so it slots in there for free
+  // (Photon-verified [103.7688672, 1.3527335]). Bukit Chandu added
+  // too: Reflections at Bukit Chandu [103.794055, 1.2796522]
+  // (Photon-verified) sits ~1 km from Labrador on the same corridor,
+  // so the detour is ~2 km on a full-day ride and does not distort
+  // the route. Order follows the geography: Fort Canning -> Labrador
+  // -> Bukit Chandu -> Ford Factory -> Kranji -> Changi Chapel.
   { id: 'wwii-history', group: 'Interest themes', name: 'WWII History Trail', theme: 'History',
-    description: 'Fort Canning, Labrador, Kranji and Changi Chapel — a full-day ride through the war years.',
+    description: 'Fort Canning, Labrador, Bukit Chandu, the Ford Factory, Kranji and Changi Chapel — a full-day ride through the war years.',
     kind: 'circuit', profile: 'safest', color: '#78350F',
-    waypoints: [['Fort Canning Park', 'Fort Canning Park'], ['Labrador Nature Reserve', 'Labrador Nature Reserve'], ['Kranji War Memorial', [103.7580397, 1.4190605]], ['Changi Chapel Museum', [103.973266, 1.3622753]]] },
+    waypoints: [['Fort Canning Park', 'Fort Canning Park'], ['Labrador Nature Reserve', 'Labrador Nature Reserve'], ['Reflections at Bukit Chandu', [103.794055, 1.2796522]], ['Ford Factory', [103.7688672, 1.3527335]], ['Kranji War Memorial', [103.7580397, 1.4190605]], ['Changi Chapel Museum', [103.973266, 1.3622753]]] },
   // River Trail (Kallang Riverside Park app data; Rochor Canal, Clarke Quay, Boat Quay, Merlion Park Photon-verified).
   { id: 'river-trail', group: 'Interest themes', name: 'River Trail', theme: 'Rivers',
     description: 'The Singapore River, Kallang River and Rochor Canal, following the water through the city.',
@@ -299,104 +367,131 @@ export function curatedRoutes(data) {
   return rides;
 }
 
-// Loop rides (v0.8.0): the named places, in the published NParks loop
-// order, that trace each loop. A loop ride joins the loop at the waypoint
-// nearest the rider, then rides the circuit back to that entry point.
-// Why waypoints, not the loop's own segments: the 7 "loops" in
+// Loop rides (v0.8.0, rebuilt v0.9.6): the named places, in the
+// published NParks loop order, that trace each loop. A loop ride joins
+// the loop at the waypoint nearest the rider, then rides the circuit
+// back to that entry point. The waypoint sets below are the NParks
+// brochure orders (brochures in
+// tests/audit-loops-network-themes/official-nparks/, routes summarised
+// in goals/singapore-cycling-web-app/hidden_files/
+// nparks-loop-brochures-20261204.md) — the 2026-12-04 audit found the
+// v0.8.0 sets were hand-picked guesses: Northern Explorer skipped
+// Mandai / Ulu Sembawang / Central Catchment, Western Adventure was a
+// Jurong–Bukit Batok triangle that omitted CCK / Pang Sua / Bukit
+// Panjang / Zhenghua / Dairy Farm, North Eastern Riverine rode Sun
+// Plaza Park (which belongs to Eastern Coastal), Central Urban invented
+// a Marina Bay dip and missed the Serangoon/Hougang arm, Eastern
+// Coastal skipped the Geylang / Tanjong Rhu closing arm.
+// Why waypoints, not the loop's own segments: the "loops" in
 // pcn.loops.geojson are networks of PCN paths (duplicates, spurs,
-// branches, 10–100 m gaps), not clean rings — eleven automatic
-// ring-extraction attempts (chaining, TSP, wall-follower, longest
-// cycle/path) all produced circuits that were the wrong length, the
-// wrong shape, or did not close. The published NParks loop sequences
-// (parks + MRT stations, all from this app's own data) are the honest
-// definition of each loop, and the router builds the ride between them.
-// Validated 2026-12-03 against the published lengths (loop portion,
-// excluding the rider's approach): Eastern Coastal 44.9 km vs ~42,
-// Central Urban 29.2 vs ~36, Northern Explorer 27.9 vs ~25 (Pedalah's
-// measured ride is 30.6), Riverine 27.4 vs ~26, Southern Ridges 16.6
-// (the published 10 km is the one-way ridge trail; the loop ride is the
-// full circuit out along the ridge and back via the coast), Western
-// Adventure 19.7 vs 12–20, Urban Central ~1.9 (see below).
-// Urban Central is the exception: its data is a single 0.97 km open path
-// (Fort Canning), not a ring, so its waypoints are the path's two end
-// coordinates — the router closes the circuit between them.
+// branches, 10–100 m gaps), not clean rings — a pure segment-graph
+// build was probed 2026-12-04 (tests/loop-rebuild-probe.tmp.mjs) and
+// FAILED outright (ECL 95.6 km with a 36.9 km leg, WAL incomplete —
+// no segment path between Jurong Lake and Pandan Reservoir). The
+// honest alternative is dense brochure-ordered anchors + A* legs,
+// validated by shape (see the v0.9.6 validation below), not by
+// length: length agreement twice "proved" a wrong route (WAL 19.7 vs
+// 20 km was coincidence). `fastestLegs` lists the circuit legs (by
+// def waypoint index) that must use the Fastest profile: Safest
+// detours onto a nearby PCN even between close waypoints (0.35 km
+// chord -> 0.97 km in v0.9.3), so the legs whose brochure corridor is
+// a road (Tanah Merah Coast Rd, Mandai Rd) use Fastest — probed per
+// leg in tests/loop-rebuild-astar4.tmp.mjs.
+// Validation (v0.9.6, same probe; % of built km within 30 m / 100 m
+// of the loop's own dataset segments, bbox vs dataset bbox):
+//  ECL 54.44 km, 44/51% — route follows the brochure green line; the
+//    coast-road legs (TMCR, Changi Pt) run parallel-offset from the
+//    dataset's Coastal PC lines, and the 42 km brochure figure is a
+//    PC-length sum, not a ridden distance.
+//  CUL 29.87 km, ~25/32% — FLAGGED: the dataset's eastern-arm
+//    segments are offset from the real PCN and the MRT anchors sit
+//    off-segment by design (the brochure's stops are the stations;
+//    the PCs run nearby). The route follows the brochure order
+//    exactly (segments 1–13); Toa Payoh Town Park is NOT on the
+//    brochure route (Kallang PC runs straight to Bishan-AMK Park).
+//  NEL 31.60 km, 52/68% — full 25 km loop via Mandai / Ulu Sembawang
+//    / Central Catchment; the closure runs Ulu Sembawang PC ->
+//    Woodlands (SLE/Ave 12) -> Marsiling -> Admiralty West per the
+//    p.2 map (the 25.0 km is a segment-length sum; ridden is longer).
+//  NERL 23.90 km, 55/65% — brochure order incl. the 8.4 km Punggol
+//    Waterway loop (both banks, via the dataset's own waterway
+//    vertices, Nominatim-verified as "Punggol Waterway").
+//  SR 15.12 km, 7/10% — FLAGGED, structural: the ridge trail is
+//    pedestrian-only, so any cycling version rides the roads below;
+//    the dataset segments are the surrounding PCs, offset from those
+//    roads. Route A order is kept (+ Labrador via Route B); the panel
+//    says so plainly (see `note`).
+//  WAL 32.45 km, 42/53% — FLAGGED on length: the full loop as drawn
+//    on the NParks map is ~32 km ridden; the page text's "20 km"
+//    cannot be the ridden distance (the extension's chords alone sum
+//    to 15.5 km and the map's own leg labels sum to 41.3 km).
+// The seventh loop (Fort Canning) was REMOVED 2026-12-04 (Juz: too
+// short to be useful; NParks does not publish it — the site lists
+// exactly five loops). Its 8 Fort Canning segments stay drawn on the
+// map under All Paths (they are real PCN in pcn.loops.geojson); there
+// is no ride and no panel row for it. The chain-path helper that only
+// existed for it was deleted with it.
 export const LOOP_RIDES = {
-  'Eastern Coastal Loop': { waypoints: ['East Coast Park Area C', 'Changi Beach Park', 'Pasir Ris Park', 'Tampines Eco Green Park', 'Bedok Reservoir Park'] },
-  'Central Urban Loop': { waypoints: ['Bishan-ang Mo Kio Park (river Plains)', 'Toa Payoh Town Park', 'Kallang Riverside Park', 'Marina Bay MRT', 'Potong Pasir MRT', 'Upper Serangoon Park'] },
-  'Northern Explorer Loop': { waypoints: ['Lower Seletar Reservoir Park', 'Sembawang Park', 'Admiralty Park', 'Woodlands Waterfront Park', 'Yishun Park'] },
-  'North Eastern Riverine Loop': { waypoints: ['Sengkang Riverside Park', 'Punggol Waterway Park', 'Punggol Point MRT', 'Coney Island Park', 'Sun Plaza Park', 'Punggol Park', 'Buangkok MRT'] },
-  'Southern Ridges Loop': { waypoints: ['Mount Faber Park', 'Telok Blangah Hill Park', 'Hortpark', 'Kent Ridge Park', 'Labrador Nature Reserve'] },
-  'Western Adventure Loop': { waypoints: ['Jurong Central Park', 'Bukit Batok Nature Park', 'Bukit Batok Town Park'] },
-  // Urban Central is the exception: its data is a single 0.97 km open
-  // path (Fort Canning), not a ring, so the ride follows the chained
-  // path itself and closes back with the router (loopChainPath below).
-  'Urban Central Loop': { chain: true },
+  // Eastern Coastal Loop — brochure order: Bay East Gardens (start)
+  // -> ECP Areas A/C/E/G -> Tanah Merah Coast Rd -> Changi Beach Park
+  // -> Changi Point Coastal Walk -> Pasir Ris Park -> Tampines PC
+  // (reservoir's EAST side — the park-centroid anchor forced a wrong
+  // detour around the west side) -> Bedok / Siglap PCs -> Sports Hub
+  // -> Tanjong Rhu -> Bay East Gardens (close). Leg 5 (TMCR ->
+  // Changi Beach) is Fastest: Safest detoured via Changi Village
+  // (14.82 km for a 5.99 km chord); Fastest traces TMCR (9.03 km).
+  // Bay East Gardens [103.8694599, 1.2893427] + Sports Hub
+  // [103.8743437, 1.304491] + TMCR [103.9764797, 1.3265102] are
+  // Photon/Nominatim-verified literals.
+  'Eastern Coastal Loop': { waypoints: [[103.8694599, 1.2893427], 'East Coast Park Area A', 'East Coast Park Area C', 'East Coast Park Area E', 'East Coast Park Area G', [103.9764797, 1.3265102], 'Changi Beach Park', 'Changi Pt Ferry Terminal', 'Pasir Ris Park', 'Tampines Eco Green Park', [103.8743437, 1.304491]], fastestLegs: [5] },
+  // Central Urban Loop — brochure order segments 1–13: Bishan-Ang Mo
+  // Kio Park -> AMK Town Garden West -> AMK Ave 5 PC -> Buangkok PC
+  // -> Serangoon PC -> Hougang Ave 3 PC -> Jalan Pelikat PC -> Paya
+  // Lebar PC -> Balam PC -> Pelton Canal PC -> Whampoa PC -> Kallang
+  // PC -> Bishan-Ang Mo Kio Park. Kovan MRT sits on the Hougang arm;
+  // Paya Lebar MRT [103.8921238, 1.3163845] is Photon-verified.
+  'Central Urban Loop': { waypoints: ['Bishan-ang Mo Kio Park (river Plains)', 'Ang Mo Kio Town Garden West', 'Buangkok MRT', 'Hougang MRT', 'Kovan MRT', 'Paya Lebar MRT', 'Kallang Riverside Park'] },
+  // Northern Explorer Loop — brochure full loop, segments 2–11:
+  // Woodlands Waterfront -> Sembawang Park -> Yishun Park -> Lower
+  // Seletar -> Upper Seletar -> Mandai PC -> Central Catchment PC ->
+  // Ulu Sembawang PC -> Woodlands (SLE) PC -> Woodlands Ave 12 ->
+  // Marsiling -> Admiralty West -> Woodlands Waterfront (close).
+  // Leg 4 (Upper Seletar -> Ulu Sembawang PC) is Fastest: Safest
+  // went east via Yishun/Sembawang (9.85 km for a 2.58 km chord);
+  // Fastest traces Mandai Rd west (4.11 km). Ulu Sembawang PC
+  // [103.7924139, 1.4195699] is a Photon-verified literal.
+  'Northern Explorer Loop': { waypoints: ['Woodlands Waterfront Park', 'Sembawang Park', 'Yishun Park', 'Lower Seletar Reservoir Park', 'Upper Seletar Reservoir Park', [103.7924139, 1.4195699]], fastestLegs: [4] },
+  // North Eastern Riverine Loop — brochure order segments 1–12:
+  // Punggol Park -> Sengkang Riverside Park -> Punggol PC north ->
+  // Punggol Point Walk -> Punggol Point -> Promenade Nature Walk
+  // (Coney Island) -> Punggol Waterway loop (both banks) -> Riverside
+  // Walk -> Lorong Halus Wetland -> Sungei Serangoon PC -> Serangoon
+  // PC -> Buangkok PC -> Punggol Park (close). Sun Plaza Park is
+  // DROPPED (it is on Eastern Coastal, not Riverine). The waterway
+  // loop uses the dataset's own vertices: north bank
+  // [103.9026, 1.4113] ('Punggol Waterway Park 1' segment) and west
+  // end [103.89664, 1.40962] (south bank) — both Nominatim-verified
+  // as "Punggol Waterway". Lorong Halus Wetland [103.9242263,
+  // 1.3954625] is Photon-verified.
+  'North Eastern Riverine Loop': { waypoints: ['Punggol Park', 'Sengkang Riverside Park', 'Punggol Point MRT', 'Coney Island Park', 'Punggol Waterway Park', [103.9026, 1.4113], [103.89664, 1.40962], [103.9242263, 1.3954625]] },
+  // Southern Ridges Loop — NParks DIY walk Route A order (Mount Faber
+  // -> Telok Blangah Hill Park -> HortPark -> Kent Ridge Park) +
+  // Labrador via Route B. The ridge trail itself is pedestrian-only,
+  // so the cycling version rides the roads / PCs below the ridge —
+  // the panel row says so (note), and the ride is the full circuit,
+  // not the 10 km one-way trail.
+  'Southern Ridges Loop': { waypoints: ['Harbourfront MRT', 'Telok Blangah Hill Park', 'Hortpark', 'Kent Ridge MRT', 'Labrador Park MRT'], note: 'Ridge trail is pedestrian-only — this ride uses the roads below the ridge.' },
+  // Western Adventure Loop — brochure full loop (map green line):
+  // Choa Chu Kang Park (START) -> Pang Sua PC -> Bukit Panjang PC ->
+  // Zhenghua Park -> Dairy Farm Nature Park -> Bukit Batok Nature
+  // Park -> Bukit Batok East PC -> Ulu Pandan PC -> Jurong Lake Park
+  // -> Pandan Reservoir -> back via Jurong PC, Bukit Batok PC,
+  // Bukit Batok West PC, Choa Chu Kang PC -> CCK Park. Jelapang MRT
+  // anchors the Pang Sua north stretch (no park there); Bukit Gombak
+  // MRT anchors the return leg. Jurong Lake Gardens [103.7272711,
+  // 1.3345561] is the Photon-verified theme literal; Pandan Reservoir
+  // [103.74873, 1.31748] is the Pandan Reservoir Fitness Corner point.
+  // The built full loop is ~32 km (see the validation note above) —
+  // the page text's "20 km" does not reconcile with the map.
+  'Western Adventure Loop': { waypoints: ['Choa Chu Kang Park', 'Jelapang MRT', 'Bukit Panjang MRT', 'Zhenghua Nature Park', 'Dairy Farm Nature Park', 'Bukit Batok Nature Park', [103.7272711, 1.3345561], [103.74873, 1.31748], 'Bukit Gombak MRT'] },
 };
-
-// Longest chained path through a loop's segments (v0.8.0, Urban Central
-// Loop only): the loop's data is a single open path, not a ring. Leaf
-// spurs are pruned (a segment whose ends both touch <= 1 other segment,
-// iteratively, 30 m endpoint tolerance), the rest are chained end to
-// end, and the longest chain is returned. The ride follows this path
-// and closes back to its start with the router — the honest circuit
-// given the data's 717 m gap (loop ~1.9 km for a published ~1 km loop).
-export function loopChainPath(features) {
-  const segs = [];
-  for (const f of features || []) {
-    const lines = f.geometry?.type === 'LineString' ? [f.geometry.coordinates]
-      : f.geometry?.type === 'MultiLineString' ? f.geometry.coordinates : [];
-    for (const cs of lines) if (cs.length > 1) segs.push(cs);
-  }
-  if (!segs.length) return null;
-  const n = segs.length;
-  const ends = segs.map((cs) => [cs[0], cs[cs.length - 1]]);
-  const adj = segs.map(() => new Set());
-  const CELL = 0.0003, grid = new Map();
-  ends.forEach((es, i) => { for (const e of es) { const k = `${Math.floor(e[0] / CELL)}|${Math.floor(e[1] / CELL)}`; if (!grid.has(k)) grid.set(k, []); grid.get(k).push([i, e]); } });
-  for (let i = 0; i < n; i++) {
-    for (const e of ends[i]) {
-      const cx = Math.floor(e[0] / CELL), cy = Math.floor(e[1] / CELL);
-      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-        for (const [j, p] of grid.get(`${cx + dx}|${cy + dy}`) || []) {
-          if (j !== i && haversineKm(e, p) <= 0.03) adj[i].add(j);
-        }
-      }
-    }
-  }
-  const alive = new Set(segs.map((_, i) => i));
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const i of [...alive]) {
-      let deg = 0;
-      for (const j of adj[i]) if (alive.has(j)) deg++;
-      if (deg <= 1) { alive.delete(i); changed = true; }
-    }
-  }
-  const core = [...alive].map((i) => segs[i]);
-  if (!core.length) return null;
-  const pool = core.map((cs) => ({ cs, used: false }));
-  const paths = [];
-  for (const s of pool) {
-    if (s.used) continue;
-    s.used = true;
-    let path = [...s.cs];
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const t of pool) {
-        if (t.used) continue;
-        const head = path[0], tail = path[path.length - 1];
-        const tHead = t.cs[0], tTail = t.cs[t.cs.length - 1];
-        if (haversineKm(tail, tHead) <= 0.03) { path.push(...t.cs.slice(1)); t.used = true; grew = true; break; }
-        if (haversineKm(tail, tTail) <= 0.03) { path.push(...[...t.cs].reverse().slice(1)); t.used = true; grew = true; break; }
-        if (haversineKm(head, tTail) <= 0.03) { path = [...t.cs.slice(0, -1), ...path]; t.used = true; grew = true; break; }
-        if (haversineKm(head, tHead) <= 0.03) { path = [...[...t.cs].reverse().slice(0, -1), ...path]; t.used = true; grew = true; break; }
-      }
-    }
-    paths.push(path);
-  }
-  const len = (p) => p.reduce((s, c, i) => (i ? s + haversineKm(p[i - 1], c) : s), 0);
-  paths.sort((a, b) => len(b) - len(a));
-  return paths[0] || null;
-}
