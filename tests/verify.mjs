@@ -223,9 +223,9 @@ check('voice falls back at once only when Piper has definitively failed', voice.
 check('Start Ride confirmation is queued for Piper while it loads, not spoken via built-in in the tap', voice.includes("speak(confirmText, 'confirm:once')"));
 check('failed Piper load is not silently restarted (ensurePiperLoading never resets state)', voice.includes("if (voiceState.piper !== 'idle' || piperLoadPromise) return piperLoadPromise;"));
 check('voice reports real download progress for the toggle', voice.includes('piperProgress') && voice.includes('progress: ({ url, total, loaded })'));
-check('voice toggle says plainly when Piper failed (retry below)', app.includes('Voice failed to load — retry below'));
+check('voice failure is surfaced in the Start Ride gate with Retry download (v0.9.7, Juz — the toggle no longer says it)', app.includes('Voice failed to load') && app.includes('id="gate-retry-voice"') && app.includes('Retry download'));
 check('Piper preloads in the background at app idle, never at Start Ride', voice.includes('export function preloadPiperVoice()') && app.includes('requestIdleCallback') && app.includes('preloadPiperVoice()'));
-check('voice toggle honestly shows loading vs ready', app.includes('voice loading') && voice.includes('onVoiceStatusChange'));
+check('voice loading state is surfaced in the Start Ride gate (v0.9.7, Juz — the toggle no longer shows it)', app.includes('Voice still downloading') && app.includes('Start anyway'));
 check('Piper prompts queue in order without overlap, stale prompts for a turn are dropped', voice.includes('piperQueue') && voice.includes('pumpPiperQueue') && voice.includes('promptGroup'));
 check('Piper failure falls back silently to built-in speech, never breaks the ride', voice.includes("setPiperState('failed')") && voice.includes('speakBuiltIn(item.text)'));
 check('first-prompt delay is measured cold vs warm (harness)', voice.includes('firstPiperDelayMs') && voice.includes('lastPiperDelayMs') && voice.includes('lastPiperPeak'));
@@ -240,10 +240,21 @@ check('voice module exposes its state for the harness', app.includes('voice: voi
 // iPhone speaker), and never lose a prompt without counting it.
 check('voice detects iOS and never falls back to built-in speech there (dropped prompts are counted, not spoken into silence)', voice.includes('export function isIOS()') && voice.includes("if (isIOS()) { voiceState.missedPrompts++"));
 check('missed-prompt counter exists and shows on the ride HUD', voice.includes('missedPrompts') && app.includes('id="voice-missed"') && app.includes('prompt') && app.includes('missed — voice unavailable'));
-check('voice retry resets the failed load and is wired to the HUD note and the Test button', voice.includes('export function retryPiperLoad()') && app.includes('retryPiperLoad()'));
-check('Test voice button exists on the Plan screen and speaks a real turn prompt through the same path as ride prompts', app.includes('id="test-voice"') && voice.includes('export async function testVoice(') && voice.includes('export function speakWithResult(') && voice.includes('TEST_PROMPT') && voice.includes('In 200 metres, turn left onto Orchard Road'));
+check('voice retry resets the failed load and is wired to the HUD note and the Start Ride gate', voice.includes('export function retryPiperLoad()') && app.includes('retryPiperLoad()'));
+check('Test voice button is GONE (v0.9.7, Juz) — no #test-voice, no #voice-status, no testVoice in the voice module', !app.includes('id="test-voice"') && !app.includes('id="voice-status"') && !voice.includes('export async function testVoice(') && !voice.includes('speakWithResult') && !voice.includes('TEST_PROMPT'));
+const labelFn = (app.match(/function voiceToggleLabel\(\) \{[\s\S]*?\n\}/) || [''])[0];
+check('voice toggle reads just on/off (v0.9.7, Juz) — no "not yet heard", no "heard HH:MM", no loading % in the label', labelFn.includes("return '🔊 Voice guidance on';") && labelFn.includes("return '🔇 Voice guidance off';") && !/heard|loading|failed|%/.test(labelFn));
+check('turning voice off speaks "Voice guidance off." through the real voice path (v0.9.7, Juz) — spoken before the off state mutes it, held if Piper is loading, never built-in on iOS', voice.includes('export function turnVoiceOff()') && voice.includes("enqueuePiper('Voice guidance off.', 'confirm:off'") && voice.includes('isVoiceOffPending') && app.includes('turnVoiceOff()'));
+// v0.9.7 regression pin: the toggle handler once branched the wrong
+// way (click-while-ON re-affirmed ON and never muted) — the harness
+// caught it. The ON-state branch must turn voice OFF, and the OFF
+// branch must turn it ON; the order in bindVoiceToggle proves it.
+{
+  const body = app.match(/function bindVoiceToggle\(btn\) \{([\s\S]*?)\n  \};/)?.[1] || '';
+  check('voice toggle handler turns OFF when on and ON when off (not inverted)', body.includes('turnVoiceOff()') && body.indexOf('turnVoiceOff()') < body.indexOf("setVoiceOn(true)"));
+}
 check('heard is proven only by a finished Piper playback (the speechSynthesis heard probe is dead — it was a false positive)', !voice.includes('armHeardProbe') && voice.includes('if (ended && peak > 0.05)') && voice.includes('lastPiperEnded'));
-check('voice status states are enumerated (ready-proven vs ready-unproven) and shown on the Plan screen', voice.includes("'ready-proven'") && voice.includes("'ready-unproven'") && app.includes('id="voice-status"'));
+check('voice status states are enumerated (ready-proven vs ready-unproven) in the state machine; the Plan status line is gone (v0.9.7, Juz)', voice.includes("'ready-proven'") && voice.includes("'ready-unproven'") && !app.includes('id="voice-status"'));
 check('Start Ride gates on a voice verdict (loading: Start anyway vs Wait; failed: Retry vs Ride without voice)', app.includes('maybeStartRide') && app.includes("gate.id = 'voice-gate'") && app.includes('Ride without voice') && app.includes('Start anyway'));
 check('voice progress tracks the voice model with a phase label (the tiny .json must not masquerade as 100% of the download)', voice.includes('piperFileProgress') && voice.includes('piperPhase') && voice.includes("!url.endsWith('.json')"));
 check('slow-download detection with a throughput ETA (a trickle never trips the 120 s stall guard)', voice.includes('piperSlow') && voice.includes('piperEtaSec'));
@@ -400,7 +411,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.9.6', appVersion === '0.9.6', `appVersion=${appVersion}`);
+  check('displayed version is 0.9.7', appVersion === '0.9.7', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
@@ -470,6 +481,19 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   // so the check scopes to the code + docs, not the data.
   const appSrc = app, htmlSrc = html, cssSrc = css, sgSrc = read('regions/sg/index.js'), readmeSrc = read('README.md');
   check('no Urban Central Loop in the app, panel, regions code or README', !/Urban Central Loop/.test(appSrc) && !/Urban Central Loop/.test(htmlSrc) && !/Urban Central Loop/.test(sgSrc) && !/Urban Central Loop/.test(readmeSrc), 'found in ' + ['app', 'html', 'regions/sg', 'README'].filter((f, i) => /Urban Central Loop/.test([appSrc, htmlSrc, sgSrc, readmeSrc][i])).join(','));
+  // v0.9.7 (re-audit NO-GO fixes): every false statement the
+  // independent re-audit proved is pinned so it cannot come back.
+  const nelDef = LOOP_RIDES['Northern Explorer Loop'];
+  const nelJunction = JSON.stringify([103.77846, 1.41066]);
+  const nelSpurEnd = JSON.stringify([103.77768, 1.40008]);
+  check('NEL rides the Central Catchment spur out-and-back (junction twice + spur end, Mandai Rd legs Fastest)', nelDef.waypoints.filter((w) => JSON.stringify(w) === nelJunction).length === 2 && nelDef.waypoints.some((w) => JSON.stringify(w) === nelSpurEnd) && (nelDef.fastestLegs || []).includes(4) && (nelDef.fastestLegs || []).includes(7));
+  check('NEL comment says Marsiling is short-loop only, not the full-loop closure', sgSrc.includes('not the full loop'));
+  check('no "Fort Canning segments" anywhere (the 8 removed-loop segments are Adam PC, not Fort Canning)', !/Fort Canning segments/.test(sgSrc) && !/Fort Canning segments/.test(readmeSrc) && !/Fort Canning segments/.test(appSrc) && sgSrc.includes('8 Adam PC segments'));
+  check('no unverifiable WAL "41.3 km" leg-label figure', !/41\.3/.test(sgSrc) && !/41\.3/.test(readmeSrc));
+  check('Coastal states its measured 3.65 km retrace honestly (no "no doubling back")', !/no doubling back/.test(sgSrc) && sgSrc.includes('3.65 km'));
+  check('WWII detour is ~3.4 km, not ~2 km', sgSrc.includes('~3.4 km') && !/detour is ~2 km/.test(sgSrc));
+  check('CUL validation comment reads 44/53% (not the old ~25/32%)', sgSrc.includes('CUL 29.87 km, 44/53%') && !/CUL 29\.87 km, ~25\/32%/.test(sgSrc));
+  check('NEL validation comment reads the measured 37.42 km, 56/71%', sgSrc.includes('NEL 37.42 km, 56/71%'));
   // Southern Ridges says plainly that the ridge trail is
   // pedestrian-only and the ride uses the roads below it.
   check('Southern Ridges loop carries the pedestrian-only note', typeof LOOP_RIDES['Southern Ridges Loop']?.note === 'string' && /pedestrian-only/.test(LOOP_RIDES['Southern Ridges Loop'].note));
@@ -529,6 +553,14 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   // Wiring in app.js: loop-row body rides, swatch toggles, frame frames;
   // Nearby cards ride; theme-ride rows ride; hint text matches.
   check('loop-row body rides the loop (planLoopRide)', app.includes('planLoopRide(id.slice(5))') && app.includes('function planLoopRide(loopName)'));
+  // v0.9.7 (Juz): one-at-a-time loop display — selecting a loop shows
+  // only that loop's segments; same loop again turns it off; All Paths
+  // is exempt and turns everything on at once.
+  check('one-at-a-time loop display: showOnlyLoop turns only the named loop on', app.includes('function showOnlyLoop(name)') && app.includes('state.layers.loops[loop.name] = (loop.name === name)'));
+  check('loop swatch turns a loop on exclusively (same loop again turns it off)', app.includes('else showOnlyLoop(name)') && app.includes("if (state.layers.loops[name] !== false) state.layers.loops[name] = false;"));
+  check('loop frame button shows only that loop', app.includes('if (loop) { showOnlyLoop(loop.name); frameBounds(loop.bounds);'));
+  check('riding a loop selects it (only its segments stay drawn)', app.includes('showOnlyLoop(loopName);') && app.includes('function planLoopRide(loopName)'));
+  check('All Paths master switch still turns every loop on at once (exempt from exclusivity)', app.includes('for (const loop of s.loops) state.layers.loops[loop.name] = turnOn;'));
   check('loop builder reuses the route object shape + Safest legs', app.includes('function buildLoopRoute(loopName, from)') && app.includes("hasOnRoad: (mixKm.onroad || 0) > 0.05"));
   check('waypoint builder generalises the loop builder (circuits + linear trails)', app.includes('function buildWaypointRoute(def, from)') && app.includes("return buildWaypointRoute({ waypoints: def.waypoints, kind: 'circuit', profile: 'safest', fastestLegs: def.fastestLegs }, from);"));
   check('loop builder passes fastestLegs through (per-leg profiles, v0.9.6)', app.includes('fastestLegs: def.fastestLegs') && app.includes('def.fastestLegs.includes(defLeg)') && app.includes("const legProfile = (i) =>"));
@@ -650,7 +682,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const loopExpect = {
     'Eastern Coastal Loop': { dist: [52, 57], pct: [40, 48] }, // measured 54.44 km, 44/51%
     'Central Urban Loop': { dist: [27, 32], pct: [40, 50] }, // measured 29.87 km, 44/53% (dropping the Toa Payoh detour — not on the brochure route — raised it from 25/32%)
-    'Northern Explorer Loop': { dist: [29, 34], pct: [48, 60] }, // measured 31.60 km, 52/68%
+    'Northern Explorer Loop': { dist: [35, 40], pct: [52, 67] }, // measured 37.42 km, 56/71% (v0.9.7: CC spur out-and-back added)
     'North Eastern Riverine Loop': { dist: [22, 26], pct: [50, 60] }, // measured 23.90 km, 55/65%
     'Southern Ridges Loop': { dist: [13, 17], pct: [5, 8] }, // measured 15.12 km, 7/10% — FLAGGED, structural (pedestrian-only ridge trail)
     'Western Adventure Loop': { dist: [30, 35], pct: [38, 50] }, // measured 32.45 km, 42/53%
@@ -1381,7 +1413,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.9.6', sw.includes('cycling-app-v0.9.6'));
+check('sw cache v0.9.7', sw.includes('cycling-app-v0.9.7'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);

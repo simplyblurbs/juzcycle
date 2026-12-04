@@ -725,10 +725,12 @@ try {
     // (iOS swallows the first speak() after a gesture). v0.6.4: both
     // utterances are issued synchronously in the tap — no timer, so
     // the iOS gesture chain stays intact.
+    const beforeToggleOff = (await speechCalls()).length;
     await page.click('#voice-toggle');
     await page.waitForTimeout(300);
     let sc0 = await speechCalls();
-    ok(label, 'toggling voice off speaks nothing', !sc0.some((t) => t.includes('Voice guidance on')), JSON.stringify(sc0));
+    ok(label, 'toggling voice off speaks "Voice guidance off." (v0.9.7, Juz)', sc0.slice(beforeToggleOff).some((t) => t === 'Voice guidance off.'), JSON.stringify(sc0.slice(beforeToggleOff)));
+    ok(label, 'voice toggle reads off after the tap (v0.9.7)', (await page.evaluate(() => document.querySelector('#voice-toggle')?.textContent?.trim() || '')) === '🔇 Voice guidance off', await page.evaluate(() => document.querySelector('#voice-toggle')?.textContent || ''));
     const beforeToggleOn = (await speechCalls()).length;
     await page.click('#voice-toggle');
     const syncOn = await speechCalls();
@@ -1409,11 +1411,15 @@ try {
     await page.click('#voice-toggle');
     await page.waitForTimeout(300);
     const beforeNoVoicesOn = await page.evaluate(() => window.__speechCalls.length);
+    // v0.9.7: the OFF click speaks "Voice guidance off." too — measure
+    // the utterance baseline after it, so the ON assertions below count
+    // only the toggle-on prime + confirmation.
+    const uttBefore = await page.evaluate(() => window.__speechUtterances.length);
     await page.click('#voice-toggle');
     const syncNoVoices = await page.evaluate(() => window.__speechCalls.slice());
     ok('voice-no-voices-toggle', 'toggle-on issues prime + confirmation synchronously with no voices loaded (v0.6.4: no timer)', syncNoVoices.length === beforeNoVoicesOn + 2 && syncNoVoices[syncNoVoices.length - 2] === 'Voice guidance on' && syncNoVoices[syncNoVoices.length - 1] === 'Voice guidance on.', JSON.stringify(syncNoVoices.slice(beforeNoVoicesOn)));
     await page.waitForTimeout(700);
-    const utt = await page.evaluate(() => window.__speechUtterances.slice());
+    const utt = (await page.evaluate(() => window.__speechUtterances.slice())).slice(uttBefore);
     const callsNoVoices = await page.evaluate(() => window.__speechCalls.slice());
     console.log('\n[voice-no-voices-toggle]', JSON.stringify(utt));
     ok('voice-no-voices-toggle', 'toggle-on speaks the confirmation with no voices loaded', utt.length === 2 && utt[1].text === 'Voice guidance on.', JSON.stringify(utt));
@@ -1509,8 +1515,9 @@ try {
   // built-in voice while the ~90 MB first download was still running.
   // Here the voice model is stalled 12 s, so Start Ride happens while
   // Piper is loading: the confirmation must be HELD for Piper (never
-  // spoken via built-in), the toggle must say loading, and the held
-  // confirmation must speak via Piper once ready — unlocked in the
+  // spoken via built-in), the Start Ride gate must show the loading
+  // state (v0.9.7: the toggle reads just "Voice guidance on"), and the
+  // held confirmation must speak via Piper once ready — unlocked in the
   // tap, played later from the queue worker, not the gesture chain.
   // Then a turn prompt issued from a GPS fix (also not a tap) must
   // speak via Piper too.
@@ -1544,7 +1551,10 @@ try {
       await page.waitForTimeout(500);
       await page.click('#show-routes');
       await page.waitForTimeout(3500);
-      await clickStartRide(page, { waitPiperSettled: false });
+      // The loading gate is the v0.9.7 surface for "still downloading":
+      // clickStartRide walks through it (returns 'anyway').
+      const gateKind = await clickStartRide(page, { waitPiperSettled: false });
+      ok(label, 'Start Ride gate appears while Piper is loading (loading detail lives in the gate, v0.9.7)', gateKind === 'anyway', `gate=${gateKind}`);
       await page.waitForTimeout(1000);
       const held = await page.evaluate(() => ({
         builtIn: window.__speechCalls.slice(),
@@ -1553,7 +1563,10 @@ try {
       }));
       console.log(`[${label}] held state:`, JSON.stringify(held));
       ok(label, 'Start Ride confirmation is held for Piper (no built-in fallback while loading)', !held.builtIn.some((t) => t.includes('Voice guidance on. Riding to')) && held.held >= 1, JSON.stringify(held));
-      ok(label, 'HUD toggle shows voice loading while Piper downloads', /loading/i.test(held.toggle), held.toggle);
+      // v0.9.7: the toggle reads just "Voice guidance on" while Piper
+      // downloads — the loading detail lives in the Start Ride gate
+      // (which clickStartRide just walked through), not the toggle.
+      ok(label, 'HUD toggle reads plain "Voice guidance on" while Piper downloads (v0.9.7)', held.toggle === '🔊 Voice guidance on', held.toggle);
       // Wait for Piper to become ready, then the held confirmation
       // speaks via Piper (delayed playback, unlocked in the tap).
       let st = null;
@@ -1696,9 +1709,11 @@ try {
           firstDelay: window.__cyclingApp?.voice?.firstPiperDelayMs,
           builtIn: window.__speechCalls.slice(),
           toggle: document.querySelector('#voice-toggle-ride')?.textContent || '',
+          note: document.querySelector('#voice-note')?.textContent || '',
+          noteHidden: document.querySelector('#voice-note')?.hidden,
         }));
         const t = Math.round((Date.now() - rideStartAt) / 1000);
-        samples.push({ t, piper: st.piper, n: st.n, builtIn: st.builtIn.length, toggle: st.toggle.slice(0, 40) });
+        samples.push({ t, piper: st.piper, n: st.n, builtIn: st.builtIn.length, toggle: st.toggle.slice(0, 40), note: st.note.slice(0, 60), noteHidden: st.noteHidden });
         if (st.piper === 'ready' && readyAt == null) readyAt = t;
         if (st.n >= 1 && spokenAt == null) spokenAt = t;
         if (st.piper === 'ready' && st.n >= 2) break;
@@ -1706,15 +1721,18 @@ try {
       console.log(`[${label}] samples:`, JSON.stringify(samples));
       const anyBuiltIn = samples.some((s) => s.builtIn > 0);
       const pastBoundLoading = samples.some((s) => s.t >= 35 && s.piper === 'loading');
-      const loadingToggle = samples.filter((s) => s.piper === 'loading').every((s) => /loading/i.test(s.toggle));
+      // v0.9.7: the toggle reads just "Voice guidance on" while Piper
+      // downloads — the loading/slow detail lives in the HUD note
+      // (#voice-note), not the toggle.
+      const plainToggle = samples.filter((s) => s.piper === 'loading').every((s) => s.toggle === '🔊 Voice guidance on');
       ok(label, 'held prompts never fall back to built-in while loading (90 s stall)', !anyBuiltIn, JSON.stringify(samples.map((s) => [s.t, s.builtIn])));
       ok(label, 'hold outlasts the old 30 s bound (still loading at 35 s+)', pastBoundLoading, JSON.stringify(samples.map((s) => [s.t, s.piper])));
-      ok(label, 'toggle keeps showing loading while Piper downloads', loadingToggle, JSON.stringify(samples.map((s) => [s.t, s.toggle])));
+      ok(label, 'toggle stays plain "Voice guidance on" while Piper downloads (v0.9.7)', plainToggle, JSON.stringify(samples.map((s) => [s.t, s.toggle])));
       // v0.9.5: with no progress event for 45+ s the download is slow
       // in effect (the voice model fetch has not produced a byte yet)
-      // — the toggle must say so, not keep showing a bare loading %.
-      const slowShown = samples.some((s) => s.t >= 50 && /slowly/i.test(s.toggle));
-      ok(label, 'toggle says the download is slow after 45 s with no progress', slowShown, JSON.stringify(samples.map((s) => [s.t, s.toggle])));
+      // — the HUD note must say so, not keep showing a bare loading %.
+      const slowShown = samples.some((s) => s.t >= 50 && s.noteHidden === false && /very slowly/i.test(s.note));
+      ok(label, 'HUD note says the download is slow after 45 s with no progress (v0.9.7)', slowShown, JSON.stringify(samples.map((s) => [s.t, s.note])));
       ok(label, 'held confirmation + turn prompt speak via Piper once ready, no further tap', st.piper === 'ready' && st.n >= 2 && (st.peak || 0) > 0.05, JSON.stringify(st));
       console.log(`[${label}] ready at ~${readyAt}s, first speech at ~${spokenAt}s after Start Ride (5 s poll granularity); first held prompt delay ${st.firstDelay} ms`);
       const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test|jsdelivr|huggingface/i.test(e));
@@ -1787,12 +1805,15 @@ try {
     await ctx.close();
   }
 
-  // v0.9.5: pre-ride Test voice button — speaks a real turn prompt
-  // through the same path as ride prompts and reports the measured
-  // result. Piper must be ready first; the test proves the button
-  // reports "Voice OK" and that a real synthesis happened.
+  // v0.9.7: spoken confirmation on toggle OFF (Juz, 2026-12-04) —
+  // turning voice guidance off speaks "Voice guidance off." through
+  // the real Piper path, synchronously in the tap, before the off
+  // state mutes the path. The Test voice button and the Plan status
+  // line are gone: the toggle reads just "Voice guidance on/off".
+  // Piper must be ready first; the test proves the toggle flips to
+  // off, a real synthesis happened, and no built-in call was made.
   {
-    const label = 'voice-test-button';
+    const label = 'voice-toggle-off-confirm';
     const cdnReady = await ensurePiperCdn();
     if (!cdnReady) {
       console.log(`\n[${label}] SKIP — Piper CDN files unavailable (no internet to download them)`);
@@ -1808,23 +1829,37 @@ try {
       }
       ok(label, 'Piper ready before the test', piperState === 'ready', `piper=${piperState}`);
       await planOrchardToEcp(page);
-      const nBefore = await page.evaluate(() => window.__cyclingApp?.voice?.piperSyntheses || 0);
-      await page.click('#test-voice');
-      let status = '';
-      let testResult = null;
+      const before = await page.evaluate(() => ({
+        toggle: document.querySelector('#voice-toggle')?.textContent?.trim() || '',
+        testBtn: !!document.querySelector('#test-voice'),
+        statusLine: !!document.querySelector('#voice-status'),
+        syntheses: window.__cyclingApp?.voice?.piperSyntheses || 0,
+        calls: window.__speechCalls.slice(),
+      }));
+      console.log(`[${label}] before:`, JSON.stringify(before));
+      ok(label, 'no Test voice button and no Plan voice status line (v0.9.7)', before.testBtn === false && before.statusLine === false, JSON.stringify(before));
+      ok(label, 'voice toggle reads plain "Voice guidance on"', before.toggle === '🔊 Voice guidance on', JSON.stringify(before));
+      await page.click('#voice-toggle');
+      let off = null;
       for (let i = 0; i < 15; i++) {
         await page.waitForTimeout(2000);
-        const s = await page.evaluate(() => ({
-          status: document.querySelector('#voice-status')?.textContent || '',
-          test: window.__cyclingApp?.voice?.voiceTest,
+        off = await page.evaluate(() => ({
+          pref: localStorage.getItem('juzcycle-voice'),
+          toggle: document.querySelector('#voice-toggle')?.textContent?.trim() || '',
+          syntheses: window.__cyclingApp?.voice?.piperSyntheses || 0,
+          peak: window.__cyclingApp?.voice?.lastPiperPeak || 0,
+          calls: window.__speechCalls.slice(),
         }));
-        status = s.status; testResult = s.test;
-        if (s.test?.ok) break;
+        if (off.pref === 'off') break;
       }
-      const nAfter = await page.evaluate(() => window.__cyclingApp?.voice?.piperSyntheses || 0);
-      console.log(`[${label}]`, JSON.stringify({ status, test: testResult, nBefore, nAfter }));
-      ok(label, 'Test voice reports Voice OK after a real prompt', /Voice OK/.test(status) && testResult?.ok === true, JSON.stringify({ status, test: testResult }));
-      ok(label, 'Test voice ran a real Piper synthesis (peak > 0.05)', (testResult?.peak || 0) > 0.05 && nAfter > nBefore, JSON.stringify({ test: testResult, nBefore, nAfter }));
+      console.log(`[${label}] off:`, JSON.stringify(off));
+      ok(label, 'toggling voice off flips the stored pref to off', off.pref === 'off', JSON.stringify(off));
+      ok(label, 'toggle reads plain "Voice guidance off" after the tap', off.toggle === '🔇 Voice guidance off', JSON.stringify(off));
+      ok(label, 'the off confirmation ran a real Piper synthesis (peak > 0.05)', off.syntheses > before.syntheses && off.peak > 0.05, JSON.stringify({ syntheses: off.syntheses, before: before.syntheses, peak: off.peak }));
+      // turnVoiceOff silences any in-flight prompt first, so the stub
+      // records one '[cancel]' — that is bookkeeping, not a spoken
+      // call. The assertion is about SPOKEN built-in calls.
+      ok(label, 'the off confirmation made no built-in speech call', off.calls.filter((t) => t !== '[cancel]').length === before.calls.filter((t) => t !== '[cancel]').length, JSON.stringify({ before: before.calls, after: off.calls }));
       const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test|jsdelivr|huggingface/i.test(e));
       ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
       await ctx.close();
@@ -1844,14 +1879,42 @@ try {
     await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
     await page.waitForTimeout(4000);
     await planOrchardToEcp(page);
+    // v0.9.7: no Test voice button, no Plan status line — the toggle
+    // reads just "Voice guidance on" and the failure detail lives in
+    // the Start Ride gate, which is where it blocks a ride.
     const planStatus = await page.evaluate(() => ({
-      status: document.querySelector('#voice-status')?.textContent || '',
-      testBtn: document.querySelector('#test-voice')?.textContent || '',
+      toggle: document.querySelector('#voice-toggle')?.textContent?.trim() || '',
+      testBtn: !!document.querySelector('#test-voice'),
+      statusLine: !!document.querySelector('#voice-status'),
     }));
     console.log(`[${label}] plan status:`, JSON.stringify(planStatus));
-    ok(label, 'Plan screen says voice failed on iOS (never a bare "on")', /failed to load/i.test(planStatus.status), JSON.stringify(planStatus));
-    ok(label, 'Test voice button offers a retry when Piper failed', /retry/i.test(planStatus.testBtn), JSON.stringify(planStatus));
-    await clickStartRide(page);
+    ok(label, 'no Test voice button and no Plan voice status line (v0.9.7)', planStatus.testBtn === false && planStatus.statusLine === false, JSON.stringify(planStatus));
+    ok(label, 'voice toggle reads plain "Voice guidance on"', planStatus.toggle === '🔊 Voice guidance on', JSON.stringify(planStatus));
+    // The gate must show the failure with Retry download — click Start
+    // Ride directly (clickStartRide auto-handles the gate, so the gate
+    // assertions need the manual flow). Piper fails fast in the sandbox
+    // with no mock, so wait for it to settle first.
+    for (let i = 0; i < 30; i++) {
+      const piper = await page.evaluate(() => window.__cyclingApp?.voice?.piper);
+      if (piper === 'failed' || piper === 'ready' || piper === 'unsupported') break;
+      await page.waitForTimeout(500);
+    }
+    await page.click('#start-ride');
+    let gate = null;
+    for (let i = 0; i < 15; i++) {
+      await page.waitForTimeout(200);
+      gate = await page.evaluate(() => ({
+        shown: !!document.querySelector('#voice-gate'),
+        text: document.querySelector('#voice-gate')?.textContent || '',
+        retry: !!document.querySelector('#gate-retry-voice'),
+        without: !!document.querySelector('#gate-ride-without-voice'),
+      }));
+      if (gate.shown) break;
+    }
+    console.log(`[${label}] gate:`, JSON.stringify(gate));
+    ok(label, 'Start Ride gate shows the voice failure with Retry download', gate.shown && /failed to load/i.test(gate.text) && gate.retry && gate.without, JSON.stringify(gate));
+    await page.click('#gate-ride-without-voice');
+    await page.waitForTimeout(500);
     await page.waitForTimeout(1500);
     const p150 = await pointBeforeTurn(page, 0.15);
     await ctx.setGeolocation({ latitude: p150[1], longitude: p150[0] });
@@ -2479,7 +2542,7 @@ try {
     const loopExpect = {
       'Eastern Coastal Loop': { km: [52, 57], pct: [40, 48], entry: [103.8694599, 1.2893427] },
       'Central Urban Loop': { km: [27, 32], pct: [40, 50], entry: [103.84596, 1.36059] },
-      'Northern Explorer Loop': { km: [29, 34], pct: [48, 60], entry: [103.77681, 1.45121] },
+      'Northern Explorer Loop': { km: [35, 40], pct: [52, 67], entry: [103.77681, 1.45121] },
       'North Eastern Riverine Loop': { km: [22, 26], pct: [50, 60], entry: [103.8983, 1.37713] },
       'Southern Ridges Loop': { km: [13, 17], pct: [5, 8], entry: [103.8215, 1.26541] },
       'Western Adventure Loop': { km: [30, 35], pct: [38, 50], entry: [103.74806, 1.38783] },
@@ -2546,17 +2609,20 @@ try {
       const exp = loopExpect[r.name];
       ok(label, `loop ${r.name} builds its brochure circuit (${exp.km[0]}–${exp.km[1]} km, turns, on-own-segments ≥${exp.pct[0]}% @30m / ≥${exp.pct[1]}% @100m)`, (r.km || 0) >= exp.km[0] && (r.km || 0) <= exp.km[1] && r.turns > 10 && r.pct30 >= exp.pct[0] && r.pct100 >= exp.pct[1], JSON.stringify(r));
     }
-    // 5. Layer toggle still works after the change: swatch off removes
-    // just that loop, swatch on restores it.
+    // 5. One-at-a-time loop display (v0.9.7, Juz): tapping a loop's
+    // swatch shows ONLY that loop's segments; tapping it again turns
+    // it off. Riding the loops above already left only the last one
+    // on, so the swatch taps below assert the exclusive behaviour
+    // directly, with no assumption about which loop was on before.
     await openLayers();
     await page.click('.layer-row[data-row="loop:Eastern Coastal Loop"] .swatch');
     await page.waitForTimeout(400);
-    const loopOff = await page.evaluate(() => JSON.stringify(window.__cyclingApp.map.getFilter('pcn')));
-    ok(label, 'loop swatch still toggles the layer off', !loopOff.includes('Eastern Coastal Loop'), loopOff.slice(0, 200));
+    const loopOnly = await page.evaluate(() => window.__cyclingApp.map.getFilter('pcn'));
+    ok(label, 'loop swatch shows only that loop (one-at-a-time, v0.9.7)', JSON.stringify(loopOnly) === JSON.stringify(['in', ['get', 'loop'], ['literal', ['Eastern Coastal Loop']]]), JSON.stringify(loopOnly));
     await page.click('.layer-row[data-row="loop:Eastern Coastal Loop"] .swatch');
     await page.waitForTimeout(400);
-    const loopOn = await page.evaluate(() => JSON.stringify(window.__cyclingApp.map.getFilter('pcn')));
-    ok(label, 'loop swatch toggles the layer back on', loopOn.includes('Eastern Coastal Loop'), loopOn.slice(0, 200));
+    const loopNone = await page.evaluate(() => window.__cyclingApp.map.getFilter('pcn'));
+    ok(label, 'same loop swatch again turns it off (nothing renders, v0.9.7)', JSON.stringify(loopNone) === JSON.stringify(['==', ['get', 'loop'], '__none__']), JSON.stringify(loopNone));
     // 6. The voice guide produces turn prompts along a LOOP route:
     // start the loop ride, walk the rider to 150 m before a turn on
     // the loop, and assert the 200 m heads-up speaks + the banner shows.
@@ -2714,6 +2780,103 @@ try {
     ok(label, 'rain FAB tap turns it on and the row re-renders (FAB path)', rainFabOn.rainOn && /Showers in 2 areas/.test(rainFabOn.rows.rain.fact), JSON.stringify({ on: rainFabOn.rainOn, fact: rainFabOn.rows.rain.fact }));
     ok(label, 'rain FAB tap again turns it off and the row matches', !rainFabOff.rainOn && /47/.test(rainFabOff.rows.rain.fact), JSON.stringify({ on: rainFabOff.rainOn, fact: rainFabOff.rows.rain.fact }));
     ok(label, 'panel stays open after every Network row tap', Object.values(results).every((r) => r.off.panelOpen && r.on.panelOpen && r.offAgain.panelOpen) && rainOn.panelOpen && rainOff.panelOpen, 'panel closed mid-test');
+    // v0.9.7: cross-row isolation — a tap on one Network row must
+    // not flip any other row (a fresh-browser live check of v0.9.6
+    // saw the Cycling paths toggle change as a side effect of
+    // racks/MRT taps). results[] already holds the off/on/offAgain
+    // snapshots per row, so compare the OTHER rows across each tap.
+    const netIds = ['racks', 'mrt', 'parks', 'paths', 'rail'];
+    const isolationOk = netIds.every((id) => {
+      const r = results[id];
+      const others = netIds.filter((x) => x !== id);
+      const sameLayers = (a, b) => others.every((x) => a.layers[x] === b.layers[x]);
+      const samePressed = (a, b) => others.every((x) => a.rows[x].pressed === b.rows[x].pressed);
+      return sameLayers(r.off, r.on) && samePressed(r.off, r.on)
+        && sameLayers(r.on, r.offAgain) && samePressed(r.on, r.offAgain);
+    });
+    ok(label, 'a Network row tap changes only that row (no cross-row side effect)', isolationOk, JSON.stringify(netIds.map((id) => ({ id, off: results[id].off.layers, on: results[id].on.layers }))));
+    const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
+    ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+    await ctx.close();
+  }
+  // v0.9.7: one-at-a-time loop display (Juz, 2026-12-04) — selecting
+  // a loop shows only that loop's segments; the others go off. Same
+  // loop tapped again turns it off (nothing displayed). All Paths is
+  // exempt and turns everything back on at once. Asserts both the
+  // layer state and the actually rendered pcn features per loop.
+  {
+    const label = 'loop-display-exclusive';
+    const { ctx, page, errors } = await newPage(label, 390, 844);
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    const openLayers = async () => {
+      const isOpen = await page.evaluate(() => document.querySelector('#layers-panel').dataset.open === 'true');
+      if (!isOpen) { await page.click('#layers-head'); await page.waitForTimeout(400); }
+    };
+    await openLayers();
+    const loopState = async () => page.evaluate(() => {
+      const m = window.__cyclingApp?.map;
+      const st = window.__cyclingApp?.state;
+      const counts = {};
+      try {
+        for (const f of m.queryRenderedFeatures({ layers: ['pcn'] })) {
+          const l = f.properties?.loop;
+          if (l) counts[l] = (counts[l] || 0) + 1;
+        }
+      } catch { return { panelOpen: false, loops: {}, counts: null }; }
+      return { panelOpen: document.querySelector('#layers-panel').dataset.open === 'true', loops: { ...st.layers.loops }, counts };
+    });
+    const scrollRow = async (id) => page.evaluate((rowId) => {
+      const body = document.querySelector('#layers-body');
+      const row = document.querySelector(`.layer-row[data-row="${rowId}"]`);
+      if (body && row) body.scrollTop = row.offsetTop - 10;
+    }, id);
+    const A = 'Eastern Coastal Loop';
+    const B = 'Northern Explorer Loop';
+    const before = await loopState();
+    console.log('\n[loop-display-exclusive before]', JSON.stringify(before));
+    ok(label, 'all loops start ON with segments rendered', before.loops[A] !== false && before.loops[B] !== false && (before.counts[A] || 0) > 0 && (before.counts[B] || 0) > 0, JSON.stringify(before));
+    // All Paths OFF: nothing displayed.
+    await scrollRow('all-paths');
+    await page.click('.layer-row[data-row="all-paths"] .swatch');
+    await page.waitForTimeout(600);
+    const noneOn = await loopState();
+    console.log('\n[loop-display-exclusive all-off]', JSON.stringify(noneOn));
+    ok(label, 'All Paths OFF turns every loop off (nothing renders)', Object.values(noneOn.loops).every((v) => v === false) && (noneOn.counts[A] || 0) === 0 && (noneOn.counts[B] || 0) === 0, JSON.stringify(noneOn));
+    // Swatch on A: only A renders.
+    await scrollRow(`loop:${A}`);
+    await page.click(`.layer-row[data-row="loop:${A}"] .swatch`);
+    await page.waitForTimeout(600);
+    const onlyA = await loopState();
+    console.log('\n[loop-display-exclusive only-A]', JSON.stringify(onlyA));
+    ok(label, 'tapping loop A swatch shows only A segments', onlyA.loops[A] === true && onlyA.loops[B] === false && (onlyA.counts[A] || 0) > 0 && (onlyA.counts[B] || 0) === 0, JSON.stringify(onlyA));
+    // Frame button on B: only B renders (frame also closes the panel on phones).
+    await scrollRow(`loop:${B}`);
+    await page.click(`.layer-row[data-row="loop:${B}"] .layer-frame`);
+    await page.waitForTimeout(1500);
+    const onlyB = await loopState();
+    console.log('\n[loop-display-exclusive only-B]', JSON.stringify(onlyB));
+    ok(label, 'framing loop B shows only B segments (A no longer renders)', onlyB.loops[B] === true && onlyB.loops[A] === false && (onlyB.counts[B] || 0) > 0 && (onlyB.counts[A] || 0) === 0, JSON.stringify(onlyB));
+    // Same loop tapped again: off, nothing displayed.
+    await openLayers();
+    await scrollRow(`loop:${B}`);
+    await page.click(`.layer-row[data-row="loop:${B}"] .swatch`);
+    await page.waitForTimeout(600);
+    const offAgain = await loopState();
+    console.log('\n[loop-display-exclusive off-again]', JSON.stringify(offAgain));
+    ok(label, 'tapping the same loop again turns it off (nothing renders)', offAgain.loops[B] === false && (offAgain.counts[B] || 0) === 0, JSON.stringify(offAgain));
+    // All Paths is exempt: back on, everything renders again.
+    await scrollRow('all-paths');
+    await page.click('.layer-row[data-row="all-paths"] .swatch');
+    await page.waitForTimeout(600);
+    // The earlier frame left the map zoomed on the north — refit the
+    // island before counting, or the southern loops sit out of view
+    // and queryRenderedFeatures (viewport-only) reports 0 for them.
+    await page.evaluate(() => window.__cyclingApp.map.fitBounds([[103.6, 1.22], [104.1, 1.48]], { padding: 20 }));
+    await page.waitForTimeout(800);
+    const allOn = await loopState();
+    console.log('\n[loop-display-exclusive all-on]', JSON.stringify(allOn));
+    ok(label, 'All Paths ON restores every loop (exempt from exclusivity)', Object.values(allOn.loops).every((v) => v !== false) && (allOn.counts[A] || 0) > 0 && (allOn.counts[B] || 0) > 0, JSON.stringify(allOn));
     const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
     ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
     await ctx.close();
