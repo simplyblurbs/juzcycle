@@ -416,6 +416,14 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
   check('no hardcoded stale version in the UI', !app.includes("version: '0.8.0'") && !app.includes('Cycling App v0.8.0'));
+  // v0.9.8 — the About "Data (live counts)" line counted the raw
+  // dataset labels (s.loops.length = 7, totalPcn = 333 km) while the
+  // Map & Routes panel lists only the 6 loops with rides (193 km of
+  // rides) — a visible contradiction Juz's live check caught. About
+  // must count ride loops with the panel's filter and show the segment
+  // total the panel rows sum to, never the unfiltered dataset count.
+  check('About counts ride loops, not dataset labels', app.includes('const rideLoops = s ? s.loops.filter((l) => LOOP_RIDES[l.name]) : [];') && app.includes('${rideLoops.length} PCN loops'));
+  check('About shows no unfiltered loop count or dataset km', !app.includes('${s.loops.length} PCN loops') && !app.includes('totalPcn.toFixed(0)'));
   // v0.9.2 — the harness pinned '0.9.1' in four checks while the app
   // correctly ran 0.9.2, so the harness run failed 7 checks on a good
   // build. The harness now derives its expected version from sw.js; no
