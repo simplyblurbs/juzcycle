@@ -13,7 +13,7 @@ search (see v0.5.0 notes); everything else is static.
 
 - **Whole-island map on first paint** — the initial view fits all of
   Singapore (fitBounds with padding for the top bar and bottom dock),
-  with zoom-interpolated, cased lines: 7 PCN loops in colour-blind-safe
+  with zoom-interpolated, cased lines: 6 PCN loops in colour-blind-safe
   loop colours, Rail Corridor dashed brown, LTA cycling paths in muted
   sage, parks as pale green fills (area-scaled from the parks data;
   only parks ≥ 50 ha show at island zoom, so the map reads as clean
@@ -49,10 +49,11 @@ search (see v0.5.0 notes); everything else is static.
   **All Paths** switch that genuinely turns every path layer off and
   back on, per-loop toggles with live km, Rail Corridor, cycling
   paths, parks, bike parking, MRT, rain zones, and a **Theme routes**
-  group of genuinely themed rides — 3 shape routes (Star, Heart,
-  Butterfly, each tracing its shape on the map) and 12 interest themes
-  (Heritage, Hawker, Parks, Coastal, Sunset, Reservoirs, Marina Icons,
-  Street Art, City Lights, Family Easy, WWII History, River Trail) plus
+  group of genuinely themed rides — 6 animal shape routes (Rabbit,
+  Crocodile, T-Rex, Godzilla, Seahorse, Pig — the exact reference
+  tracks) and 12 interest themes (Heritage, Hawker, Parks, Coastal,
+  Sunset, Reservoirs Out-and-Back, Marina Icons, Street Art, City
+  Lights, Family Easy, WWII History, River Trail) plus
   the Rail Corridor end-to-end. Every row frames its route on the map,
   and one tap rides it.
 - **Weather card** (first card in the bottom sheet) — temperature,
@@ -138,6 +139,54 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.9.6 release notes
+
+- **Loops rebuilt from the NParks brochures.** Juz asked us to check
+  the Park Connector loops against what their names imply — and he was
+  right: Northern Explorer skipped Mandai / Ulu Sembawang / Central
+  Catchment, and Western Adventure was a small Jurong–Bukit Batok
+  triangle that omitted CCK, Pang Sua, Bukit Panjang, Zhenghua and
+  Dairy Farm. All six remaining loops are now built from the NParks
+  brochure routes (PDFs in
+  tests/audit-loops-network-themes/official-nparks/), with dense
+  brochure-ordered anchors and per-leg profiles. Measured circuits:
+  Eastern Coastal 54.44 km (44% of ridden km within 30 m of its own
+  dataset segments, 51% within 100 m), Central Urban 29.87 km
+  (44/53%), Northern Explorer 31.60 km (52/68%), North Eastern
+  Riverine 23.90 km (55/65%), Southern Ridges 15.12 km (7/10% —
+  structural: the ridge trail itself is pedestrian-only, so the ride
+  uses the roads below the ridge; the panel says so), Western
+  Adventure 32.45 km (42/53%). The seventh loop (Fort Canning, ~1.9
+  km) is removed entirely — too short to be useful, and NParks does
+  not publish it — though its 8 segments stay drawn under All Paths.
+  Honest limits: the dataset's loop segments are disconnected
+  fragments, not rings, so pure segment-following routing was proven
+  unworkable (it produced 95 km detours) and the rebuild uses dense
+  anchors + A* legs instead; the brochure's "20 km" for Western
+  Adventure cannot be the ridden full-loop distance (the extension
+  alone rides 21.3 km; the brochure map's own leg labels sum to 41.3
+  km), so the ride ships at 32.45 km and says so.
+- **Network rows now actually toggle.** Tapping a row's body turns
+  that layer on and frames it where its content is visible, tapping
+  again turns it off; the swatch is a real 44 px switch with a
+  visible on/off state. Bike parking frames the densest rack cluster
+  (Punggol / Sengkang) at zoom 14 — the old frame (maxZoom 12) sat
+  below the layer's minzoom 13, so no rack could ever render. MRT
+  frames its densest cluster at zoom 12, parks at zoom 12. Rain now
+  re-renders its row after every toggle, and on a dry day the row
+  itself says "No rain anywhere right now".
+- **Interest themes corrected.** Reservoirs Loop is renamed
+  Reservoirs Out-and-Back (18.31 km, linear — no ring exists around
+  the reservoirs). Family Easy is now genuinely easy: East Coast Park
+  Area A → C → A, 7.89 km, and the description states the distance.
+  WWII History adds the Ford Factory and Bukit Chandu (82.31 km).
+  Coastal Ride runs ECP → Pasir Ris → Changi Beach → Changi Point
+  Ferry Terminal (34.59 km). Parks Tour's Bukit Timah stop moved to
+  the Hindhede Drive entrance (22.45 km). Sunset Ride ends at Jurong
+  Lake Gardens' west shore (9.93 km). Every changed stop was
+  re-verified against Photon / Nominatim; panel distances are the
+  built A* distances.
 
 ## v0.9.4 release notes
 
