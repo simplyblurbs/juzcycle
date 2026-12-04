@@ -61,6 +61,16 @@ export const REGIONS = {
         graph: 'routing.graph.json',
         mrt: 'mrt.geojson',
         zones: 'wx.zones.geojson',
+        // v0.9.4: exact animal shape tracks (happydugong/cyclesg,
+        // GPL-3.0 — see regions/sg/data/animals/NOTICE). Juz directed
+        // 2026-12-04 that the shapes be the exact reference routes
+        // after rejecting the v0.9.2/v0.9.3 traces as hideous.
+        animalRabbit: 'animals/rabbit.geojson',
+        animalCrocodile: 'animals/crocodile.geojson',
+        animalTrex: 'animals/trex.geojson',
+        animalGodzilla: 'animals/godzilla.geojson',
+        animalSeahorse: 'animals/seahorse.geojson',
+        animalPig: 'animals/pig.geojson',
       },
     },
     weather: {
