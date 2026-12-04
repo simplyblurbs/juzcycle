@@ -71,10 +71,19 @@ button{font:inherit;cursor:pointer}
 /* v0.9.2: the highlighted theme ride shows as selected (accent ring +
    chip background) — the other theme rows stay at full opacity. */
 .layer-row.selected{background:var(--chip);box-shadow:inset 0 0 0 1.5px var(--accent)}
-.swatch{flex:0 0 auto;width:34px;height:14px;border:0;border-radius:99px;padding:0;background:var(--swatch,#8894A0);position:relative;box-shadow:inset 0 0 0 1px rgba(0,0,0,.25)}
-.swatch.round{width:26px;height:26px;border-radius:50%;background:var(--card);color:var(--ink);font-weight:800;font-size:14px;box-shadow:inset 0 0 0 2px var(--accent)}
-.swatch.round.off{box-shadow:inset 0 0 0 2px var(--muted);color:var(--muted)}
-.layer-row.off .swatch{opacity:.22}
+/* v0.9.6: a toggle row's swatch is a real switch — the button is a
+   44 px touch target; the pill track (::before, 44x28) is filled with
+   the layer colour when on and a grey outline when off, and the knob
+   (::after) slides right when on, left when off. The state is visible
+   on the switch itself, not just by dimming the row (the v0.9.5 bug:
+   the only toggle was a 34x14 px pill dimmed to 22% when off).
+   Action rows (theme rides) keep a plain colour pill, no knob — a
+   theme row is not a switch. */
+.swatch{flex:0 0 auto;width:44px;height:44px;border:0;border-radius:8px;padding:0;background:transparent;position:relative;cursor:pointer}
+.swatch::before{content:'';position:absolute;left:0;top:8px;width:44px;height:28px;border-radius:99px;background:var(--swatch,#8894A0);box-shadow:inset 0 0 0 1px rgba(0,0,0,.25)}
+.swatch.switch::after{content:'';position:absolute;top:11px;left:19px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.4);transition:left .15s ease}
+.layer-row.off .swatch.switch::before{background:transparent;box-shadow:inset 0 0 0 2px var(--muted)}
+.layer-row.off .swatch.switch::after{left:3px;background:var(--muted)}
 .layer-main{flex:1;min-width:0;border:0;background:transparent;color:var(--ink);text-align:left;padding:0}
 .layer-name{display:block;font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .layer-fact{display:block;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
