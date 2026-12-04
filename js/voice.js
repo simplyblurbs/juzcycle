@@ -72,6 +72,12 @@
 // voice works without proof, never route to speechSynthesis on iOS,
 // never lose a prompt without counting and showing it.
 //
+// v0.9.7 (Juz): the Test voice button and the Plan voice-status line
+// are REMOVED — the toggle itself is the proof (it speaks an audible
+// confirmation through the real path when turned on, and "Voice
+// guidance off." when turned off); loading/failed detail lives in
+// the Start Ride gate, where it blocks a ride.
+//
 // v0.9.5 (reroute dead zone, guide half): the voice guide and the
 // reroute tracker used a 45 m off-route threshold while the dotted
 // off-route connector drew at 25 m — Juz's ride sat in the 25–45 m
@@ -103,7 +109,66 @@ export function isVoiceOn() {
 }
 export function setVoiceOn(on) {
   try { localStorage.setItem(PREF_KEY, on ? 'on' : 'off'); } catch { /* private mode */ }
+  if (on) cancelOffConfirm(); // turning voice back on cancels a pending off-confirmation
   if (!on) stopSpeaking();
+}
+// The off-confirmation (v0.9.7): turning voice off speaks "Voice
+// guidance off." through the real voice path BEFORE the off state
+// mutes it — speak() refuses when voice is off, and the pump drops
+// held prompts once voice is off, so the pref flips only when the
+// confirmation has played (or definitively cannot). While it is
+// pending, speak() refuses new prompts, so no turn prompt can sneak
+// in after the rider muted voice; turning voice back on cancels it.
+let offConfirmPending = false;
+let offConfirmId = 0;
+export function isVoiceOffPending() { return offConfirmPending; }
+function cancelOffConfirm() {
+  if (!offConfirmPending) return;
+  offConfirmPending = false;
+  offConfirmId++;
+  for (let i = piperQueue.length - 1; i >= 0; i--) {
+    if (piperQueue[i].key === 'confirm:off') {
+      const old = piperQueue.splice(i, 1)[0];
+      old.done?.({ ok: false, reason: 'superseded' });
+    }
+  }
+}
+// Turn voice off with a spoken confirmation (v0.9.7, Juz): mirrors
+// the ON confirmation. Spoken synchronously in the tap's call stack
+// (the iOS gesture chain — same rule as the ON confirmation) and
+// held like any other prompt if Piper is still loading. Never
+// routed to the built-in voice on iOS.
+export function turnVoiceOff() {
+  if (!isVoiceOn()) return false;
+  stopSpeaking(); // silence any in-flight prompt / pending ON confirm first
+  offConfirmPending = true;
+  const id = ++offConfirmId;
+  const finish = () => {
+    if (id !== offConfirmId) return; // superseded / turned back on
+    offConfirmPending = false;
+    try { localStorage.setItem(PREF_KEY, 'off'); } catch { /* private mode */ }
+    notifyPiperListeners('off');
+  };
+  unlockAudioContextSync();
+  ensurePiperLoading();
+  if (piperReady()) {
+    enqueuePiper('Voice guidance off.', 'confirm:off', finish);
+    return true;
+  }
+  if (voiceState.piper === 'loading' || voiceState.piper === 'idle') {
+    enqueuePiper('Voice guidance off.', 'confirm:off', finish);
+    voiceState.piperHeld++;
+    return true;
+  }
+  // Piper definitively failed / unsupported: no natural voice. On iOS
+  // there is nothing that can speak — finish at once (and count
+  // nothing as missed: the rider muted voice, nothing was lost).
+  // Elsewhere the built-in voice says it (fire-and-forget; flipping
+  // the pref does not cancel a speechSynthesis utterance already
+  // speaking).
+  if (!isIOS()) speakBuiltIn('Voice guidance off.');
+  finish();
+  return true;
 }
 
 // iOS detection (v0.9.5): on iPhone/iPad the built-in speechSynthesis
@@ -172,7 +237,6 @@ export function voiceStatus() {
     piperEtaSec: voiceState.piperEtaSec, available: voiceState.available,
     heard: voiceState.heard, lastHeardAt: voiceState.lastHeardAt,
     missedPrompts: voiceState.missedPrompts, playbackStalled: voiceState.playbackStalled,
-    voiceTest: voiceState.voiceTest,
   };
   s.status = !s.on ? 'off'
     : s.playbackStalled ? 'playback-stalled'
@@ -217,7 +281,7 @@ export function preloadPiperVoice() {
 // restart it here — restarting on every unlockVoice would put Piper
 // back to 'loading' and make the next speak() hold its prompt for a
 // load that already failed once. The rider retries explicitly via
-// retryPiperLoad() (HUD note, Test voice button, Start Ride gate).
+// retryPiperLoad() (HUD note, Start Ride gate).
 export function ensurePiperLoading() {
   if (voiceState.piper !== 'idle' || piperLoadPromise) return piperLoadPromise;
   if (!isVoiceOn()) return null;
@@ -450,7 +514,7 @@ function enqueuePiper(text, key, done) {
       }
     }
   }
-  piperQueue.push({ text, group, enqueuedAtPerf: performance.now(), done: typeof done === 'function' ? done : null });
+  piperQueue.push({ text, key, group, enqueuedAtPerf: performance.now(), done: typeof done === 'function' ? done : null });
   while (piperQueue.length > PIPER_MAX_QUEUE) {
     const dropped = piperQueue.shift();
     dropped.done?.({ ok: false, reason: 'dropped' });
@@ -635,7 +699,7 @@ async function waitForPiperReady() {
 // falls back at once. Returns false when muted or when no voice is
 // available — callers must not treat a false return as an error.
 export function speak(text, key) {
-  if (!isVoiceOn()) return false;
+  if (!isVoiceOn() || offConfirmPending) return false;
   if (piperReady()) { enqueuePiper(text, key); return true; }
   const s = voiceState.piper;
   if (s === 'loading' || s === 'idle') {
@@ -663,60 +727,6 @@ function speakBuiltIn(text) {
   } catch { return false; }
 }
 
-// Speak one prompt and report what actually happened (v0.9.5): the
-// Test voice button's probe. Same queue as ride prompts, but the
-// result resolves when the prompt plays (or drops) instead of
-// fire-and-forget. Never falls back to built-in — the test measures
-// the natural voice, and a built-in "success" would prove nothing.
-const TEST_PROMPT = 'In 200 metres, turn left onto Orchard Road';
-export function speakWithResult(text, key) {
-  return new Promise((resolve) => {
-    if (!isVoiceOn()) { resolve({ ok: false, reason: 'off' }); return; }
-    if (piperReady()) { enqueuePiper(text, key, resolve); return; }
-    const s = voiceState.piper;
-    if (s === 'loading' || s === 'idle') {
-      ensurePiperLoading();
-      enqueuePiper(text, key, resolve);
-      voiceState.piperHeld++;
-      return;
-    }
-    resolve({ ok: false, reason: 'failed' });
-  });
-}
-// Pre-ride voice test (v0.9.5): speaks a real turn prompt through the
-// same path as ride prompts and reports the measured result. Passes
-// only on the full proof — Piper synthesis OK, decoded peak > 0.05,
-// the AudioContext running at playback, and onended fired within
-// duration + 2 s. Anything else reports the specific reason, and the
-// result is stored in voiceState.voiceTest for the Plan screen.
-export async function testVoice(timeoutMs = 20000) {
-  const at = Date.now();
-  const result = { ok: false, reason: null, peak: null, at };
-  if (!isVoiceOn()) { result.reason = 'off'; voiceState.voiceTest = result; return result; }
-  const s = voiceState.piper;
-  if (s === 'failed' || s === 'unsupported') { result.reason = 'failed'; voiceState.voiceTest = result; return result; }
-  if (s === 'loading' || s === 'idle') {
-    ensurePiperLoading();
-    result.reason = 'loading';
-    result.progress = voiceStatus().piperProgress;
-    voiceState.voiceTest = result;
-    return result;
-  }
-  const done = await Promise.race([
-    speakWithResult(TEST_PROMPT, 'test:once'),
-    new Promise((r) => setTimeout(() => r({ ok: false, reason: 'timeout' }), timeoutMs)),
-  ]);
-  if (done.ok && done.ctxRunning && done.ended) {
-    result.ok = true;
-    result.peak = done.peak;
-  } else {
-    result.reason = done.reason || (!done.ctxRunning ? 'audio not running' : !done.ended ? 'playback did not finish' : 'silent');
-    result.peak = done.peak ?? null;
-  }
-  voiceState.voiceTest = result;
-  notifyPiperListeners('ready');
-  return result;
-}
 export function stopSpeaking() {
   // A pending confirmation is silenced too: pausing or finishing a
   // ride must never let "Voice guidance on" speak afterwards.
@@ -802,10 +812,10 @@ export const voiceState = {
   // download is in; when a Piper prompt was last PROVEN heard
   // (onended fired on a real buffer — speechSynthesis activity is NOT
   // proof, it speaks silently on Juz's iPhone); whether the last
-  // playback ended normally; the last Test voice result.
+  // playback ended normally.
   missedPrompts: 0, playbackStalled: false,
   piperSlow: false, piperEtaSec: null, piperPhase: null,
-  lastHeardAt: null, lastPiperEnded: null, voiceTest: null,
+  lastHeardAt: null, lastPiperEnded: null,
 };
 export function voiceAvailable() { return voiceState.available; }
 

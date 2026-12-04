@@ -11,7 +11,7 @@ import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm, turnBy
 import { getWeather, weatherPillText, rainAlertForRoute, uvWord, pm25Word, severityOf, SEVERITY_LABEL, cachedLabel } from './weather.js';
 import { trackToGpx, download } from './gpx.js';
 import { compactTrack, rideToTrackPoints, rideSummaryText, fmtElapsed, avgSpeedKmh, trackSvg, formatRideDate, loadRides, saveRide } from './rides.js';
-import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking, speak, unlockVoice, voiceAvailable, retryVoiceConfirmation, preloadPiperVoice, voiceStatus, onVoiceStatusChange, voiceState, isIOS, testVoice, retryPiperLoad, unlockAudio, resumePiperAudio, resumePiperPlayback, suspendPiperAudio, piperAudioState, OFF_ROUTE_M } from './voice.js';
+import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking, speak, unlockVoice, voiceAvailable, retryVoiceConfirmation, preloadPiperVoice, voiceStatus, onVoiceStatusChange, voiceState, isIOS, turnVoiceOff, isVoiceOffPending, retryPiperLoad, unlockAudio, resumePiperAudio, resumePiperPlayback, suspendPiperAudio, piperAudioState, OFF_ROUTE_M } from './voice.js';
 import { createRerouteTracker, isAutoRerouteOn, setAutoRerouteOn } from './reroute.js';
 import { createRideStats } from './ride-stats.js';
 import { createCombinedAddressSearch, dedupeAgainstLocal, pickTypedMatch, ADDRESS_MIN_CHARS, ADDRESS_DEBOUNCE_MS } from './address.js';
@@ -22,7 +22,7 @@ const region = getRegion('sg');
 // version string in the UI again (v0.9.0 shipped displaying v0.8.0
 // while the code was v0.9.0; Juz caught it). A static check pins this
 // to the service-worker cache version.
-const APP_VERSION = '0.9.6';
+const APP_VERSION = '0.9.7';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -325,6 +325,15 @@ function applyLayers() {
   if (map.getLayer('mrt')) map.setLayoutProperty('mrt', 'visibility', vis(L.mrt));
   map.setLayoutProperty('rain', 'visibility', vis(L.rain));
 }
+// v0.9.7: one-at-a-time loop display (Juz, 2026-12-04) — selecting a
+// loop shows only that loop's segments; the other loops' segment layers
+// go off. The All Paths master switch is exempt: it turns everything on
+// at once. The seventh dataset group (Adam PC, no ride, no row) is
+// turned off too, so the map shows only the selected loop.
+function showOnlyLoop(name) {
+  for (const loop of state.stats.loops) state.layers.loops[loop.name] = (loop.name === name);
+  applyLayers();
+}
 function setHighlight(features) {
   if (!map || !map.getSource('highlight-src')) return;
   map.getSource('highlight-src').setData({ type: 'FeatureCollection', features: features || [] });
@@ -544,7 +553,7 @@ function renderLayersPanel() {
   }));
   rows.push('<div class="layers-group">Park Connector loops</div>');
   // v0.9.6: only loops with a ride get a row. The seventh loop
-  // (Fort Canning, ~1.9 km) was removed 2026-12-04 at Juz's direction
+  // (Adam PC, ~1.9 km) was removed 2026-12-04 at Juz's direction
   // — too short to be useful, and NParks does not publish it. Its
   // segments stay drawn under All Paths, but there is no ride and no
   // row for it.
@@ -648,7 +657,11 @@ function renderLayersPanel() {
         applyLayers();
       } else if (id.startsWith('loop:')) {
         const name = id.slice(5);
-        state.layers.loops[name] = state.layers.loops[name] === false;
+        // v0.9.7: one-at-a-time loop display — turning a loop ON shows
+        // only that loop's segments; tapping the same loop again turns
+        // it off (nothing displayed).
+        if (state.layers.loops[name] !== false) state.layers.loops[name] = false;
+        else showOnlyLoop(name);
         applyLayers();
       } else if (id.startsWith('fun:')) {
         const rideId = id.slice(4);
@@ -669,8 +682,9 @@ function renderLayersPanel() {
       if (id === 'all-paths') { fitIsland(); }
       else if (id.startsWith('loop:')) {
         const loop = s.loops.find((l) => l.name === id.slice(5));
-        // Framing a switched-off loop turns it back on (v0.9.6).
-        if (loop) { state.layers.loops[loop.name] = true; applyLayers(); frameBounds(loop.bounds); setHighlight(loop.features); state.highlightedRide = null; renderLayersPanel(); }
+        // Framing a loop shows only that loop (v0.9.7 one-at-a-time
+        // display); framing a switched-off loop turns it back on.
+        if (loop) { showOnlyLoop(loop.name); frameBounds(loop.bounds); setHighlight(loop.features); state.highlightedRide = null; renderLayersPanel(); }
       } else if (id.startsWith('fun:')) {
         showFunRide(id.slice(4), true);
       } else if (isNetworkRow(id)) {
@@ -1000,8 +1014,6 @@ function showPlannedRoutes(dest, routes, selectedKey, labels = {}) {
     <div class="route-cards" id="route-cards">${cards || '<p>No route found on the network.</p>'}</div>
     <p class="hint">${esc(routeWeather)} Bridge &amp; underpass markers are shown on the route line. Tap a card to switch routes.</p>
     <div class="voice-row"><button class="voice-toggle" id="voice-toggle" aria-pressed="true">Voice guidance</button><button class="voice-toggle" id="reroute-toggle" aria-pressed="true">Auto-reroute</button></div>
-    <p class="hint" id="voice-status" role="status">Voice guidance on — voice starting…</p>
-    <div class="voice-row"><button class="voice-toggle" id="test-voice">Test voice</button></div>
     <p class="hint" id="plan-version">Cycling App v${APP_VERSION}</p>
     ${turnsHtml}
     ${sel ? `<div class="sticky-actions">
@@ -1034,8 +1046,6 @@ function showPlannedRoutes(dest, routes, selectedKey, labels = {}) {
   bindCards();
   bindVoiceToggle($('#voice-toggle'));
   bindRerouteToggle($('#reroute-toggle'));
-  bindTestVoice($('#test-voice'));
-  syncPlanVoiceUI();
   // Start Ride only exists when a route was found (v0.6.0): offering
   // "Start Ride" with no route started a ride to nowhere. The old
   // standalone Export GPX button lived here too — it moved into the
@@ -1185,6 +1195,10 @@ function buildLoopRoute(loopName, from) {
 function planLoopRide(loopName) {
   const from = state.gpsFixed ? state.userPos : null;
   if (!from) { toast('Start point not set — allow location access, or pick a start in Plan a ride'); return; }
+  // v0.9.7: one-at-a-time loop display — riding a loop selects it, so
+  // only that loop's segments stay drawn.
+  showOnlyLoop(loopName);
+  renderLayersPanel();
   const built = buildLoopRoute(loopName, from);
   if (!built) { toast(`Could not build the ${loopName} ride — try again`); return; }
   const dest = { name: `${loopName} — loop ride`, coords: built.entry.coords, kind: 'loop ride' };
@@ -1533,127 +1547,33 @@ function refreshVoiceToggles() {
     entry.sync();
   }
 }
-onVoiceStatusChange(() => { refreshVoiceToggles(); syncPlanVoiceUI(); if (state.ride) syncVoiceNote(); });
-// Full voice status sentence for the Plan screen (v0.9.5): the same
-// verdict as the toggle label, in plain words. Never a bare "on" —
-// the rider sees whether voice is proven, still loading, stalled, or
-// failed before starting a ride.
-function voiceStatusText(st) {
-  if (!st.on) return 'Voice guidance off — turn it on for spoken turn prompts.';
-  if (st.status === 'playback-stalled') return 'Voice paused — the last prompt was interrupted. Tap “Resume voice” in the ride screen to continue.';
-  if (st.status === 'failed') return isIOS()
-    ? 'Voice failed to load — turn prompts will be silent on this phone. Tap Test voice to retry the download.'
-    : 'Voice failed to load — the built-in voice is being used instead. Tap Test voice to retry the download.';
-  if (st.status === 'stalled') return 'Voice download stalled — check connection. Prompts are waiting. Tap Test voice to retry the download.';
-  if (st.status === 'slow') return st.piperProgress != null
-    ? (st.piperEtaSec != null
-      ? `Voice downloading very slowly — ${Math.round(st.piperProgress * 100)}% · about ${Math.round(st.piperEtaSec / 60)} min left. Consider Wi-Fi, or tap Test voice to retry.`
-      : `Voice downloading very slowly — ${Math.round(st.piperProgress * 100)}%. Consider Wi-Fi, or tap Test voice to retry.`)
-    : 'Voice downloading very slowly — the voice model has not started downloading yet. Consider Wi-Fi, or tap Test voice to retry.';
-  if (st.status === 'loading') return st.piperProgress != null
-    ? `Voice downloading — ${Math.round(st.piperProgress * 100)}% (${st.piperPhase || 'voice engine'}). Prompts will join when it is ready.`
-    : `Voice downloading (${st.piperPhase || 'voice engine'}) — prompts will join when it is ready.`;
-  if (st.status === 'ready-proven') return `Voice OK — last prompt heard at ${new Date(st.lastHeardAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`;
-  if (st.status === 'ready-unproven') return 'Voice ready — not yet heard on this phone. Tap Test voice to prove it before riding.';
-  return 'Voice starting…';
-}
+onVoiceStatusChange(() => { refreshVoiceToggles(); if (state.ride) syncVoiceNote(); });
 function voiceToggleLabel() {
-  if (!isVoiceOn()) return '🔇 Voice guidance off';
-  const st = voiceStatus();
-  if (st.status === 'playback-stalled') return '⏸ Voice paused — tap to resume';
-  // v0.7.1: a definitively failed Piper load says so plainly instead
-  // of silently falling back to the built-in voice (which is silent
-  // on Juz's iPhone speaker — the v0.7.0 ride heard nothing and the
-  // toggle still claimed voice was on).
-  if (st.status === 'failed') return isIOS()
-    ? '⚠️ Voice failed to load — retry below'
-    : '🔊 Voice on — built-in voice';
-  if (st.piper === 'unsupported') return '⚠️ Voice not supported on this device';
-  if (st.status === 'stalled') return '⚠️ Voice download stalled — check connection';
-  if (st.status === 'slow') return st.piperProgress != null
-    ? (st.piperEtaSec != null
-      ? `🐢 Voice loading slowly — ${Math.round(st.piperProgress * 100)}% · ~${Math.round(st.piperEtaSec / 60)} min left`
-      : `🐢 Voice loading slowly — ${Math.round(st.piperProgress * 100)}%`)
-    : '🐢 Voice loading slowly — voice model not started yet';
-  if (st.piper === 'loading') {
-    // v0.7.2: a download that has made no progress for a long window
-    // says so plainly — the rider is not left wondering why nothing
-    // has been heard. Prompts are still held for Piper, not lost.
-    return st.piperProgress != null
-      ? `🔊 Voice guidance on — voice loading… ${Math.round(st.piperProgress * 100)}%`
-      : '🔊 Voice guidance on — voice loading…';
-  }
-  if (st.status === 'ready-proven') return `🔊 Voice guidance on — heard ${new Date(st.lastHeardAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-  return '🔊 Voice guidance on — not yet heard';
-}
-// Keep the Plan screen's voice status line and Test voice button in
-// step with the live voice state (v0.9.5). Called on Plan render and
-// on every voice status change; a no-op when the Plan screen is not
-// showing.
-function syncPlanVoiceUI() {
-  const st = voiceStatus();
-  const line = $('#voice-status');
-  if (line) line.textContent = voiceStatusText(st);
-  const btn = $('#test-voice');
-  if (btn) {
-    if (!st.on) { btn.hidden = true; return; }
-    btn.hidden = false;
-    if (st.status === 'failed') btn.textContent = 'Retry voice download';
-    else if (st.status === 'loading' || st.status === 'slow' || st.status === 'stalled') btn.textContent = st.piperProgress != null ? `Voice downloading… ${Math.round(st.piperProgress * 100)}%` : 'Voice downloading…';
-    else btn.textContent = 'Test voice';
-    btn.disabled = st.status === 'loading' || st.status === 'slow' || st.status === 'stalled';
-  }
-}
-function testReasonText(reason) {
-  return {
-    off: 'Voice guidance is off.',
-    failed: 'The voice download failed.',
-    loading: 'The voice is still downloading.',
-    timeout: 'The test prompt did not finish in time.',
-    'audio not running': 'The phone’s audio was not running when the prompt played.',
-    'playback did not finish': 'The test prompt stopped before it finished playing.',
-    silent: 'The test prompt played but produced no sound.',
-    unavailable: 'No voice is available on this phone.',
-    'playback-stalled': 'Playback was interrupted — the screen may have locked.',
-  }[reason] || `Voice test failed (${reason}).`;
-}
-// Pre-ride Test voice button (v0.9.5): speaks a real turn prompt
-// through the same path as ride prompts and reports the measured
-// result — synthesis, peak, running context and onended all proven,
-// or the specific reason it failed. The tap itself is the audio
-// unlock (iOS only allows audio from a gesture), so unlockAudio()
-// runs synchronously in it.
-function bindTestVoice(btn) {
-  if (!btn) return;
-  btn.onclick = async () => {
-    if (!isVoiceOn()) return;
-    const st = voiceStatus();
-    if (st.status === 'failed') {
-      if (retryPiperLoad()) { toast('Retrying voice download…'); syncPlanVoiceUI(); }
-      return;
-    }
-    if (st.status === 'loading' || st.status === 'slow' || st.status === 'stalled') return; // disabled while downloading
-    unlockAudio();
-    btn.disabled = true;
-    btn.textContent = 'Testing voice…';
-    const result = await testVoice();
-    syncPlanVoiceUI();
-    if (result.ok) {
-      toast(`Voice OK — you should have heard the test prompt at ${new Date(result.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`);
-    } else {
-      toast(`${testReasonText(result.reason)} Tap Test voice to retry.`);
-    }
-  };
+  // v0.9.7 (Juz): the toggle reads just on/off — no status suffixes.
+  // Detail lives in the Start Ride gate, where it blocks a ride.
+  // While an off-confirmation is pending the toggle already reads off.
+  if (!isVoiceOn() || isVoiceOffPending()) return '🔇 Voice guidance off';
+  return '🔊 Voice guidance on';
 }
 function bindVoiceToggle(btn) {
   if (!btn) return;
-  const sync = () => { btn.textContent = voiceToggleLabel(); btn.setAttribute('aria-pressed', String(isVoiceOn())); };
+  const sync = () => { btn.textContent = voiceToggleLabel(); btn.setAttribute('aria-pressed', String(isVoiceOn() && !isVoiceOffPending())); };
   voiceToggleSyncs.add({ btn, sync });
   sync();
   btn.onclick = () => {
-    setVoiceOn(!isVoiceOn());
-    sync();
     if (isVoiceOn()) {
+      // v0.9.7 (Juz): switching voice off speaks an audible
+      // confirmation too, mirroring the ON one — through the real
+      // voice path, synchronously in this tap, before the off state
+      // mutes the path (turnVoiceOff speaks first, then flips the
+      // pref when the confirmation has played). The toggle already
+      // reads off while the confirmation is pending.
+      turnVoiceOff();
+      sync();
+      toast('Voice guidance off');
+    } else {
+      setVoiceOn(true);
+      sync();
       // v0.6.1: switching voice on speaks an audible confirmation, so
       // the rider hears at once that voice works without starting a
       // ride. v0.6.3: speaking is never gated on voices — on Juz's
@@ -1666,16 +1586,14 @@ function bindVoiceToggle(btn) {
       // unavailable.
       unlockVoice('Voice guidance on.');
       // v0.9.5: on iOS a failed Piper load means there is NO voice —
-      // don't claim the confirmation was heard. Point at the test.
+      // don't claim the confirmation was heard. Point at the Start
+      // Ride gate's Retry download button instead (v0.9.7: the Test
+      // voice button is gone).
       if (isIOS() && (voiceStatus().piper === 'failed' || voiceStatus().piper === 'unsupported')) {
-        toast('Voice failed to load — tap Test voice to retry the download');
+        toast('Voice failed to load — tap Start Ride and use Retry download');
       } else {
         toast('Voice guidance on — spoken turn-by-turn while riding');
       }
-      syncPlanVoiceUI();
-    } else {
-      toast('Voice guidance off');
-      syncPlanVoiceUI();
     }
   };
 }
