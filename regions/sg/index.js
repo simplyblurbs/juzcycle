@@ -245,9 +245,17 @@ export const THEME_RIDES = [
     waypoints: [['Jurong Lake Gardens', [103.7272711, 1.3345561]], ['Chinese Gardens', 'Chinese Gardens'], ['Bukit Batok Nature Park', 'Bukit Batok Nature Park'], ['Bukit Timah Nature Reserve — Hindhede Drive entrance', [103.775822, 1.3462913]], ['MacRitchie Reservoir Park', 'Macritchie Reservoir Park'], ['Bishan–Ang Mo Kio Park', 'Bishan-ang Mo Kio Park (river Plains)']] },
   // Coastal Ride (ECP Areas A–G + Pasir Ris + Changi Beach + Changi Point, all app data).
   // v0.9.6: reordered to ECP -> Pasir Ris -> Changi Beach -> Changi
-  // Point Ferry Terminal (the end), so the ride runs the coast once
-  // with no doubling back — the old order (Changi Point, then Changi
-  // Beach, then Pasir Ris) rode the coast twice.
+  // Point Ferry Terminal (the end). Honest limit (measured v0.9.7):
+  // Changi Beach Park lies EAST of the ferry terminal, so the ride
+  // reaches the beach by passing the terminal area (leg 4 passes
+  // 79 m from it) and the final leg retraces 3.65 km of coast road
+  // back to the terminal — 99% of the final leg is ground already
+  // ridden. No clean re-route exists: every western approach to the
+  // beach goes through the terminal area (the only other approach
+  // is from the south via Tanah Merah Coast Rd, a long inland
+  // detour off the coast). The old order (Changi Point, then Changi
+  // Beach, then Pasir Ris) rode the coast twice; this order rides
+  // the coast once, plus the 3.65 km out-and-back at the end.
   { id: 'coastal-ride', group: 'Interest themes', name: 'Coastal Ride', theme: 'Coastal',
     description: 'The east coast, end to end — East Coast Park to Pasir Ris, Changi Beach and the ferry terminal.',
     kind: 'linear', profile: 'safest', color: '#0284C7',
@@ -299,8 +307,8 @@ export const THEME_RIDES = [
   // (Photon-verified [103.7688672, 1.3527335]). Bukit Chandu added
   // too: Reflections at Bukit Chandu [103.794055, 1.2796522]
   // (Photon-verified) sits ~1 km from Labrador on the same corridor,
-  // so the detour is ~2 km on a full-day ride and does not distort
-  // the route. Order follows the geography: Fort Canning -> Labrador
+  // so the detour is ~3.4 km on a full-day ride (82.31 km vs 78.90 km
+  // before the two stops) and does not distort the route. Order follows the geography: Fort Canning -> Labrador
   // -> Bukit Chandu -> Ford Factory -> Kranji -> Changi Chapel.
   { id: 'wwii-history', group: 'Interest themes', name: 'WWII History Trail', theme: 'History',
     description: 'Fort Canning, Labrador, Bukit Chandu, the Ford Factory, Kranji and Changi Chapel — a full-day ride through the war years.',
@@ -403,16 +411,19 @@ export function curatedRoutes(data) {
 //    coast-road legs (TMCR, Changi Pt) run parallel-offset from the
 //    dataset's Coastal PC lines, and the 42 km brochure figure is a
 //    PC-length sum, not a ridden distance.
-//  CUL 29.87 km, ~25/32% — FLAGGED: the dataset's eastern-arm
-//    segments are offset from the real PCN and the MRT anchors sit
-//    off-segment by design (the brochure's stops are the stations;
-//    the PCs run nearby). The route follows the brochure order
-//    exactly (segments 1–13); Toa Payoh Town Park is NOT on the
-//    brochure route (Kallang PC runs straight to Bishan-AMK Park).
-//  NEL 31.60 km, 52/68% — full 25 km loop via Mandai / Ulu Sembawang
-//    / Central Catchment; the closure runs Ulu Sembawang PC ->
-//    Woodlands (SLE/Ave 12) -> Marsiling -> Admiralty West per the
-//    p.2 map (the 25.0 km is a segment-length sum; ridden is longer).
+//  CUL 29.87 km, 44/53% — the dataset's eastern-arm segments are
+//    offset from the real PCN and the MRT anchors sit off-segment by
+//    design (the brochure's stops are the stations; the PCs run
+//    nearby). The route follows the brochure order exactly
+//    (segments 1–13); Toa Payoh Town Park is NOT on the brochure
+//    route (Kallang PC runs straight to Bishan-AMK Park).
+//  NEL 37.42 km, 56/71% — full 25 km loop via Mandai / Central
+//    Catchment (segment 10, a south spur ridden out-and-back from
+//    its Mandai Rd junction) / Ulu Sembawang; the closure runs Ulu
+//    Sembawang PC -> Woodlands (SLE) -> Ave 12 -> Ave 7 -> Admiralty
+//    West (Marsiling PC is segment 17 — part of the 11 km SHORT loop,
+//    segments 1 + 12–18 — not the full loop's closure). The 25.0 km
+//    is a segment-length sum; ridden is longer.
 //  NERL 23.90 km, 55/65% — brochure order incl. the 8.4 km Punggol
 //    Waterway loop (both banks, via the dataset's own waterway
 //    vertices, Nominatim-verified as "Punggol Waterway").
@@ -424,13 +435,14 @@ export function curatedRoutes(data) {
 //  WAL 32.45 km, 42/53% — FLAGGED on length: the full loop as drawn
 //    on the NParks map is ~32 km ridden; the page text's "20 km"
 //    cannot be the ridden distance (the extension's chords alone sum
-//    to 15.5 km and the map's own leg labels sum to 41.3 km).
-// The seventh loop (Fort Canning) was REMOVED 2026-12-04 (Juz: too
-// short to be useful; NParks does not publish it — the site lists
-// exactly five loops). Its 8 Fort Canning segments stay drawn on the
-// map under All Paths (they are real PCN in pcn.loops.geojson); there
-// is no ride and no panel row for it. The chain-path helper that only
-// existed for it was deleted with it.
+//    to 15.5 km).
+// The seventh loop (the dataset's mislabelled seventh value — a
+// transposition of the Central Urban Loop name) was REMOVED
+// 2026-12-04 (Juz: too short to be useful; NParks does not publish
+// it — the site lists exactly five loops). Its 8 Adam PC segments stay drawn on
+// the map under All Paths (they are real PCN in pcn.loops.geojson);
+// there is no ride and no panel row for it. The chain-path helper
+// that only existed for it was deleted with it.
 export const LOOP_RIDES = {
   // Eastern Coastal Loop — brochure order: Bay East Gardens (start)
   // -> ECP Areas A/C/E/G -> Tanah Merah Coast Rd -> Changi Beach Park
@@ -453,14 +465,25 @@ export const LOOP_RIDES = {
   'Central Urban Loop': { waypoints: ['Bishan-ang Mo Kio Park (river Plains)', 'Ang Mo Kio Town Garden West', 'Buangkok MRT', 'Hougang MRT', 'Kovan MRT', 'Paya Lebar MRT', 'Kallang Riverside Park'] },
   // Northern Explorer Loop — brochure full loop, segments 2–11:
   // Woodlands Waterfront -> Sembawang Park -> Yishun Park -> Lower
-  // Seletar -> Upper Seletar -> Mandai PC -> Central Catchment PC ->
-  // Ulu Sembawang PC -> Woodlands (SLE) PC -> Woodlands Ave 12 ->
-  // Marsiling -> Admiralty West -> Woodlands Waterfront (close).
-  // Leg 4 (Upper Seletar -> Ulu Sembawang PC) is Fastest: Safest
-  // went east via Yishun/Sembawang (9.85 km for a 2.58 km chord);
-  // Fastest traces Mandai Rd west (4.11 km). Ulu Sembawang PC
-  // [103.7924139, 1.4195699] is a Photon-verified literal.
-  'Northern Explorer Loop': { waypoints: ['Woodlands Waterfront Park', 'Sembawang Park', 'Yishun Park', 'Lower Seletar Reservoir Park', 'Upper Seletar Reservoir Park', [103.7924139, 1.4195699]], fastestLegs: [4] },
+  // Seletar -> Upper Seletar -> Mandai PC -> Central Catchment PC
+  // (segment 10, a south spur off its Mandai Rd junction, ridden as
+  // an out-and-back: junction -> spur end -> junction) -> Ulu
+  // Sembawang PC -> Woodlands (SLE) PC -> Woodlands Ave 12 ->
+  // Woodlands Ave 7 -> Admiralty West -> Woodlands Waterfront
+  // (close). Marsiling PC is segment 17 — part of the 11 km SHORT
+  // loop (segments 1 + 12–18), not the full loop's closure.
+  // Legs 4 and 7 (Upper Seletar -> junction, junction -> Ulu
+  // Sembawang PC) are Fastest: Safest went east via Yishun/Sembawang
+  // (9.85 km for a 2.58 km chord); Fastest traces Mandai Rd west
+  // (leg 4: 4.90 km; leg 7: 2.59 km). The spur legs (5, 6) are
+  // Safest: the spur IS a park connector. CC PC junction
+  // [103.77846, 1.41066] and spur end [103.77768, 1.40008] are the
+  // dataset's own Central Catchment PC endpoints (Nominatim:
+  // "Central Catchment Park Connector" at the junction); the spur
+  // routes 1.22 km each way, 100% within 30 m of the dataset line.
+  // Ulu Sembawang PC [103.7924139, 1.4195699] is a Photon-verified
+  // literal.
+  'Northern Explorer Loop': { waypoints: ['Woodlands Waterfront Park', 'Sembawang Park', 'Yishun Park', 'Lower Seletar Reservoir Park', 'Upper Seletar Reservoir Park', [103.77846, 1.41066], [103.77768, 1.40008], [103.77846, 1.41066], [103.7924139, 1.4195699]], fastestLegs: [4, 7] },
   // North Eastern Riverine Loop — brochure order segments 1–12:
   // Punggol Park -> Sengkang Riverside Park -> Punggol PC north ->
   // Punggol Point Walk -> Punggol Point -> Promenade Nature Walk
