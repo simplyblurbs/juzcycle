@@ -33,7 +33,7 @@ for (const f of ['pcn.loops','rail.corridor','lta.paths','parks','racks','crossi
     check(`geojson ${f}`, j.type === 'FeatureCollection' && Array.isArray(j.features) && j.features.length > 0, `features=${j.features?.length}`);
   } catch (e) { check(`geojson ${f}`, false, e.message); }
 }
-check('pcn segments = 1177 (7 loops)', (geo['pcn.loops']?.features.length || 0) === 1177);
+check('pcn segments = 1167 (7 loops; v0.9.8 ECL-only hygiene removed 10 ECL exact-duplicate features)', (geo['pcn.loops']?.features.length || 0) === 1167);
 check('pcn loops = 7 distinct', new Set((geo['pcn.loops']?.features || []).map((x) => x.properties.loop)).size === 7);
 check('lta paths = 8527', (geo['lta.paths']?.features.length || 0) === 8527);
 check('parks = 291 (7 reserves)', (geo.parks?.features.length || 0) === 291
@@ -411,7 +411,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.9.7', appVersion === '0.9.7', `appVersion=${appVersion}`);
+  check('displayed version is 0.9.8', appVersion === '0.9.8', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
@@ -561,6 +561,17 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   check('loop frame button shows only that loop', app.includes('if (loop) { showOnlyLoop(loop.name); frameBounds(loop.bounds);'));
   check('riding a loop selects it (only its segments stay drawn)', app.includes('showOnlyLoop(loopName);') && app.includes('function planLoopRide(loopName)'));
   check('All Paths master switch still turns every loop on at once (exempt from exclusivity)', app.includes('for (const loop of s.loops) state.layers.loops[loop.name] = turnOn;'));
+  // v0.9.8 (fix b, ECL ONLY): when the Eastern Coastal Loop alone is
+  // selected, the map draws its VERIFIED built route (the app's ride
+  // line), not the raw NParks dataset segments. Other loops keep their
+  // current display (raw segments); All Paths is unaffected.
+  check('v0.9.8 fix (b, ECL only): built route geometry is cached for ECL (loopRideGeom)', app.includes('loopRideGeom: {}') && app.includes("if (loop.name === 'Eastern Coastal Loop') { state.loopRideGeom[loop.name] = built.route.coords; applyLayers(); }"));
+  check('v0.9.8 fix (b, ECL only): lone ECL hides raw pcn segments and draws the ride line', app.includes('function setLoopRideLine(name)') && app.includes("const onlyEcl = visibleLoops.length === 1 && visibleLoops[0] === 'Eastern Coastal Loop'") && app.includes("setLoopRideLine(onlyEcl ? 'Eastern Coastal Loop' : null)"));
+  check('v0.9.8 fix (b, ECL only): other loops still draw raw dataset segments', app.includes("loopFilter = onlyEcl ? ['==', ['get', 'loop'], '__none__'] : (visibleLoops.length ? ['in', ['get', 'loop'], ['literal', visibleLoops]]"));
+  check('v0.9.8 fix (b, ECL only): panel labels the ECL line as the app ride line, never official NParks geometry', app.includes('The Eastern Coastal Loop shows the app’s own verified ride line, not official NParks geometry') && app.includes('Raw NParks segments show only under All Paths'));
+  check('v0.9.8 fix (b, ECL only): framing ECL no longer highlights the raw dataset segments', app.includes("if (loop.name === 'Eastern Coastal Loop') setHighlight([]); else setHighlight(loop.features);"));
+  check('v0.9.8 fix (b, ECL only): ECL exact-duplicate geometries are gone (ECP 1.61 km x3 + Changi x3)', (() => { const seen = new Set(); for (const f of geo['pcn.loops']?.features || []) { if (f.properties.loop !== 'Eastern Coastal Loop') continue; const c = f.geometry.coordinates; const k = JSON.stringify(c) < JSON.stringify([...c].reverse()) ? JSON.stringify(c) : JSON.stringify([...c].reverse()); if (seen.has(k)) return false; seen.add(k); } return true; })());
+  check('v0.9.8 fix (b, ECL only): Bay East–Tanjong Rhu segment pcn-77865 is labelled Eastern Coastal Loop', (() => { const f = (geo['pcn.loops']?.features || []).find((x) => x.properties.id === 'pcn-77865'); return f && f.properties.loop === 'Eastern Coastal Loop'; })());
   check('loop builder reuses the route object shape + Safest legs', app.includes('function buildLoopRoute(loopName, from)') && app.includes("hasOnRoad: (mixKm.onroad || 0) > 0.05"));
   check('waypoint builder generalises the loop builder (circuits + linear trails)', app.includes('function buildWaypointRoute(def, from)') && app.includes("return buildWaypointRoute({ waypoints: def.waypoints, kind: 'circuit', profile: 'safest', fastestLegs: def.fastestLegs }, from);"));
   check('loop builder passes fastestLegs through (per-leg profiles, v0.9.6)', app.includes('fastestLegs: def.fastestLegs') && app.includes('def.fastestLegs.includes(defLeg)') && app.includes("const legProfile = (i) =>"));
@@ -680,7 +691,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   // [distLo, distHi] = probe-measured circuit km ± margin;
   // [p30, p100] = on-loop % thresholds (just below measured).
   const loopExpect = {
-    'Eastern Coastal Loop': { dist: [52, 57], pct: [40, 48] }, // measured 54.44 km, 44/51%
+    'Eastern Coastal Loop': { dist: [52, 57], pct: [44, 53] }, // measured 53.82 km, 47/56% (v0.9.8 ECL-only rebuild from the brochure map)
     'Central Urban Loop': { dist: [27, 32], pct: [40, 50] }, // measured 29.87 km, 44/53% (dropping the Toa Payoh detour — not on the brochure route — raised it from 25/32%)
     'Northern Explorer Loop': { dist: [35, 40], pct: [52, 67] }, // measured 37.42 km, 56/71% (v0.9.7: CC spur out-and-back added)
     'North Eastern Riverine Loop': { dist: [22, 26], pct: [50, 60] }, // measured 23.90 km, 55/65%
@@ -1413,7 +1424,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.9.7', sw.includes('cycling-app-v0.9.7'));
+check('sw cache v0.9.8', sw.includes('cycling-app-v0.9.8'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);

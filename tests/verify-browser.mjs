@@ -2540,7 +2540,7 @@ try {
     // pcn.loops.geojson — the same metric the static suite pins).
     await openLayers();
     const loopExpect = {
-      'Eastern Coastal Loop': { km: [52, 57], pct: [40, 48], entry: [103.8694599, 1.2893427] },
+      'Eastern Coastal Loop': { km: [52, 57], pct: [44, 53], entry: [103.86650, 1.29408] },
       'Central Urban Loop': { km: [27, 32], pct: [40, 50], entry: [103.84596, 1.36059] },
       'Northern Explorer Loop': { km: [35, 40], pct: [52, 67], entry: [103.77681, 1.45121] },
       'North Eastern Riverine Loop': { km: [22, 26], pct: [50, 60], entry: [103.8983, 1.37713] },
@@ -2617,12 +2617,26 @@ try {
     await openLayers();
     await page.click('.layer-row[data-row="loop:Eastern Coastal Loop"] .swatch');
     await page.waitForTimeout(400);
-    const loopOnly = await page.evaluate(() => window.__cyclingApp.map.getFilter('pcn'));
-    ok(label, 'loop swatch shows only that loop (one-at-a-time, v0.9.7)', JSON.stringify(loopOnly) === JSON.stringify(['in', ['get', 'loop'], ['literal', ['Eastern Coastal Loop']]]), JSON.stringify(loopOnly));
+    const loopOnly = await page.evaluate(() => {
+      const map = window.__cyclingApp.map;
+      const ride = map.getSource('loopride-src')?._data?.features?.[0];
+      return { pcnFilter: map.getFilter('pcn'), rideLoop: ride?.properties?.loop || null, ridePts: ride?.geometry?.coordinates?.length || 0 };
+    });
+    // v0.9.8 (fix b, ECL only): a lone ECL hides the raw dataset
+    // segments (pcn filter __none__) and draws the verified built
+    // route on the loopride source — the app's ride line, not the raw
+    // segments. The one-at-a-time exclusivity (only that loop) still
+    // holds; what changed is WHICH line is drawn. Other loops keep
+    // drawing their raw segments.
+    ok(label, 'loop swatch shows only that loop (one-at-a-time, v0.9.7) as the built ride line (v0.9.8 fix b, ECL only)', JSON.stringify(loopOnly.pcnFilter) === JSON.stringify(['==', ['get', 'loop'], '__none__']) && loopOnly.rideLoop === 'Eastern Coastal Loop' && loopOnly.ridePts > 100, JSON.stringify(loopOnly));
     await page.click('.layer-row[data-row="loop:Eastern Coastal Loop"] .swatch');
     await page.waitForTimeout(400);
-    const loopNone = await page.evaluate(() => window.__cyclingApp.map.getFilter('pcn'));
-    ok(label, 'same loop swatch again turns it off (nothing renders, v0.9.7)', JSON.stringify(loopNone) === JSON.stringify(['==', ['get', 'loop'], '__none__']), JSON.stringify(loopNone));
+    const loopNone = await page.evaluate(() => {
+      const map = window.__cyclingApp.map;
+      const ride = map.getSource('loopride-src')?._data?.features?.[0];
+      return { pcnFilter: map.getFilter('pcn'), ridePts: ride?.geometry?.coordinates?.length || 0 };
+    });
+    ok(label, 'same loop swatch again turns it off (nothing renders, v0.9.7)', JSON.stringify(loopNone.pcnFilter) === JSON.stringify(['==', ['get', 'loop'], '__none__']) && loopNone.ridePts === 0, JSON.stringify(loopNone));
     // 6. The voice guide produces turn prompts along a LOOP route:
     // start the loop ride, walk the rider to 150 m before a turn on
     // the loop, and assert the 200 m heads-up speaks + the banner shows.
@@ -2819,7 +2833,12 @@ try {
       const st = window.__cyclingApp?.state;
       const counts = {};
       try {
-        for (const f of m.queryRenderedFeatures({ layers: ['pcn'] })) {
+        // v0.9.8 (fix b, ECL only): a lone ECL draws its verified built
+        // route on the loopride layer, not the pcn layer (raw segments
+        // hidden), so count rendered features on BOTH layers. The
+        // loopride feature carries properties.loop = 'Eastern Coastal
+        // Loop', so it counts under ECL exactly like a pcn segment.
+        for (const f of m.queryRenderedFeatures({ layers: ['pcn', 'loopride'] })) {
           const l = f.properties?.loop;
           if (l) counts[l] = (counts[l] || 0) + 1;
         }
