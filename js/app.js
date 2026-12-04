@@ -22,7 +22,7 @@ const region = getRegion('sg');
 // version string in the UI again (v0.9.0 shipped displaying v0.8.0
 // while the code was v0.9.0; Juz caught it). A static check pins this
 // to the service-worker cache version.
-const APP_VERSION = '0.9.7';
+const APP_VERSION = '0.9.8';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -41,6 +41,10 @@ const state = {
   // sums every segment including duplicates, so the real ride distance
   // per loop is computed in the background after load and cached here.
   loopRideKm: {},
+  // v0.9.8 (fix b, ECL only): the Eastern Coastal Loop's verified built
+  // route geometry, cached by precomputeRideKms so a selected ECL can
+  // draw the app's ride line instead of the raw dataset segments.
+  loopRideGeom: {},
   ride: null, rainOn: false, follow: false, followWatch: null, pin: null,
   highlightedRide: null, deferredPrompt: null,
   fabSide: localStorage.getItem('cycling-fab-side') || 'right',
@@ -234,6 +238,13 @@ function addLayers() {
   src('highlight-src', { type: 'FeatureCollection', features: [] });
   line('highlight-casing', 'highlight-src', { 'line-color': casingColor(), 'line-width': 9, 'line-opacity': 0.9 });
   line('highlight', 'highlight-src', { 'line-color': '#0b6e4f', 'line-width': 5, 'line-opacity': 0.95 });
+  // v0.9.8 (fix b, ECL only): the Eastern Coastal Loop's verified built
+  // route, drawn as the app's ride line when ECL alone is selected —
+  // a separate source/layer from highlight-src and pcn-src so the
+  // three never overwrite each other.
+  src('loopride-src', { type: 'FeatureCollection', features: [] });
+  line('loopride-casing', 'loopride-src', { 'line-color': casingColor(), 'line-width': 9, 'line-opacity': 0.9 });
+  line('loopride', 'loopride-src', { 'line-color': '#0b6e4f', 'line-width': 5, 'line-opacity': 0.95 });
   // User dot. Small blue dot off-ride; during a ride updateRideMarker()
   // swaps it for a big green pin with a white centre (v0.6.2, reference
   // style — the 8px blue dot was barely visible at ride zoom on a phone).
@@ -303,7 +314,7 @@ function addLayers() {
 }
 function restyleTheme() {
   if (!map) return;
-  for (const id of ['paths-casing', 'rail-casing', 'pcn-casing', 'highlight-casing']) {
+  for (const id of ['paths-casing', 'rail-casing', 'pcn-casing', 'highlight-casing', 'loopride-casing']) {
     if (map.getLayer(id)) map.setPaintProperty(id, 'line-color', casingColor());
   }
   for (const id of ['rail-open', 'rail-closed']) {
@@ -316,8 +327,15 @@ function applyLayers() {
   const vis = (on) => on ? 'visible' : 'none';
   const L = state.layers;
   const visibleLoops = Object.entries(L.loops).filter(([, on]) => on).map(([n]) => n);
-  const loopFilter = visibleLoops.length ? ['in', ['get', 'loop'], ['literal', visibleLoops]] : ['==', ['get', 'loop'], '__none__'];
+  // v0.9.8 (fix b, ECL only): when the Eastern Coastal Loop alone is
+  // selected, hide the raw NParks dataset segments and draw the
+  // verified built route (the app's ride line) instead. Every other
+  // combination draws the raw segments as before; All Paths (every
+  // loop on) is unaffected, and other loops keep their current display.
+  const onlyEcl = visibleLoops.length === 1 && visibleLoops[0] === 'Eastern Coastal Loop';
+  const loopFilter = onlyEcl ? ['==', ['get', 'loop'], '__none__'] : (visibleLoops.length ? ['in', ['get', 'loop'], ['literal', visibleLoops]] : ['==', ['get', 'loop'], '__none__']);
   for (const id of ['pcn', 'pcn-casing', 'pcn-hit']) { map.setFilter(id, loopFilter); map.setLayoutProperty(id, 'visibility', 'visible'); }
+  setLoopRideLine(onlyEcl ? 'Eastern Coastal Loop' : null);
   for (const id of ['rail-open', 'rail-closed', 'rail-casing']) map.setLayoutProperty(id, 'visibility', vis(L.rail));
   for (const id of ['paths', 'paths-casing']) map.setLayoutProperty(id, 'visibility', vis(L.paths));
   for (const id of ['parks-fill', 'reserves-fill']) map.setLayoutProperty(id, 'visibility', vis(L.parks));
@@ -337,6 +355,16 @@ function showOnlyLoop(name) {
 function setHighlight(features) {
   if (!map || !map.getSource('highlight-src')) return;
   map.getSource('highlight-src').setData({ type: 'FeatureCollection', features: features || [] });
+}
+// v0.9.8 (fix b, ECL only): draw the Eastern Coastal Loop's verified
+// built route on the loopride source (the app's ride line). Any other
+// name — or null — clears it. Only ECL uses this; other loops keep
+// drawing their raw dataset segments.
+function setLoopRideLine(name) {
+  if (!map || !map.getSource('loopride-src')) return;
+  const coords = name ? state.loopRideGeom[name] : null;
+  const features = coords && coords.length > 1 ? [{ type: 'Feature', properties: { loop: name }, geometry: { type: 'LineString', coordinates: coords } }] : [];
+  map.getSource('loopride-src').setData({ type: 'FeatureCollection', features });
 }
 function frameBounds(bounds, maxZoom = 14) {
   if (!map || !bounds || !isFinite(bounds[0])) return;
@@ -552,6 +580,10 @@ function renderLayersPanel() {
     badge: allPathsOn ? 'ON' : 'OFF', on: allPathsOn,
   }));
   rows.push('<div class="layers-group">Park Connector loops</div>');
+  // v0.9.8 (ECL only): the Eastern Coastal Loop's selected line is the
+  // app's own verified ride line, not official NParks geometry. Raw
+  // NParks segments show only under All Paths.
+  rows.push('<div class="layer-desc" style="padding:0 6px 6px">The Eastern Coastal Loop shows the app’s own verified ride line, not official NParks geometry. Raw NParks segments show only under All Paths.</div>');
   // v0.9.6: only loops with a ride get a row. The seventh loop
   // (Adam PC, ~1.9 km) was removed 2026-12-04 at Juz's direction
   // — too short to be useful, and NParks does not publish it. Its
@@ -684,7 +716,7 @@ function renderLayersPanel() {
         const loop = s.loops.find((l) => l.name === id.slice(5));
         // Framing a loop shows only that loop (v0.9.7 one-at-a-time
         // display); framing a switched-off loop turns it back on.
-        if (loop) { showOnlyLoop(loop.name); frameBounds(loop.bounds); setHighlight(loop.features); state.highlightedRide = null; renderLayersPanel(); }
+        if (loop) { showOnlyLoop(loop.name); frameBounds(loop.bounds); if (loop.name === 'Eastern Coastal Loop') setHighlight([]); else setHighlight(loop.features); state.highlightedRide = null; renderLayersPanel(); }
       } else if (id.startsWith('fun:')) {
         showFunRide(id.slice(4), true);
       } else if (isNetworkRow(id)) {
@@ -1353,6 +1385,11 @@ function precomputeRideKms() {
       const built = buildLoopRoute(loop.name, fromCoords);
       if (built) {
         state.loopRideKm[loop.name] = built.route.distanceKm;
+        // v0.9.8 (fix b, ECL only): cache the built route geometry so
+        // a selected ECL can draw the app's ride line. applyLayers()
+        // re-runs so the line appears once it is cached (until then a
+        // lone ECL draws nothing — never the raw segments).
+        if (loop.name === 'Eastern Coastal Loop') { state.loopRideGeom[loop.name] = built.route.coords; applyLayers(); }
         renderLayersPanel();
       }
     }
