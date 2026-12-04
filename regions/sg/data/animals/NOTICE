@@ -1,0 +1,10 @@
+JuzCycle animal shape routes — data source notice
+
+The six GeoJSON files in this folder (rabbit.geojson, crocodile.geojson,
+trex.geojson, godzilla.geojson, seahorse.geojson, pig.geojson) are the
+animal Strava-art tracks from happydugong/cyclesg
+(https://github.com/happydugong/cyclesg), used verbatim under the GNU
+General Public License version 3.0 (GPL-3.0). The original tracks are
+happydugong's own work; JuzCycle uses the coordinates exactly as
+published, with no simplification and no re-routing. Full license text:
+https://www.gnu.org/licenses/gpl-3.0.txt
