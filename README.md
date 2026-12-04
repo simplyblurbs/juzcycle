@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.9.3)
+# Cycling App — Singapore (v0.9.4)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.9.3-blue)
+![Version](https://img.shields.io/badge/version-v0.9.4-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -138,6 +138,34 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.9.4 release notes
+
+- **Six animal shape routes, now the EXACT reference routes.** Juz
+  judged the v0.9.3 animals "hideious" and directed that the exact
+  routes be used instead. The six tracks are now the reference
+  app's own GeoJSON files (GPL-3.0 — see
+  regions/sg/data/animals/NOTICE), used verbatim as the route
+  geometry: no simplification, no A* re-routing. New lengths, computed
+  from the exact coordinates: Rabbit 26.82 km (343 points), Crocodile
+  32.33 km (4,317 points), T-Rex 125.05 km (2,349 points), Godzilla
+  97.88 km (8,347 points), Seahorse 26.53 km (6,336 points) and Pig
+  15.70 km (6,004 points). Riding one approaches the nearest point
+  on the track by one A* Safest leg, then follows the verbatim track
+  around the circuit — the shape itself is never re-routed. The panel
+  shows the exact track length from first paint (no precompute).
+  Screenshots of each outline are in tests/animal-shots-v094/.
+- **Crossing markers are now indexed, not scanned.** The bridge /
+  underpass lookup was O(crossings × route points) — 3,807 crossings
+  × an 8,347-point Godzilla track is ~32M distance calls, seconds of
+  jank on every Plan view and reroute. Crossings are now indexed once
+  by 110 m grid cell; same 50 m rule, same set, ~µs per point.
+- **Verbatim surface mix.** A verbatim track has no A* legs to report
+  a surface split from, so each segment is classified by the graph
+  edge nearest its midpoint (30 m threshold; nothing nearby counts
+  as on-road, the safe direction for the helmet notice). The grid
+  index behind it is also what makes the classification fast enough
+  to run on tap.
 
 ## v0.9.3 release notes
 

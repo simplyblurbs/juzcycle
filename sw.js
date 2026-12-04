@@ -1,5 +1,5 @@
-/* Cycling App v0.9.2 service worker — cache-first for app shell + data, network-first for tiles/weather. */
-const CACHE = 'cycling-app-v0.9.3';
+/* Cycling App v0.9.4 service worker — cache-first for app shell + data, network-first for tiles/weather. */
+const CACHE = 'cycling-app-v0.9.4';
 const SHELL = [
   './', './index.html', './css/style.css', './js/app.js', './js/router.js',
   './js/weather.js', './js/gpx.js', './js/voice.js', './js/reroute.js', './js/address.js', './js/rides.js', './js/ride-stats.js', './config/regions.js', './regions/sg/index.js',
@@ -10,6 +10,9 @@ const SHELL = [
   './regions/sg/data/parks.geojson', './regions/sg/data/racks.geojson',
   './regions/sg/data/crossings.geojson', './regions/sg/data/routing.graph.json',
   './regions/sg/data/mrt.geojson', './regions/sg/data/wx.zones.geojson',
+  './regions/sg/data/animals/rabbit.geojson', './regions/sg/data/animals/crocodile.geojson',
+  './regions/sg/data/animals/trex.geojson', './regions/sg/data/animals/godzilla.geojson',
+  './regions/sg/data/animals/seahorse.geojson', './regions/sg/data/animals/pig.geojson',
   './manifest.webmanifest',
 ];
 self.addEventListener('install', (e) => {
