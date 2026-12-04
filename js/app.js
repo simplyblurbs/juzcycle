@@ -7,7 +7,7 @@
 // turn-by-turn via the phone's built-in speech).
 import { getRegion } from '../config/regions.js';
 import { loadRegionData, searchIndex, layerStats, curatedRoutes, lineLengthKm, boundsOf, LOOP_RIDES, loopChainPath } from '../regions/sg/index.js';
-import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm, turnByTurn, nearestPointOnRoute } from './router.js';
+import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm, turnByTurn, nearestPointOnRoute, buildNodeGrid, verbatimMixKm } from './router.js';
 import { getWeather, weatherPillText, rainAlertForRoute, uvWord, pm25Word, severityOf, SEVERITY_LABEL, cachedLabel } from './weather.js';
 import { trackToGpx, download } from './gpx.js';
 import { compactTrack, rideToTrackPoints, rideSummaryText, fmtElapsed, avgSpeedKmh, trackSvg, formatRideDate, loadRides, saveRide } from './rides.js';
@@ -22,7 +22,7 @@ const region = getRegion('sg');
 // version string in the UI again (v0.9.0 shipped displaying v0.8.0
 // while the code was v0.9.0; Juz caught it). A static check pins this
 // to the service-worker cache version.
-const APP_VERSION = '0.9.3';
+const APP_VERSION = '0.9.4';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -1121,11 +1121,78 @@ function planLoopRide(loopName) {
   showPlannedRoutes(dest, { loop: built.route }, 'loop', { loop: 'Loop ride' });
 }
 
+// Node grid for verbatim surface classification (v0.9.4): built once
+// from the routing graph, reused for every animal ride.
+let nodeGrid = null;
+function getNodeGrid() {
+  if (!nodeGrid && state.graph) nodeGrid = buildNodeGrid(state.graph);
+  return nodeGrid;
+}
+
+// Build an exact-shape ride from its verbatim geometry (v0.9.4): the
+// rider approaches the nearest point on the track by one A* Safest
+// leg, then follows the track itself — rotated to start at that
+// entry point — around the circuit and back to the entry. The shape
+// is never re-routed: the only A* leg is the approach. Returns the
+// same { route, entry, destination } shape as buildWaypointRoute, so
+// the Plan view, Start Ride, voice guide and reroute work unchanged.
+// Time on the track itself is estimated at 18 km/h (cycleway speed);
+// the surface mix is the grid nearest-edge classification of the
+// verbatim segments (see router.js verbatimMixKm), cached per ride.
+// The one place the ridden route differs from the track: a track that
+// is not closed in the data (Seahorse, 641 m between its ends) is
+// closed by the straight chord between its ends, so the circuit
+// returns to its entry point.
+function buildVerbatimRoute(ride, from) {
+  const geo = state.data?.[ride.routeDef.geometry];
+  const track = geo?.features?.[0]?.geometry?.type === 'LineString' ? geo.features[0].geometry.coordinates : null;
+  if (!track || track.length < 2 || !state.graph) return null;
+  let entryIdx = 0, entryD = Infinity;
+  for (let i = 0; i < track.length; i++) {
+    const d = haversineKm(from, track[i]);
+    if (d < entryD) { entryD = d; entryIdx = i; }
+  }
+  const entry = track[entryIdx];
+  const speeds = region.routing.cyclingSpeedKmh;
+  const approach = entryD < 0.01 ? null
+    : routeAllProfiles(state.graph, from, entry, { safest: region.routing.profiles.safest }, speeds).safest;
+  if (entryD >= 0.01 && !approach) return null;
+  const loop = [];
+  for (let k = 0; k < track.length; k++) loop.push(track[(entryIdx + k) % track.length]);
+  loop.push(entry); // close the circuit at the entry point
+  let loopKm = 0;
+  for (let i = 0; i < loop.length - 1; i++) loopKm += haversineKm(loop[i], loop[i + 1]);
+  const mixKm = { offroad: 0, cycleway: 0, onroad: 0 };
+  if (approach) for (const k of Object.keys(mixKm)) mixKm[k] += approach.mixKm[k] || 0;
+  if (ride.verbatimMix) {
+    for (const k of Object.keys(mixKm)) mixKm[k] += ride.verbatimMix[k] || 0;
+  } else {
+    const grid = getNodeGrid();
+    const vm = grid ? verbatimMixKm(state.graph, grid, loop) : null;
+    if (vm) {
+      ride.verbatimMix = vm;
+      for (const k of Object.keys(mixKm)) mixKm[k] += vm[k] || 0;
+    } else {
+      mixKm.onroad += loopKm; // no graph to classify against — on-road is the safe bucket
+    }
+  }
+  const distKm = (approach?.distanceKm || 0) + loopKm;
+  const timeMin = (approach?.timeMin || 0) + Math.max(1, Math.round((loopKm / 18) * 60));
+  const coords = [...(approach?.coords || [from]), ...loop.slice(1)];
+  return {
+    route: { coords, distanceKm: distKm, mixPct: loopMixPct(mixKm, distKm), mixKm, timeMin, hasOnRoad: (mixKm.onroad || 0) > 0.05 },
+    entry: { name: ride.name, coords: entry },
+    destination: { name: ride.name, coords: entry },
+  };
+}
+
 // Build a theme ride from its routeDef (v0.9.0): the waypoints are
 // [label, spec] pairs — pass the specs (a place name or literal
-// coordinates) to the waypoint builder.
+// coordinates) to the waypoint builder. An exact-shape ride (v0.9.4)
+// has a geometry routeDef instead and goes through buildVerbatimRoute.
 function buildThemeRoute(ride, from) {
   if (!ride?.routeDef) return null;
+  if (ride.routeDef.geometry) return buildVerbatimRoute(ride, from);
   return buildWaypointRoute({
     waypoints: ride.routeDef.waypoints.map((w) => w.spec),
     kind: ride.routeDef.kind,
@@ -1216,6 +1283,10 @@ function precomputeRideKms() {
   const stepThemes = () => {
     if (j >= themes.length) return;
     const ride = themes[j++];
+    // Exact-shape rides (v0.9.4) already carry their km + previewCoords
+    // from curatedRoutes — there is nothing to precompute, and no A*
+    // build to run.
+    if (ride.routeDef.geometry) { setTimeout(stepThemes, 0); return; }
     const first = ride.routeDef.waypoints[0];
     const fromCoords = resolveRideWaypoint(first.spec)?.coords || null;
     if (fromCoords) {
@@ -1238,12 +1309,39 @@ function precomputeRideKms() {
 // line reads through — and the voice heads-ups only fire for crossings
 // the rider will actually meet. Shared by the route markers and the
 // voice guide, so it is computed once per route and reused.
+// Crossing grid (v0.9.4): the old routeCrossings was O(crossings ×
+// coords) — 3,807 crossings × an 8,347-point Godzilla track ≈ 32M
+// haversine calls, seconds of jank on every Plan view and reroute.
+// The grid indexes the crossings once by 110 m cell; a route point
+// then only checks the crossings in its own + neighbouring cells.
+// Same 50 m rule, same set — just indexed, not scanned.
+let crossingGrid = null;
+function getCrossingGrid() {
+  if (crossingGrid) return crossingGrid;
+  const map = new Map();
+  for (const f of state.data.crossings?.features || []) {
+    const c = f.geometry.coordinates;
+    const k = `${Math.floor(c[0] / 0.001)}|${Math.floor(c[1] / 0.001)}`;
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(f);
+  }
+  crossingGrid = map;
+  return map;
+}
 function routeCrossings(coords) {
   if (!coords) return [];
-  return (state.data.crossings?.features || []).filter((f) => {
-    const d = Math.min(...coords.map((c) => haversineKm(f.geometry.coordinates, c)));
-    return d < 0.05;
-  });
+  const grid = getCrossingGrid();
+  const out = [], seen = new Set();
+  for (const c of coords) {
+    const cx = Math.floor(c[0] / 0.001), cy = Math.floor(c[1] / 0.001);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      for (const f of grid.get(`${cx + dx}|${cy + dy}`) || []) {
+        if (seen.has(f)) continue;
+        if (haversineKm(f.geometry.coordinates, c) < 0.05) { seen.add(f); out.push(f); }
+      }
+    }
+  }
+  return out;
 }
 // the bottom sheet (Juz, 2026-11-30: the route was drawn but the
 // full-detent sheet covered the whole map, so it was invisible). Uses the

@@ -249,6 +249,75 @@ export function analyseRoute(nodes, coords, surfaces) {
   return { distanceKm: total, mixKm: mix, mixPct: pct };
 }
 
+// Spatial grid over graph nodes (v0.9.4): nearest-edge lookups for
+// classifying verbatim geometry. nearestNode() is a 210k linear scan
+// (~5 ms) — fine once per A* leg, far too slow per vertex of an
+// 8k-point track. The grid is built once (one pass over the nodes)
+// and reused; a lookup then touches only the nodes in nearby cells.
+// Cell 0.001° ≈ 110 m; the search covers the cell + its neighbours.
+const GRID_CELL = 0.001;
+export function buildNodeGrid(nodes) {
+  const map = new Map();
+  for (const [k, n] of nodes) {
+    const ck = `${Math.floor(n.coords[0] / GRID_CELL)}|${Math.floor(n.coords[1] / GRID_CELL)}`;
+    if (!map.has(ck)) map.set(ck, []);
+    map.get(ck).push(k);
+  }
+  return map;
+}
+
+// Distance (m, equirectangular — plenty accurate over Singapore-scale
+// distances) from a point to a segment, all inputs in degrees.
+function distPointSegM(px, py, ax, ay, bx, by, kx, ky) {
+  const dx = (bx - ax) * kx, dy = (by - ay) * ky;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, (((px - ax) * kx) * dx + ((py - ay) * ky) * dy) / len2));
+  const qx = ax * kx + t * dx, qy = ay * ky + t * dy;
+  return Math.hypot(px * kx - qx, py * ky - qy);
+}
+
+// Surface of the graph edge nearest a point, or null when no edge is
+// within `maxM` metres. Candidates come from the grid cells around
+// the point, so this is ~µs, not the ~5 ms linear nearestNode scan.
+export function surfaceNear(grid, nodes, coords, maxM = 30) {
+  const kx = 111320 * Math.cos((coords[1] * Math.PI) / 180), ky = 110540;
+  const cx = Math.floor(coords[0] / GRID_CELL), cy = Math.floor(coords[1] / GRID_CELL);
+  let best = null, bestD = Infinity;
+  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+    for (const k of grid.get(`${cx + dx}|${cy + dy}`) || []) {
+      const n = nodes.get(k);
+      if (!n) continue;
+      for (const e of n.edges) {
+        const geom = e.geom || [n.coords, nodes.get(e.to)?.coords].filter(Boolean);
+        for (let i = 0; i < geom.length - 1; i++) {
+          const d = distPointSegM(coords[0], coords[1], geom[i][0], geom[i][1], geom[i + 1][0], geom[i + 1][1], kx, ky);
+          if (d < bestD) { bestD = d; best = e.surface; }
+        }
+      }
+    }
+  }
+  return bestD <= maxM ? best : null;
+}
+
+// Surface mix of a verbatim polyline (v0.9.4): each segment is
+// classified by the graph edge nearest its midpoint (30 m threshold).
+// Segments with no graph edge nearby are 'onroad' — the line runs on
+// something the routing graph does not cover (e.g. a trunk road), and
+// on-road is the safe direction for the helmet notice. Returns
+// { offroad, cycleway, onroad } km. `step` classifies every step-th
+// segment (step 1 = every segment); sampling only, never geometry.
+export function verbatimMixKm(nodes, grid, coords, step = 1) {
+  const mix = { offroad: 0, cycleway: 0, onroad: 0 };
+  for (let i = 0; i < coords.length - 1; i += step) {
+    const a = coords[i], b = coords[Math.min(i + step, coords.length - 1)];
+    const km = haversineKm(a, b);
+    const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    const s = surfaceNear(grid, nodes, mid);
+    mix[s || 'onroad'] += km;
+  }
+  return mix;
+}
+
 // Turn-by-turn directions from a route polyline (v0.2). Pure geometry:
 // bearing changes at vertices become "Turn left/right" steps, with the
 // distance from the start and, when nameAt is supplied, the name of the
