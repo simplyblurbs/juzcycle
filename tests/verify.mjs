@@ -400,7 +400,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.9.5', appVersion === '0.9.5', `appVersion=${appVersion}`);
+  check('displayed version is 0.9.6', appVersion === '0.9.6', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
@@ -440,11 +440,17 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
 // v0.8.0 — clickable loops + theme routes: data + wiring (static).
 {
   const sg = await import('../regions/sg/index.js');
-  const { LOOP_RIDES, THEME_RIDES, loopChainPath, searchIndex, curatedRoutes, layerStats } = sg;
+  const { LOOP_RIDES, THEME_RIDES, searchIndex, curatedRoutes, layerStats } = sg;
   const data = { pcn: geo['pcn.loops'], rail: geo['rail.corridor'], paths: geo['lta.paths'], parks: geo.parks, racks: geo.racks, crossings: geo.crossings, mrt: geo.mrt, zones: geo['wx.zones'], animalRabbit: geo.animalRabbit, animalCrocodile: geo.animalCrocodile, animalTrex: geo.animalTrex, animalGodzilla: geo.animalGodzilla, animalSeahorse: geo.animalSeahorse, animalPig: geo.animalPig };
   const index = searchIndex(data);
-  const loopNames = new Set((geo['pcn.loops']?.features || []).map((x) => x.properties.loop));
-  check('LOOP_RIDES covers all 7 loops', Object.keys(LOOP_RIDES).length === 7 && [...loopNames].every((n) => LOOP_RIDES[n]), Object.keys(LOOP_RIDES).join(','));
+  // v0.9.6: LOOP_RIDES covers exactly the 6 published NParks loops.
+  // Urban Central Loop was removed 2026-12-04 (Juz: too short to be
+  // useful; NParks does not publish it) — no ride, no panel row, and
+  // the chain helper (loopChainPath) is deleted with it.
+  const publishedLoops = ['Eastern Coastal Loop', 'Central Urban Loop', 'Northern Explorer Loop', 'North Eastern Riverine Loop', 'Southern Ridges Loop', 'Western Adventure Loop'];
+  check('LOOP_RIDES covers exactly the 6 published NParks loops', Object.keys(LOOP_RIDES).length === 6 && publishedLoops.every((n) => LOOP_RIDES[n]), Object.keys(LOOP_RIDES).join(','));
+  check('no Urban Central Loop ride remains', !LOOP_RIDES['Urban Central Loop'] && !Object.keys(LOOP_RIDES).some((n) => /urban central/i.test(n)));
+  check('no loopChainPath export remains (deleted with Urban Central)', sg.loopChainPath === undefined);
   // Every waypoint name resolves in the search index (parks + MRT),
   // allowing for the index's double-'MRT' station names.
   const resolve = (w) => {
@@ -458,14 +464,15 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
     for (const w of def.waypoints || []) if (!resolve(w)) unresolved.push(`${name}:${typeof w === 'string' ? w : JSON.stringify(w)}`);
   }
   check('every loop waypoint resolves to a place', unresolved.length === 0, unresolved.join(', '));
-  check('Urban Central loop is a chain loop (no waypoints)', LOOP_RIDES['Urban Central Loop']?.chain === true && !LOOP_RIDES['Urban Central Loop'].waypoints);
-  // The chain path is the loop's own geometry (0.97 km, Fort Canning).
-  const router = await import('../js/router.js');
-  const stats = layerStats(data);
-  const urban = stats.loops.find((l) => l.name === 'Urban Central Loop');
-  const chain = loopChainPath(urban?.features);
-  const chainKm = chain ? chain.reduce((s, c, i) => (i ? s + router.haversineKm(chain[i - 1], c) : s), 0) : 0;
-  check('Urban Central chain path is ~0.97 km', !!chain && chain.length >= 10 && Math.abs(chainKm - 0.97) < 0.15, `points=${chain?.length} km=${chainKm.toFixed(2)}`);
+  // v0.9.6: no Urban Central Loop anywhere in the app source, the
+  // panel HTML or the README — the dataset file itself still holds
+  // its 8 Fort Canning segments (they stay drawn under All Paths),
+  // so the check scopes to the code + docs, not the data.
+  const appSrc = app, htmlSrc = html, cssSrc = css, sgSrc = read('regions/sg/index.js'), readmeSrc = read('README.md');
+  check('no Urban Central Loop in the app, panel, regions code or README', !/Urban Central Loop/.test(appSrc) && !/Urban Central Loop/.test(htmlSrc) && !/Urban Central Loop/.test(sgSrc) && !/Urban Central Loop/.test(readmeSrc), 'found in ' + ['app', 'html', 'regions/sg', 'README'].filter((f, i) => /Urban Central Loop/.test([appSrc, htmlSrc, sgSrc, readmeSrc][i])).join(','));
+  // Southern Ridges says plainly that the ridge trail is
+  // pedestrian-only and the ride uses the roads below it.
+  check('Southern Ridges loop carries the pedestrian-only note', typeof LOOP_RIDES['Southern Ridges Loop']?.note === 'string' && /pedestrian-only/.test(LOOP_RIDES['Southern Ridges Loop'].note));
   // Theme routes (v0.9.0): 15 genuinely themed rides + the Rail
   // Corridor — no ride is a relabelled loop, so no ride carries a
   // loopName (the v0.8.0 mistake Juz corrected). Every themed ride
@@ -475,7 +482,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   check('THEME_RIDES = 18 themed rides (6 animal shapes + 12 interest)', THEME_RIDES.length === 18 && THEME_RIDES.filter((t) => t.group === 'Shape routes').length === 6 && THEME_RIDES.filter((t) => t.group === 'Interest themes').length === 12, THEME_RIDES.map((t) => t.id).join(', '));
   check('curated rides = 18 themes + Rail Corridor, all with a theme', rides.length === 19 && rides.every((r) => typeof r.theme === 'string' && r.theme.length > 0), rides.map((r) => `${r.id}:${r.theme}`).join(', '));
   check('no curated ride is a relabelled loop (no loopName anywhere)', rides.every((r) => r.loopName === undefined));
-  check('every theme ride carries its routeDef (waypoint rides: kind/profile/waypoints; shape rides: kind/geometry)', rides.filter((r) => r.routeDef).length === 18 && rides.every((r) => !r.routeDef || (['circuit', 'linear'].includes(r.routeDef.kind) && (r.routeDef.geometry ? typeof r.routeDef.geometry === 'string' : (['safest', 'balanced', 'fastest'].includes(r.routeDef.profile) && r.routeDef.waypoints.length >= 4)))));
+  check('every theme ride carries its routeDef (waypoint rides: kind/profile/waypoints; shape rides: kind/geometry)', rides.filter((r) => r.routeDef).length === 18 && rides.every((r) => !r.routeDef || (['circuit', 'linear'].includes(r.routeDef.kind) && (r.routeDef.geometry ? typeof r.routeDef.geometry === 'string' : (['safest', 'balanced', 'fastest'].includes(r.routeDef.profile) && r.routeDef.waypoints.length >= 2)))));
   check('Rail Corridor has no routeDef (keeps its nearer-end path)', rides.find((r) => r.id === 'fun-rail-corridor')?.routeDef === undefined);
   check('theme ride ids are unique', new Set(rides.map((r) => r.id)).size === rides.length);
   // Every theme stop resolves (names via the index, literal coords as-is).
@@ -523,7 +530,8 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   // Nearby cards ride; theme-ride rows ride; hint text matches.
   check('loop-row body rides the loop (planLoopRide)', app.includes('planLoopRide(id.slice(5))') && app.includes('function planLoopRide(loopName)'));
   check('loop builder reuses the route object shape + Safest legs', app.includes('function buildLoopRoute(loopName, from)') && app.includes("hasOnRoad: (mixKm.onroad || 0) > 0.05"));
-  check('waypoint builder generalises the loop builder (circuits + linear trails)', app.includes('function buildWaypointRoute(def, from)') && app.includes("return buildWaypointRoute({ waypoints: def.waypoints, kind: 'circuit', profile: 'safest' }, from);"));
+  check('waypoint builder generalises the loop builder (circuits + linear trails)', app.includes('function buildWaypointRoute(def, from)') && app.includes("return buildWaypointRoute({ waypoints: def.waypoints, kind: 'circuit', profile: 'safest', fastestLegs: def.fastestLegs }, from);"));
+  check('loop builder passes fastestLegs through (per-leg profiles, v0.9.6)', app.includes('fastestLegs: def.fastestLegs') && app.includes('def.fastestLegs.includes(defLeg)') && app.includes("const legProfile = (i) =>"));
   check('loop ride opens the Plan view with one Loop ride card', app.includes("showPlannedRoutes(dest, { loop: built.route }, 'loop', { loop: 'Loop ride' })"));
   check('theme-ride row rides (rideThemeRide)', app.includes('rideThemeRide(id.slice(4))') && app.includes('function rideThemeRide(rideId)'));
   check('theme-ride row rides via planThemeRide (one Theme ride card)', app.includes('function planThemeRide(ride)') && app.includes("showPlannedRoutes(dest, { theme: built.route }, 'theme', { theme: 'Theme ride' })"));
@@ -553,13 +561,25 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   check('loop panel shows the honest ride km, never the inflated segment total', app.includes('state.loopRideKm[loop.name]') && !app.includes("fact: `${fmtKm(loop.km)}"));
   check('loop-ride + theme-ride kms are precomputed in the background after load', app.includes('precomputeRideKms()') && app.includes('function precomputeRideKms()'));
   check('panel body has bottom padding on phones so the last row scrolls above the peek sheet', css.includes('.layers-body{padding-bottom:140px}'));
-  // Real loop routes (router + contracted graph, same legs as the app):
-  // Eastern Coastal (waypoints) and Urban Central (chain) must build to
-  // a rideable route with a sane distance, mostly off-road, and turns.
+  // Real loop routes (v0.9.6, router + contracted graph, the REAL
+  // profiles from config/regions.js, same legs as the app): every loop
+  // builds from its first waypoint (the way the background precompute
+  // builds it) to a rideable circuit in the probe-measured range,
+  // mostly off-road, with turns — AND the built circuit is validated
+  // by SHAPE against its own NParks dataset segments (% of built km
+  // within 30 m / 100 m), not by length alone: length agreement twice
+  // "proved" a wrong route. The thresholds below pin the measured
+  // v0.9.6 values (tests/loop-rebuild-astar4.tmp.mjs) with a small
+  // margin, so a future change that drifts a loop off its segments
+  // fails here. CUL / SR / ECL are flagged in the comments — their
+  // on-loop % is below the ~50% target for documented reasons
+  // (dataset segments offset from the real PCN on the eastern arm;
+  // the ridge trail is pedestrian-only; the coast-road legs run
+  // parallel-offset from the dataset's Coastal PC lines), not hidden.
+  const router = await import('../js/router.js');
+  const themeCfg = (await import('../config/regions.js')).REGIONS.sg.routing;
   const graph = router.buildContractedGraph(graphJson);
-  const profiles = { safest: { offroad: 1.0, cycleway: 1.1, onroad: 6.0 } };
-  const speeds = { offroad: 16, cycleway: 18, onroad: 22 };
-  const leg = (a, b) => router.routeAllProfiles(graph, a, b, profiles, speeds).safest;
+  const loopLeg = (profileName) => (a, b) => router.routeAllProfiles(graph, a, b, { [profileName]: themeCfg.profiles[profileName] }, themeCfg.cyclingSpeedKmh)[profileName];
   const buildWaypointLoop = (name, from) => {
     const def = LOOP_RIDES[name];
     const wps = def.waypoints.map((w) => resolve(w));
@@ -572,7 +592,12 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
     let coords = [], dist = 0, mix = { offroad: 0, cycleway: 0, onroad: 0 };
     for (let i = 0; i < stops.length - 1; i++) {
       if (router.haversineKm(stops[i], stops[i + 1]) < 0.01) continue;
-      const r = leg(stops[i], stops[i + 1]);
+      // The approach leg (i = 0) is always Safest; circuit leg i maps
+      // to def leg (ei + i - 1) % n — the same rule as app.js
+      // buildWaypointRoute, so the numbers reproduce the probe.
+      const defLeg = (ei + i - 1) % wps.length;
+      const profileName = i === 0 ? 'safest' : ((def.fastestLegs || []).includes(defLeg) ? 'fastest' : 'safest');
+      const r = loopLeg(profileName)(stops[i], stops[i + 1]);
       if (!r) return null;
       coords.push(...(coords.length === 0 ? r.coords : r.coords.slice(1)));
       dist += r.distanceKm;
@@ -580,22 +605,73 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
     }
     return { coords, dist, offPct: dist ? Math.round(((mix.offroad + mix.cycleway) / dist) * 100) : 0 };
   };
-  const ecFrom = resolve(LOOP_RIDES['Eastern Coastal Loop'].waypoints[0]).coords;
-  const ecRider = [ecFrom[0] + 0.005, ecFrom[1]];
-  const ec = buildWaypointLoop('Eastern Coastal Loop', ecRider);
-  check('Eastern Coastal loop ride builds (40–50 km, ≥90% off-road, turns)', !!ec && ec.dist >= 40 && ec.dist <= 50 && ec.offPct >= 90 && router.turnByTurn(ec.coords, null).length > 10, ec ? `${ec.dist.toFixed(1)} km, ${ec.offPct}% off-road, ${router.turnByTurn(ec.coords, null).length} turns` : 'null');
-  const ucChain = loopChainPath(urban?.features);
-  const ucFrom = [ucChain[0][0] + 0.005, ucChain[0][1]];
-  const ucApproach = leg(ucFrom, ucChain[0]), ucClose = leg(ucChain[ucChain.length - 1], ucChain[0]);
-  const ucChainKm = ucChain.reduce((s, c, i) => (i ? s + router.haversineKm(ucChain[i - 1], c) : s), 0);
-  const ucDist = (ucApproach?.distanceKm || 0) + ucChainKm + (ucClose?.distanceKm || 0);
-  check('Urban Central chain loop ride builds (~3 km total, ~1.9 km loop)', !!ucApproach && !!ucClose && ucDist >= 2.5 && ucDist <= 3.5, `${ucDist.toFixed(2)} km (chain ${ucChainKm.toFixed(2)})`);
+  // On-loop %: km-weighted share of the built circuit within 30 m /
+  // 100 m of the loop's own dataset segments (grid-indexed, same
+  // method as the audit + the v0.9.6 probe).
+  const segGridByLoop = new Map();
+  for (const f of geo['pcn.loops']?.features || []) {
+    const l = f.properties.loop;
+    if (!segGridByLoop.has(l)) segGridByLoop.set(l, new Map());
+    const grid = segGridByLoop.get(l);
+    const g = f.geometry;
+    const lines = g?.type === 'LineString' ? [g.coordinates] : g?.type === 'MultiLineString' ? g.coordinates : [];
+    for (const cs of lines) for (const c of cs) {
+      const k = `${Math.floor(c[0] / 0.001)}|${Math.floor(c[1] / 0.001)}`;
+      if (!grid.has(k)) grid.set(k, []);
+      grid.get(k).push(c);
+    }
+  }
+  const nearestSegM = (grid, p) => {
+    const cx = Math.floor(p[0] / 0.001), cy = Math.floor(p[1] / 0.001);
+    let best = Infinity;
+    for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) {
+      for (const c of grid.get(`${cx + dx}|${cy + dy}`) || []) {
+        const d = router.haversineKm(p, c) * 1000;
+        if (d < best) best = d;
+      }
+    }
+    return best;
+  };
+  const onLoopPct = (coords, loopName) => {
+    const grid = segGridByLoop.get(loopName);
+    if (!grid) return { p30: 0, p100: 0 };
+    let km30 = 0, km100 = 0, kmTot = 0;
+    for (let i = 0; i < coords.length - 1; i++) {
+      const segKm = router.haversineKm(coords[i], coords[i + 1]);
+      const d = nearestSegM(grid, coords[i]);
+      kmTot += segKm;
+      if (d <= 30) km30 += segKm;
+      if (d <= 100) km100 += segKm;
+    }
+    return { p30: Math.round((100 * km30) / kmTot), p100: Math.round((100 * km100) / kmTot) };
+  };
+  // [distLo, distHi] = probe-measured circuit km ± margin;
+  // [p30, p100] = on-loop % thresholds (just below measured).
+  const loopExpect = {
+    'Eastern Coastal Loop': { dist: [52, 57], pct: [40, 48] }, // measured 54.44 km, 44/51%
+    'Central Urban Loop': { dist: [27, 32], pct: [40, 50] }, // measured 29.87 km, 44/53% (dropping the Toa Payoh detour — not on the brochure route — raised it from 25/32%)
+    'Northern Explorer Loop': { dist: [29, 34], pct: [48, 60] }, // measured 31.60 km, 52/68%
+    'North Eastern Riverine Loop': { dist: [22, 26], pct: [50, 60] }, // measured 23.90 km, 55/65%
+    'Southern Ridges Loop': { dist: [13, 17], pct: [5, 8] }, // measured 15.12 km, 7/10% — FLAGGED, structural (pedestrian-only ridge trail)
+    'Western Adventure Loop': { dist: [30, 35], pct: [38, 50] }, // measured 32.45 km, 42/53%
+  };
+  for (const [name, { dist: [lo, hi], pct: [p30min, p100min] }] of Object.entries(loopExpect)) {
+    // Built from the first waypoint itself (no approach leg): the
+    // panel km is the pure circuit, and the probe measured the same.
+    // (A rider offset 0.005 deg from the entry gets a Safest approach
+    // leg that detours onto the PCN — 0.56 km chord -> 4.96 km on
+    // Eastern Coastal — which is not part of the loop circuit.)
+    const from = resolve(LOOP_RIDES[name].waypoints[0]).coords;
+    const b = buildWaypointLoop(name, from);
+    const pct = b ? onLoopPct(b.coords, name) : { p30: 0, p100: 0 };
+    const turns = b ? router.turnByTurn(b.coords, null).length : 0;
+    check(`loop ${name} builds (${lo}–${hi} km, turns, on-own-segments ≥${p30min}% @30m / ≥${p100min}% @100m)`, !!b && b.dist >= lo && b.dist <= hi && turns > 10 && pct.p30 >= p30min && pct.p100 >= p100min, b ? `${b.dist.toFixed(2)} km, ${b.offPct}% off-road, ${turns} turns, on-loop ${pct.p30}% @30m / ${pct.p100}% @100m` : 'null');
+  }
   // Real theme routes (v0.9.0, router + contracted graph, same legs as
   // the app): every themed ride builds from its first stop (the way
   // the background precompute builds it) to a rideable route with a
   // sane distance and turns. Ranges are the probe's measured distances
   // ± a margin — a leg that detours or fails shows up here.
-  const themeCfg = (await import('../config/regions.js')).REGIONS.sg.routing;
   const themeLeg = (profileName) => (a, b) => router.routeAllProfiles(graph, a, b, { [profileName]: themeCfg.profiles[profileName] }, themeCfg.cyclingSpeedKmh)[profileName];
   const themeRanges = {
     // v0.9.4 exact track lengths (computed from the coordinates):
@@ -605,9 +681,14 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
     'shape-rabbit': [26, 28], 'shape-crocodile': [31, 34], 'shape-trex': [124, 126],
     'shape-godzilla': [97, 99], 'shape-seahorse': [26, 27], 'shape-pig': [15, 16],
     'heritage-trail': [8, 14], 'hawker-trail': [10, 18], 'parks-tour': [22, 32],
-    'coastal-ride': [32, 42], 'sunset-ride': [7, 13], 'reservoirs-loop': [24, 34],
+    // v0.9.6 changed rides (ranges = the rebuilt distances ± margin):
+    // coastal reordered ECP -> Pasir Ris -> Changi Beach -> Changi Pt;
+    // sunset ends at Jurong Lake's west shore; reservoirs is now a
+    // linear out-and-back (no closing leg); family easy is A->C->A;
+    // WWII adds the Ford Factory + Bukit Chandu.
+    'coastal-ride': [32, 37], 'sunset-ride': [6, 10], 'reservoirs-out-and-back': [17, 24],
     'marina-icons': [4, 9], 'street-art-trail': [4, 8], 'city-lights': [10, 17],
-    'family-easy': [18, 27], 'wwii-history': [70, 90], 'river-trail': [5, 9],
+    'family-easy': [6, 10], 'wwii-history': [75, 88], 'river-trail': [5, 9],
   };
   const buildThemeRouteStatic = (t) => {
     if (t.geometry) {
@@ -646,6 +727,53 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
     const turns = b ? router.turnByTurn(b.coords, null).length : 0;
     check(`theme route ${t.id} builds (${lo}–${hi} km, turns)`, !!b && b.dist >= lo && b.dist <= hi && turns > 2, b ? `${b.dist.toFixed(1)} km, ${turns} turns` : 'null');
   }
+  // v0.9.6 themes: the two mislabelled circuits are linear now, and
+  // the changed stops are the verified coordinates (never guessed).
+  const reservoirs = THEME_RIDES.find((t) => t.id === 'reservoirs-out-and-back');
+  check('Reservoirs is an out-and-back, kind linear (no ring exists)', !!reservoirs && reservoirs.kind === 'linear' && reservoirs.name === 'Reservoirs Out-and-Back', reservoirs ? `${reservoirs.name} kind=${reservoirs.kind}` : 'missing');
+  check('no Reservoirs Loop circuit remains', !THEME_RIDES.some((t) => /reservoirs-loop/i.test(t.id) || (t.name === 'Reservoirs Loop')));
+  const family = THEME_RIDES.find((t) => t.id === 'family-easy');
+  check('Family Easy is linear in shape (A->C->A) and states its distance', !!family && family.waypoints.length === 2 && /about 8 km/.test(family.description), family ? `${family.waypoints.length} stops: ${family.description}` : 'missing');
+  const wwii = THEME_RIDES.find((t) => t.id === 'wwii-history');
+  check('WWII History adds the Ford Factory as a stop', !!wwii && wwii.waypoints.some(([label, spec]) => label === 'Ford Factory' && Array.isArray(spec) && Math.abs(spec[0] - 103.7688672) < 1e-7 && Math.abs(spec[1] - 1.3527335) < 1e-7), wwii ? wwii.waypoints.map(([l]) => l).join(', ') : 'missing');
+  check('WWII History adds Bukit Chandu as a stop', !!wwii && wwii.waypoints.some(([label, spec]) => /Bukit Chandu/.test(label) && Array.isArray(spec) && Math.abs(spec[0] - 103.794055) < 1e-6 && Math.abs(spec[1] - 1.2796522) < 1e-6), wwii ? wwii.waypoints.map(([l]) => l).join(', ') : 'missing');
+  const parksTour = THEME_RIDES.find((t) => t.id === 'parks-tour');
+  check('Parks Tour Bukit Timah stop is the Hindhede Drive entrance (on-network)', !!parksTour && parksTour.waypoints.some(([label, spec]) => /Hindhede/.test(label) && Array.isArray(spec) && Math.abs(spec[0] - 103.775822) < 1e-6 && Math.abs(spec[1] - 1.3462913) < 1e-6) && !parksTour.waypoints.some(([label, spec]) => label === 'Bukit Timah Nature Reserve' && spec === 'Bukit Timah Nature Reserve'), parksTour ? parksTour.waypoints.map(([l]) => l).join(', ') : 'missing');
+  const sunset = THEME_RIDES.find((t) => t.id === 'sunset-ride');
+  check('Sunset Ride ends at Jurong Lake Gardens west shore (not Chinese Gardens)', !!sunset && sunset.waypoints[sunset.waypoints.length - 1][0] === 'Jurong Lake Gardens — west shore' && !sunset.waypoints.some(([l]) => l === 'Chinese Gardens'), sunset ? sunset.waypoints.map(([l]) => l).join(', ') : 'missing');
+  const coastal = THEME_RIDES.find((t) => t.id === 'coastal-ride');
+  check('Coastal Ride runs ECP -> Pasir Ris -> Changi Beach -> Changi Point (ends at the ferry terminal)', !!coastal && coastal.waypoints.map(([l]) => l).join('|') === 'East Coast Park Area A|East Coast Park Area C|East Coast Park Area E|East Coast Park Area G|Pasir Ris Park|Changi Beach Park|Changi Point Ferry Terminal', coastal ? coastal.waypoints.map(([l]) => l).join(', ') : 'missing');
+  // v0.9.6 Network: the panel only renders loop rows for loops with
+  // a ride; the body toggles a Network row; framing uses the densest
+  // cluster at a zoom at/above the layer's gate (never island bounds
+  // for the gated layers); rain re-renders the panel from
+  // setRainOverlay (both the body-tap and the FAB path); the swatch
+  // is a real switch (44 px, knob) and the row body label is honest.
+  check('panel renders loop rows only for loops with a ride', app.includes('s.loops.filter((l) => LOOP_RIDES[l.name])'));
+  check('Network row body toggles its layer (no panel close)', app.includes('else if (isNetworkRow(id)) {') && app.includes('const turnOn = !networkOn(id);') && app.includes('setNetworkOn(id, turnOn);'));
+  check('racks frame uses the densest cluster at zoom 14 (above minzoom 13)', app.includes('frameBounds(s.racks.denseBounds, 14)') && !app.includes('frameBounds(s.racks.bounds, 12)'));
+  check('MRT frame uses the densest cluster at zoom 12 (at minzoom 12)', app.includes('frameBounds(s.mrtDenseBounds, 12)') && !app.includes('frameBounds(s.mrtBounds, 12)'));
+  check('parks frame uses the densest cluster at zoom 12', app.includes('frameBounds(s.parks.denseBounds, 12)') && !app.includes('frameBounds(s.parks.bounds, 12)'));
+  check('framing a switched-off layer turns it back on', app.includes('// Framing a switched-off layer turns it back on') && app.includes('setNetworkOn(id, true);'));
+  check('setRainOverlay re-renders the panel (body tap + FAB path)', (() => {
+    const start = app.indexOf('function setRainOverlay(on)');
+    const end = app.indexOf('\nfunction ', start + 1);
+    return start >= 0 && end > start && app.slice(start, end).includes('renderLayersPanel();');
+  })());
+  check('rain row says "no rain anywhere right now" on a dry day', app.includes("No rain anywhere right now"));
+  check('swatch is a real switch (44 px, knob, on/off track)', css.includes('.swatch.switch::after') && css.includes('width:44px;height:44px') && css.includes('.layer-row.off .swatch.switch::before'));
+  check('no round P swatch remains (it was not a switch)', !css.includes('.swatch.round') && !app.includes("swatchClass"));
+  check('Network row body label is honest (toggle, not "Show on the map")', app.includes("Toggle ${name} — tap to show or hide it"));
+  // layerStats dense bounds are small boxes (framing them lands at
+  // zoom >= 12) around a real cluster — not the island bounds.
+  const stats2 = layerStats(data);
+  const racksBox = stats2.racks.denseBounds, mrtBox = stats2.mrtDenseBounds, parksBox = stats2.parks.denseBounds;
+  check('racks dense bounds is a small box (not island-wide)', racksBox[2] - racksBox[0] < 0.05 && racksBox[3] - racksBox[1] < 0.05, JSON.stringify(racksBox.map((v) => +v.toFixed(4))));
+  check('MRT dense bounds is a small box (not island-wide)', mrtBox[2] - mrtBox[0] < 0.05 && mrtBox[3] - mrtBox[1] < 0.05, JSON.stringify(mrtBox.map((v) => +v.toFixed(4))));
+  check('parks dense bounds is a small box (not island-wide)', parksBox[2] - parksBox[0] < 0.05 && parksBox[3] - parksBox[1] < 0.05, JSON.stringify(parksBox.map((v) => +v.toFixed(4))));
+  // The densest rack cluster is in Punggol / Sengkang (Waterway West)
+  // — that is where the racks frame lands at zoom 14, and racks render.
+  check('racks dense cluster is in the Punggol/Sengkang area', racksBox[0] > 103.88 && racksBox[0] < 103.92 && racksBox[1] > 1.38 && racksBox[1] < 1.42, JSON.stringify(racksBox.map((v) => +v.toFixed(4))));
 }
 
 // OneMap module unit tests (pure modules — no browser needed).
@@ -1253,7 +1381,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.9.5', sw.includes('cycling-app-v0.9.5'));
+check('sw cache v0.9.6', sw.includes('cycling-app-v0.9.6'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);

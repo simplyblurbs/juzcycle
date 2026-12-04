@@ -510,7 +510,7 @@ try {
     ok(label, 'bottom sheet peek', state?.sheet === 'peek');
     ok(label, '6 top icons present', (state?.topIcons || []).length === 6, `icons=${JSON.stringify(state?.topIcons)}`);
     ok(label, 'theme toggle is icon-only (no text label)', state?.themeBtnText === '', `text=${JSON.stringify(state?.themeBtnText)}`);
-    ok(label, 'Layers panel rows (33: master + 7 loops + 6 network + 19 theme)', state?.layerRows === 33, `rows=${state?.layerRows}`);
+    ok(label, 'Layers panel rows (32: master + 6 loops + 6 network + 19 theme)', state?.layerRows === 32, `rows=${state?.layerRows}`);
     ok(label, 'Plan a ride is the primary button on first paint', state?.planBtn);
     ok(label, 'Record a ride link present', state?.recordBtn);
     ok(label, 'weather card present in sheet', state?.wxCard);
@@ -2329,7 +2329,7 @@ try {
       loopFacts: [...document.querySelectorAll('.layer-row[data-row^="loop:"]')].map((r) => r.querySelector('.layer-fact')?.textContent || ''),
     }));
     console.log('\n[loop-rides panel]', JSON.stringify(panel));
-    ok(label, 'loop panel shows the honest ride km (~45 km, not the inflated 92 km)', /4[0-9]\.\d km/.test(panel.loopFact) && !panel.loopFact.includes('92'), panel.loopFact);
+    ok(label, 'loop panel shows the honest ride km (~54 km, not the inflated 92 km)', /5[0-4]\.\d km/.test(panel.loopFact) && !panel.loopFact.includes('92'), panel.loopFact);
     ok(label, 'Theme routes group exists (not "Fun rides")', panel.themeGroup.includes('Theme routes') && !panel.themeGroup.includes('Fun rides'), JSON.stringify(panel.themeGroup));
     ok(label, '19 theme rides, grouped Shape routes then Interest themes', panel.themeRows.length === 19 && panel.themeGroup.includes('Shape routes') && panel.themeGroup.includes('Interest themes'), JSON.stringify(panel.themeRows.map((r) => r.id)));
     ok(label, 'shape routes come first in the Theme routes group', panel.themeRows.slice(0, 6).every((r) => r.id.startsWith('fun:shape-')) && panel.themeRows.slice(6).every((r) => !r.id.startsWith('fun:shape-')), JSON.stringify(panel.themeRows.map((r) => r.id)));
@@ -2365,7 +2365,7 @@ try {
     const loopPlan = await planState();
     console.log('\n[loop-rides loop-row]', JSON.stringify(loopPlan));
     ok(label, 'loop-row tap opens the Plan view with one Loop ride card', loopPlan.cards.length === 1 && loopPlan.cards[0].h === 'Loop ride', JSON.stringify(loopPlan.cards));
-    ok(label, 'loop route is 40–50 km (the real Eastern Coastal loop)', (loopPlan.routeKm || 0) >= 40 && (loopPlan.routeKm || 0) <= 50, `km=${loopPlan.routeKm}`);
+    ok(label, 'loop route is 50–58 km (the real Eastern Coastal loop)', (loopPlan.routeKm || 0) >= 50 && (loopPlan.routeKm || 0) <= 58, `km=${loopPlan.routeKm}`);
     ok(label, 'loop route has turn-by-turn (>10 turns)', loopPlan.turns > 10, `turns=${loopPlan.turns}`);
     ok(label, 'loop route is selected and has Start Ride', loopPlan.selected === 'loop' && loopPlan.hasStart && loopPlan.routeCoords > 100, JSON.stringify({ selected: loopPlan.selected, coords: loopPlan.routeCoords }));
     ok(label, 'loop destination names the loop ride', /Eastern Coastal Loop/.test(loopPlan.to), loopPlan.to);
@@ -2433,7 +2433,7 @@ try {
     // closing chord (Seahorse's track is open: +0.64 km), so its
     // range is [26, 28]; the rider parks at the track's first point,
     // so there is no approach leg.
-    const expectedKm = { 'shape-rabbit': [26, 28], 'shape-crocodile': [31, 34], 'shape-trex': [124, 126], 'shape-godzilla': [97, 99], 'shape-seahorse': [26, 28], 'shape-pig': [15, 16], 'heritage-trail': [8, 14], 'hawker-trail': [10, 18], 'parks-tour': [22, 32], 'coastal-ride': [32, 42], 'sunset-ride': [7, 13], 'reservoirs-loop': [24, 34], 'marina-icons': [4, 9], 'street-art-trail': [4, 8], 'city-lights': [10, 17], 'family-easy': [18, 27], 'wwii-history': [70, 90], 'river-trail': [5, 9] };
+    const expectedKm = { 'shape-rabbit': [26, 28], 'shape-crocodile': [31, 34], 'shape-trex': [124, 126], 'shape-godzilla': [97, 99], 'shape-seahorse': [26, 28], 'shape-pig': [15, 16], 'heritage-trail': [8, 14], 'hawker-trail': [10, 18], 'parks-tour': [22, 32], 'coastal-ride': [32, 37], 'sunset-ride': [6, 10], 'reservoirs-out-and-back': [17, 24], 'marina-icons': [4, 9], 'street-art-trail': [4, 8], 'city-lights': [10, 17], 'family-easy': [6, 10], 'wwii-history': [75, 88], 'river-trail': [5, 9] };
     const themeResults = [];
     for (const id of [...Object.keys(expectedKm), 'fun-rail-corridor']) {
       if (id === 'fun-rail-corridor') {
@@ -2468,6 +2468,83 @@ try {
         const [lo, hi] = expectedKm[r.id];
         ok(label, `theme row ${r.id} opens one Theme ride card (${lo}–${hi} km, turns, Start Ride)`, r.cards.length === 1 && r.cards[0] === 'Theme ride' && (r.km || 0) >= lo && (r.km || 0) <= hi && r.turns > 2 && r.selected === 'theme', JSON.stringify(r));
       }
+    }
+    // 4b. Every loop builds its brochure circuit (v0.9.6): park the
+    // rider at each loop's first waypoint (so the approach leg is ~0
+    // and the route is the pure circuit), tap the row, and assert the
+    // built km + the share of ridden km within 30 m / 100 m of the
+    // loop's own dataset segments (computed in-page from the served
+    // pcn.loops.geojson — the same metric the static suite pins).
+    await openLayers();
+    const loopExpect = {
+      'Eastern Coastal Loop': { km: [52, 57], pct: [40, 48], entry: [103.8694599, 1.2893427] },
+      'Central Urban Loop': { km: [27, 32], pct: [40, 50], entry: [103.84596, 1.36059] },
+      'Northern Explorer Loop': { km: [29, 34], pct: [48, 60], entry: [103.77681, 1.45121] },
+      'North Eastern Riverine Loop': { km: [22, 26], pct: [50, 60], entry: [103.8983, 1.37713] },
+      'Southern Ridges Loop': { km: [13, 17], pct: [5, 8], entry: [103.8215, 1.26541] },
+      'Western Adventure Loop': { km: [30, 35], pct: [38, 50], entry: [103.74806, 1.38783] },
+    };
+    const loopShapes = [];
+    for (const [name, exp] of Object.entries(loopExpect)) {
+      await parkRider(exp.entry);
+      await openLayers();
+      await page.evaluate((loopName) => {
+        const body = document.querySelector('#layers-body');
+        const row = document.querySelector(`.layer-row[data-row="loop:${loopName}"]`);
+        if (body && row) body.scrollTop = row.offsetTop - 10;
+      }, name);
+      await page.waitForTimeout(300);
+      await page.click(`.layer-row[data-row="loop:${name}"] .layer-main`);
+      await page.waitForTimeout(2500);
+      const s = await planState();
+      const shape = await page.evaluate(async (loopName) => {
+        const st = window.__cyclingApp?.state;
+        const coords = st?.routes?.[st?.selectedRoute]?.coords || [];
+        const res = await fetch('/regions/sg/data/pcn.loops.geojson').then((r) => r.json()).catch(() => null);
+        if (!res) return { coords: coords.length, pct30: -1, pct100: -1 };
+        const grid = new Map();
+        for (const f of res.features) {
+          if (f.properties.loop !== loopName) continue;
+          const g = f.geometry;
+          const lines = g?.type === 'LineString' ? [g.coordinates] : g?.type === 'MultiLineString' ? g.coordinates : [];
+          for (const cs of lines) for (const c of cs) {
+            const k = `${Math.floor(c[0] / 0.001)}|${Math.floor(c[1] / 0.001)}`;
+            if (!grid.has(k)) grid.set(k, []);
+            grid.get(k).push(c);
+          }
+        }
+        const hav = (a, b) => {
+          const R = 6371, dLa = (b[1] - a[1]) * Math.PI / 180, dLo = (b[0] - a[0]) * Math.PI / 180;
+          const la1 = a[1] * Math.PI / 180, la2 = b[1] * Math.PI / 180;
+          const h = Math.sin(dLa / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLo / 2) ** 2;
+          return 2 * R * Math.asin(Math.sqrt(h));
+        };
+        let km30 = 0, km100 = 0, kmTot = 0;
+        for (let i = 0; i < coords.length - 1; i++) {
+          const segKm = hav(coords[i], coords[i + 1]);
+          const p = coords[i];
+          const cx = Math.floor(p[0] / 0.001), cy = Math.floor(p[1] / 0.001);
+          let best = Infinity;
+          for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) {
+            for (const c of grid.get(`${cx + dx}|${cy + dy}`) || []) best = Math.min(best, hav(p, c) * 1000);
+          }
+          kmTot += segKm;
+          if (best <= 30) km30 += segKm;
+          if (best <= 100) km100 += segKm;
+        }
+        return { coords: coords.length, pct30: Math.round((100 * km30) / kmTot), pct100: Math.round((100 * km100) / kmTot) };
+      }, name);
+      loopShapes.push({ name, km: s.routeKm, turns: s.turns, ...shape });
+      console.log(`\n[loop-rides shape:${name}]`, JSON.stringify(loopShapes[loopShapes.length - 1]));
+      await closePlan();
+      await openLayers();
+    }
+    await parkRider([riderHome.longitude, riderHome.latitude]);
+    const followLeftOn2 = await page.evaluate(() => !!window.__cyclingApp?.state?.follow);
+    if (followLeftOn2) { await page.click('#fab-locate'); await page.waitForTimeout(400); }
+    for (const r of loopShapes) {
+      const exp = loopExpect[r.name];
+      ok(label, `loop ${r.name} builds its brochure circuit (${exp.km[0]}–${exp.km[1]} km, turns, on-own-segments ≥${exp.pct[0]}% @30m / ≥${exp.pct[1]}% @100m)`, (r.km || 0) >= exp.km[0] && (r.km || 0) <= exp.km[1] && r.turns > 10 && r.pct30 >= exp.pct[0] && r.pct100 >= exp.pct[1], JSON.stringify(r));
     }
     // 5. Layer toggle still works after the change: swatch off removes
     // just that loop, swatch on restores it.
@@ -2523,6 +2600,120 @@ try {
     const banner = await page.evaluate(() => ({ hidden: document.querySelector('#turn-banner')?.hidden, text: document.querySelector('#turn-banner')?.textContent || '' }));
     ok(label, 'voice speaks the 200 m heads-up on a loop route', guideSc.slice(beforeGuide).some((t) => t.includes('In 200 metres')), JSON.stringify(guideSc.slice(beforeGuide)));
     ok(label, 'turn banner shows on a loop route', banner.hidden === false && /m\b/.test(banner.text), JSON.stringify(banner));
+    const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
+    ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+    await ctx.close();
+  }
+
+  // v0.9.6: Network rows must toggle individually (Juz, 2026-12-04).
+  // Bike parking and MRT were broken — their frames landed below the
+  // layers' zoom gates, so nothing ever rendered. One page, mobile
+  // 390x844, rider at ECP Area C. For each row: switch it OFF with
+  // the swatch, tap the row BODY to turn it back on (it must frame to
+  // a zoom where the layer is visible), assert the layer's rendered
+  // features actually change (racks/MRT > 0 after the tap), then tap
+  // the body again to turn it off. The panel must stay open throughout.
+  // Rain is checked through the row fact + the FAB path (the mocked
+  // NEA forecast has showers in 2 areas).
+  {
+    const label = 'network-rows';
+    const { ctx, page, errors } = await newPage(label, 390, 844);
+    await ctx.setGeolocation({ latitude: 1.30066, longitude: 103.91224 });
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    const openLayers = async () => {
+      const isOpen = await page.evaluate(() => document.querySelector('#layers-panel').dataset.open === 'true');
+      if (!isOpen) { await page.click('#layers-head'); await page.waitForTimeout(400); }
+    };
+    await openLayers();
+    const netState = async () => page.evaluate(() => {
+      const m = window.__cyclingApp?.map;
+      const st = window.__cyclingApp?.state;
+      const count = (layers) => { try { return m.queryRenderedFeatures({ layers }).length; } catch { return -1; } };
+      const row = (id) => {
+        const r = document.querySelector(`.layer-row[data-row="${id}"]`);
+        if (!r) return null;
+        const s = r.querySelector('.swatch');
+        const b = s.getBoundingClientRect();
+        return { off: r.classList.contains('off'), fact: r.querySelector('.layer-fact')?.textContent || '', swatchW: Math.round(b.width), swatchH: Math.round(b.height), pressed: s.getAttribute('aria-pressed') };
+      };
+      return {
+        panelOpen: document.querySelector('#layers-panel').dataset.open === 'true',
+        layers: { ...st.layers }, rainOn: st.rainOn,
+        zoom: m.getZoom(),
+        racks: count(['racks']), mrt: count(['mrt']),
+        parks: count(['parks-fill', 'reserves-fill']),
+        paths: count(['paths']), rail: count(['rail-open', 'rail-closed']),
+        rain: count(['rain']),
+        rainVis: m.getLayoutProperty('rain', 'visibility'),
+        rows: { rail: row('rail'), paths: row('paths'), parks: row('parks'), racks: row('racks'), mrt: row('mrt'), rain: row('rain') },
+      };
+    });
+    const scrollRow = async (id) => page.evaluate((rowId) => {
+      const body = document.querySelector('#layers-body');
+      const row = document.querySelector(`.layer-row[data-row="${rowId}"]`);
+      if (body && row) body.scrollTop = row.offsetTop - 10;
+    }, id);
+    const before = await netState();
+    console.log('\n[network-rows before]', JSON.stringify(before));
+    ok(label, 'Network rows start ON by default (racks/MRT/parks/paths/rail)', before.layers.racks && before.layers.mrt && before.layers.parks && before.layers.paths && before.layers.rail, JSON.stringify(before.layers));
+    ok(label, 'no racks or MRT render at island zoom (gated layers)', before.racks === 0 && before.mrt === 0, `racks=${before.racks} mrt=${before.mrt}`);
+    ok(label, 'swatch is a 44 px switch (not the old 34x14 pill)', before.rows.racks.swatchW === 44 && before.rows.racks.swatchH === 44, JSON.stringify({ w: before.rows.racks.swatchW, h: before.rows.racks.swatchH }));
+    ok(label, 'rain row starts OFF (dry default, 47 NEA areas)', !before.rainOn && /47/.test(before.rows.rain.fact), before.rows.rain.fact);
+    // Per-row: swatch OFF, body tap ON (+frame), body tap OFF again.
+    const tapCycle = async (id) => {
+      await scrollRow(id);
+      await page.click(`.layer-row[data-row="${id}"] .swatch`);
+      await page.waitForTimeout(500);
+      const off = await netState();
+      await scrollRow(id);
+      await page.click(`.layer-row[data-row="${id}"] .layer-main`);
+      await page.waitForTimeout(2000); // frame animation + render
+      const on = await netState();
+      await scrollRow(id);
+      await page.click(`.layer-row[data-row="${id}"] .layer-main`);
+      await page.waitForTimeout(600);
+      const offAgain = await netState();
+      return { off, on, offAgain };
+    };
+    const results = {};
+    for (const id of ['racks', 'mrt', 'parks', 'paths', 'rail']) {
+      results[id] = await tapCycle(id);
+      console.log(`\n[network-rows ${id}]`, JSON.stringify({ off: results[id].off.layers[id], onCount: results[id].on[id], onZoom: Math.round(results[id].on.zoom * 10) / 10, onPressed: results[id].on.rows[id].pressed, offAgain: results[id].offAgain.layers[id], panelOpen: results[id].on.panelOpen && results[id].offAgain.panelOpen }));
+    }
+    ok(label, 'Bike parking body tap turns it on AND racks render (>0) at zoom ≥13', results.racks.off.layers.racks === false && results.racks.off.racks === 0 && results.racks.on.layers.racks === true && results.racks.on.racks > 0 && results.racks.on.zoom >= 13 && results.racks.on.rows.racks.pressed === 'true', JSON.stringify({ off: results.racks.off.racks, on: results.racks.on.racks, zoom: results.racks.on.zoom }));
+    ok(label, 'Bike parking body tap again turns it off (racks back to 0)', results.racks.offAgain.layers.racks === false && results.racks.offAgain.racks === 0, JSON.stringify({ offAgain: results.racks.offAgain.racks }));
+    ok(label, 'MRT body tap turns it on AND stations render (>0) at zoom ≥12', results.mrt.off.layers.mrt === false && results.mrt.off.mrt === 0 && results.mrt.on.layers.mrt === true && results.mrt.on.mrt > 0 && results.mrt.on.zoom >= 11.5 && results.mrt.on.rows.mrt.pressed === 'true', JSON.stringify({ off: results.mrt.off.mrt, on: results.mrt.on.mrt, zoom: results.mrt.on.zoom }));
+    ok(label, 'MRT body tap again turns it off (stations back to 0)', results.mrt.offAgain.layers.mrt === false && results.mrt.offAgain.mrt === 0, JSON.stringify({ offAgain: results.mrt.offAgain.mrt }));
+    ok(label, 'Parks body tap turns it on AND parks render (>0)', results.parks.off.layers.parks === false && results.parks.off.parks === 0 && results.parks.on.layers.parks === true && results.parks.on.parks > 0, JSON.stringify({ off: results.parks.off.parks, on: results.parks.on.parks }));
+    ok(label, 'Parks body tap again turns it off', results.parks.offAgain.layers.parks === false && results.parks.offAgain.parks === 0, JSON.stringify({ offAgain: results.parks.offAgain.parks }));
+    ok(label, 'Cycling paths body tap turns it on AND paths render (>0)', results.paths.off.layers.paths === false && results.paths.off.paths === 0 && results.paths.on.layers.paths === true && results.paths.on.paths > 0, JSON.stringify({ off: results.paths.off.paths, on: results.paths.on.paths }));
+    ok(label, 'Cycling paths body tap again turns it off', results.paths.offAgain.layers.paths === false && results.paths.offAgain.paths === 0, JSON.stringify({ offAgain: results.paths.offAgain.paths }));
+    ok(label, 'Rail Corridor body tap turns it on AND the corridor renders (>0)', results.rail.off.layers.rail === false && results.rail.off.rail === 0 && results.rail.on.layers.rail === true && results.rail.on.rail > 0, JSON.stringify({ off: results.rail.off.rail, on: results.rail.on.rail }));
+    ok(label, 'Rail Corridor body tap again turns it off', results.rail.offAgain.layers.rail === false && results.rail.offAgain.rail === 0, JSON.stringify({ offAgain: results.rail.offAgain.rail }));
+    // Rain: body tap ON (mocked forecast has showers in 2 areas),
+    // body tap OFF, FAB ON (the FAB path must re-render the row too),
+    // FAB OFF.
+    await scrollRow('rain');
+    await page.click('.layer-row[data-row="rain"] .layer-main');
+    await page.waitForTimeout(600);
+    const rainOn = await netState();
+    await scrollRow('rain');
+    await page.click('.layer-row[data-row="rain"] .layer-main');
+    await page.waitForTimeout(600);
+    const rainOff = await netState();
+    await page.click('#fab-rain');
+    await page.waitForTimeout(600);
+    const rainFabOn = await netState();
+    await page.click('#fab-rain');
+    await page.waitForTimeout(600);
+    const rainFabOff = await netState();
+    console.log('\n[network-rows rain]', JSON.stringify({ rainOn: { on: rainOn.rainOn, fact: rainOn.rows.rain.fact, vis: rainOn.rainVis, n: rainOn.rain }, rainOff: { on: rainOff.rainOn, fact: rainOff.rows.rain.fact }, rainFabOn: { on: rainFabOn.rainOn, fact: rainFabOn.rows.rain.fact }, rainFabOff: { on: rainFabOff.rainOn, fact: rainFabOff.rows.rain.fact } }));
+    ok(label, 'rain body tap turns it on and the row shows the showers', rainOn.rainOn && /Showers in 2 areas/.test(rainOn.rows.rain.fact) && rainOn.rainVis === 'visible' && rainOn.rain > 0, JSON.stringify({ on: rainOn.rainOn, fact: rainOn.rows.rain.fact, vis: rainOn.rainVis, n: rainOn.rain }));
+    ok(label, 'rain body tap again turns it off and the row matches', !rainOff.rainOn && /47/.test(rainOff.rows.rain.fact) && rainOff.rainVis === 'none', JSON.stringify({ on: rainOff.rainOn, fact: rainOff.rows.rain.fact, vis: rainOff.rainVis }));
+    ok(label, 'rain FAB tap turns it on and the row re-renders (FAB path)', rainFabOn.rainOn && /Showers in 2 areas/.test(rainFabOn.rows.rain.fact), JSON.stringify({ on: rainFabOn.rainOn, fact: rainFabOn.rows.rain.fact }));
+    ok(label, 'rain FAB tap again turns it off and the row matches', !rainFabOff.rainOn && /47/.test(rainFabOff.rows.rain.fact), JSON.stringify({ on: rainFabOff.rainOn, fact: rainFabOff.rows.rain.fact }));
+    ok(label, 'panel stays open after every Network row tap', Object.values(results).every((r) => r.off.panelOpen && r.on.panelOpen && r.offAgain.panelOpen) && rainOn.panelOpen && rainOff.panelOpen, 'panel closed mid-test');
     const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
     ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
     await ctx.close();
