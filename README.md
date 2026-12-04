@@ -140,6 +140,56 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
 
+## v0.9.7 release notes
+
+- **Northern Explorer now rides the full brochure loop.** The
+  v0.9.6 rebuild missed Central Catchment PC entirely (1,591 m away)
+  — brochure segment 10, a south spur off the Mandai Rd junction.
+  v0.9.7 adds it as an out-and-back (junction → spur end → junction,
+  1.22 km each way, 100% within 30 m of the dataset line), so the loop
+  is now 37.42 km (56% of ridden km within 30 m of its own dataset
+  segments, 71% within 100 m). The closure is corrected too: the full
+  loop closes Ulu Sembawang → Woodlands (SLE) → Ave 12 → Ave 7 →
+  Admiralty West. Marsiling PC is segment 17 of the 11 km short loop,
+  not the full loop's closure.
+- **Coastal Ride retrace, disclosed honestly.** The final leg
+  (Changi Beach → Changi Point Ferry Terminal, 3.69 km) retraces the
+  previous leg by 3.65 km — Changi Beach Park sits east of the
+  terminal, so the last leg runs back along the coast road it came in
+  on. No clean re-route exists: the park's mapped extent is entirely
+  east of the terminal, and the only non-retracing approach is a long
+  inland detour off the coast via Tanah Merah Coast Rd. The ride keeps
+  the brochure order, and the panel and code now state the 3.65 km
+  retrace plainly instead of claiming no doubling back.
+- **Figures corrected.** Central Urban Loop is 44/53% on its own
+  segments (the code comment said ~25/32%). The WWII History detour
+  for adding the Ford Factory and Bukit Chandu is ~3.4 km, not ~2 km
+  (82.31 km vs 78.90 km). The 8 segments of the removed seventh loop
+  are Adam PC segments, not Fort Canning. The unverifiable Western
+  Adventure leg-label total figure is dropped (the
+  extension alone still rides 21.3 km). The approach-leg detour is now
+  stated precisely: a rider 0.56 km from the Eastern Coastal entry
+  gets a 4.96 km Safest approach (measured), while the
+  Safest-vs-Fastest excess at realistic rider positions maxes at
+  1.63 km.
+- **Voice, simplified (Juz).** The Test Voice button and the voice
+  status line are removed from the route-results view — the toggle
+  reads just "Voice guidance on" / "Voice guidance off", and the
+  loading / failed detail lives in the Start Ride gate, where it
+  blocks a ride. Turning voice off now speaks "Voice guidance off."
+  through the real voice path: synchronously in the tap, held if Piper
+  is still loading, never the built-in voice on iOS.
+- **One-at-a-time loop display (Juz).** Selecting a loop — its text,
+  its frame button, or its swatch — shows only that loop's segments;
+  the others go off. Tapping the same loop again turns it off, so the
+  map is never a pile of six loops. The All Paths master switch is
+  exempt and still turns everything on at once.
+- **Network rows: cross-row isolation pinned.** A harness check now
+  asserts that tapping one Network row changes only that row. The
+  v0.9.6 live check that saw the Cycling paths toggle flip was a tap
+  mis-target after a re-render, not a state bug — the code touches
+  only the tapped row, and the harness now proves it on every run.
+
 ## v0.9.6 release notes
 
 - **Loops rebuilt from the NParks brochures.** Juz asked us to check
@@ -159,14 +209,13 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
   uses the roads below the ridge; the panel says so), Western
   Adventure 32.45 km (42/53%). The seventh loop (Fort Canning, ~1.9
   km) is removed entirely — too short to be useful, and NParks does
-  not publish it — though its 8 segments stay drawn under All Paths.
+  not publish it — though its 8 Adam PC segments stay drawn under All Paths.
   Honest limits: the dataset's loop segments are disconnected
   fragments, not rings, so pure segment-following routing was proven
   unworkable (it produced 95 km detours) and the rebuild uses dense
   anchors + A* legs instead; the brochure's "20 km" for Western
   Adventure cannot be the ridden full-loop distance (the extension
-  alone rides 21.3 km; the brochure map's own leg labels sum to 41.3
-  km), so the ride ships at 32.45 km and says so.
+  alone rides 21.3 km), so the ride ships at 32.45 km and says so.
 - **Network rows now actually toggle.** Tapping a row's body turns
   that layer on and frames it where its content is visible, tapping
   again turns it off; the swatch is a real 44 px switch with a
