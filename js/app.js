@@ -6,7 +6,7 @@
 // live/cached labels), js/gpx.js (GPX export), js/voice.js (spoken
 // turn-by-turn via the phone's built-in speech).
 import { getRegion } from '../config/regions.js';
-import { loadRegionData, searchIndex, layerStats, curatedRoutes, lineLengthKm, boundsOf, LOOP_RIDES, loopChainPath } from '../regions/sg/index.js';
+import { loadRegionData, searchIndex, layerStats, curatedRoutes, lineLengthKm, boundsOf, LOOP_RIDES } from '../regions/sg/index.js';
 import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm, turnByTurn, nearestPointOnRoute, buildNodeGrid, verbatimMixKm } from './router.js';
 import { getWeather, weatherPillText, rainAlertForRoute, uvWord, pm25Word, severityOf, SEVERITY_LABEL, cachedLabel } from './weather.js';
 import { trackToGpx, download } from './gpx.js';
@@ -22,7 +22,7 @@ const region = getRegion('sg');
 // version string in the UI again (v0.9.0 shipped displaying v0.8.0
 // while the code was v0.9.0; Juz caught it). A static check pins this
 // to the service-worker cache version.
-const APP_VERSION = '0.9.5';
+const APP_VERSION = '0.9.6';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -409,6 +409,10 @@ function setRainOverlay(on) {
   state.layers.rain = on;
   applyLayers();
   updateRainCaption();
+  // v0.9.6: the panel row must always show the true rain state — the
+  // old code never re-rendered here, so a body tap or the rain FAB
+  // turned the overlay on while the row still read OFF.
+  renderLayersPanel();
 }
 function updateRainCaption() {
   const cap = $('#rain-caption');
@@ -501,15 +505,21 @@ function initLayersPanel() {
   $('#layers-head').addEventListener('click', () => setLayersOpen($('#layers-panel').dataset.open !== 'true'));
   renderLayersPanel();
 }
-function layerRowHtml({ id, swatch, swatchClass, name, fact, desc, badge, on, frameLabel, mainLabel, action }) {
+function layerRowHtml({ id, swatch, name, fact, desc, badge, on, frameLabel, mainLabel, action }) {
   // v0.9.2: theme rows are actions ("tap to ride"), not layer toggles —
   // they must never render dimmed. `action` rows never get the 'off'
   // class (the v0.9.0 bug: every theme row was dimmed unless it was
   // the one highlighted, so all 15 looked disabled); the highlighted
   // one gets 'selected' — a distinct background, never dimmed others.
+  // v0.9.6: toggle rows get a real switch swatch (44 px touch target,
+  // a knob that slides + a filled-vs-outline track, not just row
+  // dimming); action rows keep a plain colour pill (no knob — a theme
+  // row is not a switch, its swatch previews the ride).
   const cls = action ? (on ? ' selected' : '') : (on ? '' : ' off');
+  const swatchCls = action ? 'swatch' : 'swatch switch';
+  const swatchLabel = action ? `Preview ${name}` : `Toggle ${name}`;
   return `<div class="layer-row${cls}" data-row="${esc(id)}">
-    <button class="swatch${swatchClass ? ` ${swatchClass}` : ''}" style="--swatch:${esc(swatch)}" aria-pressed="${on}" aria-label="Toggle ${esc(name)}">${swatchClass === 'round' ? 'P' : ''}</button>
+    <button class="${swatchCls}" style="--swatch:${esc(swatch)}" aria-pressed="${on}" aria-label="${esc(swatchLabel)}"></button>
     <button class="layer-main" aria-label="${esc(mainLabel || `Show ${name} on the map`)}">
       <span class="layer-name">${esc(name)}${badge ? `<span class="pill">${esc(badge)}</span>` : ''}</span>
       <span class="layer-fact">${esc(fact)}</span>
@@ -533,9 +543,18 @@ function renderLayersPanel() {
     badge: allPathsOn ? 'ON' : 'OFF', on: allPathsOn,
   }));
   rows.push('<div class="layers-group">Park Connector loops</div>');
-  for (const loop of s.loops) {
+  // v0.9.6: only loops with a ride get a row. The seventh loop
+  // (Fort Canning, ~1.9 km) was removed 2026-12-04 at Juz's direction
+  // — too short to be useful, and NParks does not publish it. Its
+  // segments stay drawn under All Paths, but there is no ride and no
+  // row for it.
+  // (Southern Ridges: the ridge trail is pedestrian-only) replaces
+  // the auto "Via ..." text so the row never implies the ride is on
+  // the trail itself.
+  for (const loop of s.loops.filter((l) => LOOP_RIDES[l.name])) {
     const on = state.layers.loops[loop.name] !== false;
-    const via = loop.features[0]?.properties.park ? `Via ${loop.features[0].properties.park}` : 'Part of the Park Connector Network';
+    const def = LOOP_RIDES[loop.name];
+    const via = def.note || (loop.features[0]?.properties.park ? `Via ${loop.features[0].properties.park}` : 'Part of the Park Connector Network');
     // v0.8.0: the fact shows the honest loop-ride distance once the
     // background precompute has cached it. Before that it shows only
     // the segment count — loop.km sums duplicate segments (Eastern
@@ -548,12 +567,25 @@ function renderLayersPanel() {
     }));
   }
   rows.push('<div class="layers-divider"></div><div class="layers-group">Network</div>');
-  rows.push(layerRowHtml({ id: 'rail', swatch: railColor(), name: 'Rail Corridor', fact: `${fmtKm(s.rail.km)} · all open`, desc: 'The old railway line, end to end.', badge: 'ROUTE', on: state.layers.rail }));
-  rows.push(layerRowHtml({ id: 'paths', swatch: sageColor(), name: 'Cycling paths', fact: `${fmtKm(s.pathsKm)} · LTA network`, desc: 'LTA cycling paths across the island.', badge: 'ROUTE', on: state.layers.paths }));
-  rows.push(layerRowHtml({ id: 'parks', swatch: '#2e7d32', name: 'Parks & reserves', fact: `${s.parks.count} parks · ${s.parks.reserves} reserves · ${Math.round(s.parks.ha).toLocaleString()} ha`, desc: 'Green space to ride through or to.', badge: 'POI', on: state.layers.parks }));
-  rows.push(layerRowHtml({ id: 'racks', swatch: '#0b6e4f', swatchClass: 'round', name: 'Bike parking', fact: `${s.racks.count} racks · ${s.racks.spaces.toLocaleString()} spaces · ${s.racks.sheltered} sheltered`, desc: 'Tap a rack for spaces and shelter.', badge: 'POI', on: state.layers.racks }));
-  rows.push(layerRowHtml({ id: 'mrt', swatch: '#c62828', name: 'MRT stations', fact: `${s.mrtCount} stations`, desc: 'Ride to the station, park, and hop on.', badge: 'POI', on: state.layers.mrt }));
-  rows.push(layerRowHtml({ id: 'rain', swatch: '#0072B2', name: 'Rain zones', fact: `${s.zonesCount} NEA forecast areas`, desc: 'Shade the areas with rain in the 2-hour forecast.', badge: 'POI', on: state.layers.rain }));
+  // v0.9.6: a Network row's body TOGGLES its layer (first tap: turn on
+  // + frame to a zoom where the content is actually visible; second
+  // tap: turn it off) — the old body only framed to island-wide
+  // bounds at zoom ~9, which showed nothing for the gated layers,
+  // and the label "Show X on the map" was a lie. The mainLabel now
+  // says what the body does.
+  const networkLabel = (name) => `Toggle ${name} — tap to show or hide it`;
+  rows.push(layerRowHtml({ id: 'rail', swatch: railColor(), name: 'Rail Corridor', fact: `${fmtKm(s.rail.km)} · all open`, desc: 'The old railway line, end to end.', badge: 'ROUTE', on: state.layers.rail, mainLabel: networkLabel('Rail Corridor') }));
+  rows.push(layerRowHtml({ id: 'paths', swatch: sageColor(), name: 'Cycling paths', fact: `${fmtKm(s.pathsKm)} · LTA network`, desc: 'LTA cycling paths across the island.', badge: 'ROUTE', on: state.layers.paths, mainLabel: networkLabel('Cycling paths') }));
+  rows.push(layerRowHtml({ id: 'parks', swatch: '#2e7d32', name: 'Parks & reserves', fact: `${s.parks.count} parks · ${s.parks.reserves} reserves · ${Math.round(s.parks.ha).toLocaleString()} ha`, desc: 'Green space to ride through or to.', badge: 'POI', on: state.layers.parks, mainLabel: networkLabel('Parks & reserves') }));
+  rows.push(layerRowHtml({ id: 'racks', swatch: '#0b6e4f', name: 'Bike parking', fact: `${s.racks.count} racks · ${s.racks.spaces.toLocaleString()} spaces · ${s.racks.sheltered} sheltered`, desc: 'Tap a rack for spaces and shelter.', badge: 'POI', on: state.layers.racks, mainLabel: networkLabel('Bike parking') }));
+  rows.push(layerRowHtml({ id: 'mrt', swatch: '#c62828', name: 'MRT stations', fact: `${s.mrtCount} stations`, desc: 'Ride to the station, park, and hop on.', badge: 'POI', on: state.layers.mrt, mainLabel: networkLabel('MRT stations') }));
+  // Rain fact is live (v0.9.6): on a dry day the row itself says
+  // "no rain anywhere right now" instead of only a toast saying so.
+  const wetAreas = Object.entries(state.weather?.rainSeverity || {}).filter(([, sev]) => sev > 0).length;
+  const rainFact = state.rainOn
+    ? (wetAreas ? `Showers in ${wetAreas} area${wetAreas > 1 ? 's' : ''}` : 'No rain anywhere right now')
+    : `${s.zonesCount} NEA forecast areas`;
+  rows.push(layerRowHtml({ id: 'rain', swatch: '#0072B2', name: 'Rain zones', fact: rainFact, desc: 'Shade the areas with rain in the 2-hour forecast.', badge: 'POI', on: state.rainOn, mainLabel: networkLabel('Rain zones') }));
   // v0.9.0: genuine theme routes, grouped — shape routes first, then
   // interest themes — so ~16 rows stay scannable. A ride's km starts
   // at 0 (filled by the background precompute); until then the fact
@@ -573,6 +605,34 @@ function renderLayersPanel() {
     }));
   }
   body.innerHTML = rows.join('');
+  // Network rows (v0.9.6): rail, paths, parks, racks, MRT, rain.
+  // Their body is a toggle, their swatch is a switch, their frame
+  // button frames — three distinct actions, not three ways to frame.
+  const NETWORK_IDS = ['rail', 'paths', 'parks', 'racks', 'mrt', 'rain'];
+  const isNetworkRow = (rowId) => NETWORK_IDS.includes(rowId);
+  const networkOn = (rowId) => rowId === 'rain' ? state.rainOn : !!state.layers[rowId];
+  const setNetworkOn = (rowId, on) => {
+    if (rowId === 'rain') setRainOverlay(on);
+    else { state.layers[rowId] = on; applyLayers(); }
+  };
+  // Frame a Network row to a zoom where its content is actually
+  // visible (v0.9.6): the old frame used the island-wide bounds,
+  // which fit at zoom ~9 — below the racks (minzoom 13) and MRT
+  // (minzoom 12) gates, so it showed nothing. Racks/MRT/parks frame
+  // to their densest cluster (layerStats denseBounds) at a zoom at or
+  // above their gate. Framing a switched-off layer turns it back on.
+  const frameNetworkRow = (rowId) => {
+    if (rowId === 'rail') { frameBounds(s.rail.bounds); }
+    else if (rowId === 'paths') { frameBounds(s.pathsBounds, 11); }
+    else if (rowId === 'parks') { frameBounds(s.parks.denseBounds, 12); }
+    else if (rowId === 'racks') { frameBounds(s.racks.denseBounds, 14); }
+    else if (rowId === 'mrt') { frameBounds(s.mrtDenseBounds, 12); }
+    else if (rowId === 'rain') {
+      // The overlay is already on (the caller turned it on) — framing
+      // rain just says what the map shows. Dry day: say so plainly.
+      toast(state.weather?.rain ? 'Rain zones on — coloured areas have showers' : 'Rain zones on — no showers right now');
+    }
+  };
   // Wire every row: swatch toggles, main + frame buttons frame the layer.
   body.querySelectorAll('.layer-row').forEach((row) => {
     const id = row.dataset.row;
@@ -594,8 +654,10 @@ function renderLayersPanel() {
         const rideId = id.slice(4);
         if (state.highlightedRide === rideId) { state.highlightedRide = null; setHighlight([]); }
         else showFunRide(rideId);
-      } else if (id === 'rain') {
-        setRainOverlay(!state.rainOn);
+      } else if (isNetworkRow(id)) {
+        // The swatch is a pure switch: flip the layer, no framing,
+        // no panel close — several rows can be toggled in a row.
+        setNetworkOn(id, !networkOn(id));
       } else {
         state.layers[id] = !state.layers[id];
         applyLayers();
@@ -607,23 +669,36 @@ function renderLayersPanel() {
       if (id === 'all-paths') { fitIsland(); }
       else if (id.startsWith('loop:')) {
         const loop = s.loops.find((l) => l.name === id.slice(5));
-        if (loop) { frameBounds(loop.bounds); setHighlight(loop.features); state.highlightedRide = null; }
+        // Framing a switched-off loop turns it back on (v0.9.6).
+        if (loop) { state.layers.loops[loop.name] = true; applyLayers(); frameBounds(loop.bounds); setHighlight(loop.features); state.highlightedRide = null; renderLayersPanel(); }
       } else if (id.startsWith('fun:')) {
         showFunRide(id.slice(4), true);
-      } else if (id === 'rail') { frameBounds(s.rail.bounds); }
-      else if (id === 'paths') { frameBounds(s.pathsBounds, 11); }
-      else if (id === 'parks') { frameBounds(s.parks.bounds, 12); }
-      else if (id === 'racks') { frameBounds(s.racks.bounds, 12); }
-      else if (id === 'mrt') { frameBounds(s.mrtBounds, 12); }
-      else if (id === 'rain') { setRainOverlay(true); toast('Rain zones on — shaded areas have rain in the 2-hour forecast'); }
+      } else if (isNetworkRow(id)) {
+        // Framing a switched-off layer turns it back on (v0.9.6).
+        setNetworkOn(id, true);
+        frameNetworkRow(id);
+        renderLayersPanel();
+      }
       if (window.innerWidth <= 560) setLayersOpen(false);
     };
     // v0.8.0: the row body RIDES a loop or a theme route (one tap) —
     // the swatch still toggles the layer (or previews a theme ride)
     // and the frame button still just frames the route on the map.
+    // v0.9.6: a Network row's body TOGGLES its layer instead — first
+    // tap turns it on and frames it where its content is visible,
+    // second tap turns it off. The body never closes the panel, so
+    // the state change is visible and the second tap is one tap away
+    // (the old body framed and closed the panel, so toggling a row
+    // meant reopening the panel every time).
     const rideIt = () => {
       if (id.startsWith('loop:')) planLoopRide(id.slice(5));
       else if (id.startsWith('fun:')) rideThemeRide(id.slice(4));
+      else if (isNetworkRow(id)) {
+        const turnOn = !networkOn(id);
+        setNetworkOn(id, turnOn);
+        if (turnOn) frameNetworkRow(id);
+        renderLayersPanel();
+      }
       else frameIt();
     };
     main.addEventListener('click', rideIt);
@@ -1018,10 +1093,28 @@ function loopMixPct(mixKm, total) {
 // the entry. A waypoint-aware reroute is a follow-up, not this release.
 function buildWaypointRoute(def, from) {
   if (!def || !state.graph) return null;
-  const profileName = def.profile || 'safest';
-  const profile = { [profileName]: region.routing.profiles[profileName] };
+  // v0.9.6: per-leg profiles. `def.profile` (or 'safest') is the
+  // default; `def.fastestLegs` lists the circuit/linear leg indices
+  // (by def waypoint index) that must use Fastest — Safest detours
+  // onto a nearby PCN even between close waypoints, so the legs whose
+  // brochure corridor is a road use Fastest (ECL leg 5 via Tanah
+  // Merah Coast Rd, NEL leg 4 via Mandai Rd — probed per leg).
+  // The approach leg (from the rider to the entry / first stop) is
+  // always the default profile. For a circuit the legs are rotated
+  // to the entry waypoint, so leg i maps to def leg
+  // (entryIdx + i - 1) % n; for a linear trail leg i maps to def leg
+  // i - 1.
+  const defaultProfile = def.profile || 'safest';
   const speeds = region.routing.cyclingSpeedKmh;
-  const leg = (a, b) => routeAllProfiles(state.graph, a, b, profile, speeds)[profileName];
+  const leg = (a, b, profileName) => {
+    const profile = { [profileName]: region.routing.profiles[profileName] };
+    return routeAllProfiles(state.graph, a, b, profile, speeds)[profileName];
+  };
+  const legProfile = (i) => {
+    if (!def.fastestLegs?.length) return defaultProfile;
+    const defLeg = def.kind === 'linear' ? i - 1 : (entryIdx + i - 1) % wps.length;
+    return def.fastestLegs.includes(defLeg) ? 'fastest' : defaultProfile;
+  };
   const mixKm = { offroad: 0, cycleway: 0, onroad: 0 };
   const addLeg = (r) => {
     for (const k of Object.keys(mixKm)) mixKm[k] += r.mixKm[k] || 0;
@@ -1033,7 +1126,7 @@ function buildWaypointRoute(def, from) {
     wps.push(r);
   }
   if (wps.length < 2) return null;
-  let stops, entry, destination;
+  let stops, entry, destination, entryIdx = 0;
   if (def.kind === 'linear') {
     // A trail starts at its first stop and ends at its last — the
     // rider approaches the first stop, then follows the stops in order.
@@ -1043,7 +1136,7 @@ function buildWaypointRoute(def, from) {
   } else {
     // A circuit joins at the waypoint nearest the rider, then rides
     // the circuit from there and closes back to that entry point.
-    let entryIdx = 0, entryD = Infinity;
+    let entryD = Infinity;
     wps.forEach((w, i) => { const d = haversineKm(from, w.coords); if (d < entryD) { entryD = d; entryIdx = i; } });
     const ordered = [];
     for (let k = 0; k < wps.length; k++) ordered.push(wps[(entryIdx + k) % wps.length]);
@@ -1054,7 +1147,7 @@ function buildWaypointRoute(def, from) {
   let coords = [], distKm = 0, timeMin = 0;
   for (let i = 0; i < stops.length - 1; i++) {
     if (haversineKm(stops[i], stops[i + 1]) < 0.01) continue; // same point (rider on the entry / first stop)
-    const r = leg(stops[i], stops[i + 1]);
+    const r = leg(stops[i], stops[i + 1], i === 0 ? defaultProfile : legProfile(i));
     if (!r) return null;
     coords.push(...(coords.length === 0 ? r.coords : r.coords.slice(1)));
     distKm += r.distanceKm; timeMin += r.timeMin;
@@ -1074,40 +1167,14 @@ function buildWaypointRoute(def, from) {
 // shape ({coords, distanceKm, mixPct, mixKm, timeMin, hasOnRoad}) so
 // startRide, the voice guide and reroute all work unchanged — the loop
 // ride is one route, not three profiles, and every leg is the Safest
-// profile (a loop is a PCN ride; on-road is only the approach/close
-// where the PCN does not reach). Null when a leg cannot be built.
+// profile except the legs the loop def marks fastest (v0.9.6: the
+// brochure corridor is a road there — see LOOP_RIDES). Null when a leg
+// cannot be built. (v0.9.6: the chain branch for the removed seventh
+// loop is gone with the loop itself — Juz had it removed.)
 function buildLoopRoute(loopName, from) {
   const def = LOOP_RIDES[loopName];
   if (!def || !state.graph) return null;
-  const safest = { safest: region.routing.profiles.safest };
-  const speeds = region.routing.cyclingSpeedKmh;
-  const leg = (a, b) => routeAllProfiles(state.graph, a, b, safest, speeds).safest;
-  const mixKm = { offroad: 0, cycleway: 0, onroad: 0 };
-  const addLeg = (r) => {
-    for (const k of Object.keys(mixKm)) mixKm[k] += r.mixKm[k] || 0;
-  };
-  // Chain loop (Urban Central): follow the loop's own path, close back
-  // with the router. The chain is PCN, so it counts as offroad.
-  if (def.chain) {
-    const loop = state.stats?.loops.find((l) => l.name === loopName);
-    const chain = loopChainPath(loop?.features);
-    if (!chain || chain.length < 2) return null;
-    const start = chain[0], end = chain[chain.length - 1];
-    const approach = leg(from, start), close = leg(end, start);
-    if (!approach || !close) return null;
-    let chainKm = 0;
-    for (let i = 0; i < chain.length - 1; i++) chainKm += haversineKm(chain[i], chain[i + 1]);
-    mixKm.offroad += chainKm;
-    addLeg(approach); addLeg(close);
-    const coords = [...approach.coords, ...chain.slice(1), ...close.coords.slice(1)];
-    const distKm = approach.distanceKm + chainKm + close.distanceKm;
-    const timeMin = approach.timeMin + close.timeMin + Math.max(1, Math.round((chainKm / 16) * 60));
-    return {
-      route: { coords, distanceKm: distKm, mixPct: loopMixPct(mixKm, distKm), mixKm, timeMin, hasOnRoad: (mixKm.onroad || 0) > 0.05 },
-      entry: { name: loopName, coords: start },
-    };
-  }
-  return buildWaypointRoute({ waypoints: def.waypoints, kind: 'circuit', profile: 'safest' }, from);
+  return buildWaypointRoute({ waypoints: def.waypoints, kind: 'circuit', profile: 'safest', fastestLegs: def.fastestLegs }, from);
 }
 
 // One tap on a loop row rides that loop (v0.8.0): build the loop route
@@ -1267,13 +1334,7 @@ function precomputeRideKms() {
     if (i >= loops.length) { setTimeout(stepThemes, 300); return; }
     const loop = loops[i++];
     const def = LOOP_RIDES[loop.name];
-    let fromCoords = null;
-    if (def.chain) {
-      const chain = loopChainPath(loop.features);
-      fromCoords = chain?.[0] || null;
-    } else {
-      fromCoords = resolveRideWaypoint(def.waypoints[0])?.coords || null;
-    }
+    const fromCoords = resolveRideWaypoint(def.waypoints[0])?.coords || null;
     if (fromCoords) {
       const built = buildLoopRoute(loop.name, fromCoords);
       if (built) {
