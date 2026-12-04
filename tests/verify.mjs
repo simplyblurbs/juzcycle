@@ -207,15 +207,15 @@ check('voice tries Piper first (natural voice, en_GB-alba-medium), falls back to
 // wrong-turn alert, vibrate, "Rerouting" and the reroute itself — the
 // browser harness's 8 reroute checks caught it, but the static suite
 // did not. Pin the literal so it can never slip through again.
-check('voice guide reports offRoute: true when the projection is beyond OFF_ROUTE_M', voice.includes('if (proj.offM > OFF_ROUTE_M) return { next: nextInfo(proj.alongKm), arrived, offRoute: true }'));
-check('off-route threshold is 45 m (v0.7.1: 80 m missed wrong turns onto nearby parallel streets)', voice.includes('OFF_ROUTE_M = 45'));
+check('voice guide reports offRoute: true when the projection is beyond OFF_ROUTE_M or the rider has stalled along-track (v0.9.5: one verdict for distance and direction)', voice.includes('const offRoute = proj.offM > OFF_ROUTE_M || dirOffRoute'));
+check('off-route threshold is 25 m (v0.9.5: was 45 — the dotted connector already drew at 25 m, so a rider 25–45 m off saw they were off the line but no alert and no reroute ever fired)', voice.includes('OFF_ROUTE_M = 25'));
 // v0.7.2: the hold is UNBOUNDED while Piper is still loading — the
 // v0.7.1 30 s bound expired on slow mobile downloads, so each held
 // prompt fell back to the silent built-in voice and was lost, and
 // each toggle re-enqueued with a fresh window (the toggle dance Juz
 // reported). There is no prompt-level timeout any more; a stalled
 // download is surfaced honestly at the LOAD level instead.
-check('voice holds prompts while Piper loads with NO expiry (no prompt-level timeout)', !voice.includes('PIPER_HOLD_MS') && voice.includes('waitForPiperReady()') && voice.includes("speakBuiltIn(item.text); continue;"));
+check('voice holds prompts while Piper loads with NO expiry (no prompt-level timeout)', !voice.includes('PIPER_HOLD_MS') && voice.includes('waitForPiperReady()') && voice.includes('const spoke = speakBuiltIn(item.text)'));
 check('voice stall guard lives at the load level (120 s of no progress surfaces honestly)', voice.includes('PIPER_STALL_MS = 120000') && voice.includes('piperStalled') && voice.includes('armStallWatchdog'));
 check('voice download starts on the first interaction anywhere, not only at idle (no toggle dance)', app.includes("addEventListener('pointerdown'") && app.includes('preloadPiperVoice()'));
 check('voice toggle says plainly when the download stalls (prompts still held)', app.includes('Voice download stalled'));
@@ -223,7 +223,7 @@ check('voice falls back at once only when Piper has definitively failed', voice.
 check('Start Ride confirmation is queued for Piper while it loads, not spoken via built-in in the tap', voice.includes("speak(confirmText, 'confirm:once')"));
 check('failed Piper load is not silently restarted (ensurePiperLoading never resets state)', voice.includes("if (voiceState.piper !== 'idle' || piperLoadPromise) return piperLoadPromise;"));
 check('voice reports real download progress for the toggle', voice.includes('piperProgress') && voice.includes('progress: ({ url, total, loaded })'));
-check('voice toggle says plainly when Piper failed (reload on Wi-Fi)', app.includes('Voice failed to load — reload on Wi-Fi'));
+check('voice toggle says plainly when Piper failed (retry below)', app.includes('Voice failed to load — retry below'));
 check('Piper preloads in the background at app idle, never at Start Ride', voice.includes('export function preloadPiperVoice()') && app.includes('requestIdleCallback') && app.includes('preloadPiperVoice()'));
 check('voice toggle honestly shows loading vs ready', app.includes('voice loading') && voice.includes('onVoiceStatusChange'));
 check('Piper prompts queue in order without overlap, stale prompts for a turn are dropped', voice.includes('piperQueue') && voice.includes('pumpPiperQueue') && voice.includes('promptGroup'));
@@ -232,6 +232,28 @@ check('first-prompt delay is measured cold vs warm (harness)', voice.includes('f
 check('import map pins the Piper library versions', read('index.html').includes('@jtsage/piper-tts-web@1.2.0') && read('index.html').includes('onnxruntime-web@1.22.0'));
 check('service worker caches the Piper engine files for offline use', read('sw.js').includes('cdn.jsdelivr.net'));
 check('voice module exposes its state for the harness', app.includes('voice: voiceState'));
+// Foolproof voice (v0.9.5, Juz 2026-12-04: "can u not find a way
+// foolproof way to resolve a simple setting?"). Every failure mode the
+// audit found was SILENT — the toggle said "on" while nothing was
+// heard. The app must never claim voice works without proof, never
+// route a prompt to speechSynthesis on iOS (proven silent on his
+// iPhone speaker), and never lose a prompt without counting it.
+check('voice detects iOS and never falls back to built-in speech there (dropped prompts are counted, not spoken into silence)', voice.includes('export function isIOS()') && voice.includes("if (isIOS()) { voiceState.missedPrompts++"));
+check('missed-prompt counter exists and shows on the ride HUD', voice.includes('missedPrompts') && app.includes('id="voice-missed"') && app.includes('prompt') && app.includes('missed — voice unavailable'));
+check('voice retry resets the failed load and is wired to the HUD note and the Test button', voice.includes('export function retryPiperLoad()') && app.includes('retryPiperLoad()'));
+check('Test voice button exists on the Plan screen and speaks a real turn prompt through the same path as ride prompts', app.includes('id="test-voice"') && voice.includes('export async function testVoice(') && voice.includes('export function speakWithResult(') && voice.includes('TEST_PROMPT') && voice.includes('In 200 metres, turn left onto Orchard Road'));
+check('heard is proven only by a finished Piper playback (the speechSynthesis heard probe is dead — it was a false positive)', !voice.includes('armHeardProbe') && voice.includes('if (ended && peak > 0.05)') && voice.includes('lastPiperEnded'));
+check('voice status states are enumerated (ready-proven vs ready-unproven) and shown on the Plan screen', voice.includes("'ready-proven'") && voice.includes("'ready-unproven'") && app.includes('id="voice-status"'));
+check('Start Ride gates on a voice verdict (loading: Start anyway vs Wait; failed: Retry vs Ride without voice)', app.includes('maybeStartRide') && app.includes("gate.id = 'voice-gate'") && app.includes('Ride without voice') && app.includes('Start anyway'));
+check('voice progress tracks the voice model with a phase label (the tiny .json must not masquerade as 100% of the download)', voice.includes('piperFileProgress') && voice.includes('piperPhase') && voice.includes("!url.endsWith('.json')"));
+check('slow-download detection with a throughput ETA (a trickle never trips the 120 s stall guard)', voice.includes('piperSlow') && voice.includes('piperEtaSec'));
+check('playback stall halts the queue and surfaces a tap-to-resume button', voice.includes('playbackStalled') && voice.includes('resumePiperPlayback') && app.includes('id="resume-voice"'));
+check('returning to the foreground resumes the Piper audio context', voice.includes('export async function resumePiperAudio()') && app.includes("addEventListener('visibilitychange'") && app.includes('resumePiperAudio()'));
+check('Plan screen shows the app version (stale service worker is diagnosable without digging)', app.includes('id="plan-version"') && app.includes('Cycling App v${APP_VERSION}'));
+check('off-route connector uses the same 25 m threshold as the guide and the tracker', app.includes('near.distM <= OFF_ROUTE_M'));
+check('direction-aware off-route detection tracks along-track stall (parallel street within 25 m still counts)', voice.includes('stallMovedM') && voice.includes('dirOffRoute') && voice.includes('STALL_MOVE_M = 30'));
+check('voice guide speaks an off-route warning on the second consecutive off-route fix', voice.includes('speak("You\'re off route"'));
+check('manual Re-route button in the ride HUD forces a re-plan from live GPS', app.includes('id="reroute-now"') && app.includes('doReroute(state.ride.lastPos)'));
 // Automatic rerouting (v0.3.0, Juz 2026-11-30): when the rider goes
 // off-route, warn at once (vibrate + banner), then after a sustained
 // excursion re-run the offline A* from live GPS to the same
@@ -240,7 +262,7 @@ check('voice module exposes its state for the harness', app.includes('voice: voi
 // destination, and a failed A* keeps the old route visible.
 const reroute = read('js/reroute.js');
 check('reroute module exists with sustained/cooldown/near-dest rules', reroute.includes('REROUTE_SUSTAIN_MS = 4000') && reroute.includes('REROUTE_COOLDOWN_MS = 30000') && reroute.includes('REROUTE_NEAR_DEST_M = 100'));
-check('reroute threshold matches voice off-route threshold (45 m)', reroute.includes('REROUTE_OFF_M = 45'));
+check('reroute threshold matches voice off-route threshold (25 m, v0.9.5: was 45)', reroute.includes('REROUTE_OFF_M = 25'));
 check('reroute choice is persisted, default on', reroute.includes("PREF_KEY = 'juzcycle-reroute'") && reroute.includes("getItem(PREF_KEY) !== 'off'"));
 check('reroute toggle in Plan view + ride HUD', app.includes('id="reroute-toggle"') && app.includes('id="reroute-toggle-ride"'));
 check('wrong-turn alert vibrates where supported', app.includes('navigator.vibrate(200)'));
@@ -378,7 +400,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.9.4', appVersion === '0.9.4', `appVersion=${appVersion}`);
+  check('displayed version is 0.9.5', appVersion === '0.9.5', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
@@ -925,6 +947,49 @@ const voiceMod = await import('../js/voice.js');
   delete globalThis.speechSynthesis;
   delete globalThis.SpeechSynthesisUtterance;
 }
+// Voice guide unit tests (v0.9.5, pure module — no browser needed).
+// A straight east-west route; 1° of latitude ≈ 110.5 km, so 0.00009°
+// ≈ 10 m. Piper has already failed in node by now and speechSynthesis
+// is deleted, so speak() drops prompts and counts them — the warning
+// is verified through the missed-prompt counter, which is the same
+// path the HUD shows.
+{
+  const route = [[103.8300, 1.3040], [103.8400, 1.3040]];
+  const mid = [103.8350, 1.3040];
+  const north = (m) => [mid[0], mid[1] + (m / 110540)];
+  const east = (m) => [mid[0] + (m / 111320), mid[1]];
+  // Crossing the route sideways in 10 m steps, never more than 20 m
+  // from the line: distance alone says "on route", but the rider
+  // moves 30 m with no along-track gain — the direction-aware
+  // detector must call it off-route, and the second consecutive
+  // off-route fix must speak the warning (counted, since no voice
+  // path exists in node).
+  const g = voiceMod.createVoiceGuide(route, []);
+  const missedBefore = voiceMod.voiceState.missedPrompts;
+  check('guide: on the route is on-route', g.update(mid).offRoute === false);
+  check('guide: 10 m off the line, still moving across, is on-route', g.update(north(10)).offRoute === false);
+  check('guide: 20 m off the line is still on-route by distance', g.update(north(20)).offRoute === false);
+  check('guide: 30 m across with no along-track gain is off-route (direction-aware)', g.update(north(10)).offRoute === true);
+  check('guide: second consecutive off-route fix speaks the warning (counted)', g.update(mid).offRoute === true && voiceMod.voiceState.missedPrompts === missedBefore + 1, `missed=${voiceMod.voiceState.missedPrompts} before=${missedBefore}`);
+  // Stopped at lights on the route: no movement, no along-track gain
+  // — must NOT fire (the window only fills when the rider moves).
+  const gStop = voiceMod.createVoiceGuide(route, []);
+  let stoppedOnRoute = true;
+  for (let i = 0; i < 5; i++) stoppedOnRoute = stoppedOnRoute && gStop.update(mid).offRoute === false;
+  check('guide: stopped on the route never trips the stall detector', stoppedOnRoute);
+  // Riding along the route: 10 m steps east, along-track advances —
+  // on-route throughout.
+  const gAlong = voiceMod.createVoiceGuide(route, []);
+  let alongOnRoute = true;
+  for (let i = 0; i <= 5; i++) alongOnRoute = alongOnRoute && gAlong.update(east(i * 10)).offRoute === false;
+  check('guide: riding along the route stays on-route', alongOnRoute);
+  // 30 m off by distance (the old 25–45 m dead zone): off-route at
+  // once, and the warning fires on the second fix.
+  const gFar = voiceMod.createVoiceGuide(route, []);
+  const missedBeforeFar = voiceMod.voiceState.missedPrompts;
+  check('guide: 30 m off the line is off-route (25 m threshold, not 45 m)', gFar.update(mid).offRoute === false && gFar.update(north(30)).offRoute === true);
+  check('guide: warning fires on the second 30 m fix', gFar.update(north(30)).offRoute === true && voiceMod.voiceState.missedPrompts === missedBeforeFar + 1, `missed=${voiceMod.voiceState.missedPrompts} before=${missedBeforeFar}`);
+}
 // Tracker unit tests (pure module, fake clock — no browser needed).
 const { createRerouteTracker } = await import('../js/reroute.js');
 {
@@ -1188,7 +1253,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.9.4', sw.includes('cycling-app-v0.9.4'));
+check('sw cache v0.9.5', sw.includes('cycling-app-v0.9.5'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);

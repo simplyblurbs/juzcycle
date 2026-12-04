@@ -321,6 +321,131 @@ async function piperRoutes(page, { onnxDelayMs = 0 } = {}) {
 
 const ok = (label, n, c, extra = '') => { console.log(c ? `PASS  [${label}] ${n}` : `FAIL  [${label}] ${n} ${extra}`); if (!c) fail++; };
 
+// v0.9.5: Start Ride gates on a voice verdict — clicking #start-ride
+// alone no longer starts the ride when Piper is loading or failed; a
+// gate appears and the rider picks. Every test that starts a ride must
+// go through this helper: it clicks #start-ride, then the gate button
+// (failed variant: "Ride without voice"; loading variant: "Start
+// anyway — voice joins when ready"), and returns which was clicked
+// ('without-voice' | 'anyway' | 'direct' when no gate appeared because
+// Piper was ready or voice was off). By default it waits for Piper to
+// settle first (failed/ready) so the gate is the failed variant in
+// non-mocked tests, where Piper fails fast in the sandbox; pass
+// { waitPiperSettled: false } for the piper-hold tests, which start
+// deliberately while loading.
+async function clickStartRide(page, { waitPiperSettled = true } = {}) {
+  if (waitPiperSettled) {
+    for (let i = 0; i < 30; i++) {
+      const piper = await page.evaluate(() => window.__cyclingApp?.voice?.piper);
+      if (piper === 'failed' || piper === 'ready' || piper === 'unsupported') break;
+      await page.waitForTimeout(500);
+    }
+  }
+  await page.click('#start-ride');
+  for (let i = 0; i < 10; i++) {
+    const gate = await page.evaluate(() => {
+      if (document.querySelector('#gate-ride-without-voice')) return 'without-voice';
+      if (document.querySelector('#gate-start-anyway')) return 'anyway';
+      return null;
+    });
+    if (gate) {
+      await page.click(gate === 'without-voice' ? '#gate-ride-without-voice' : '#gate-start-anyway');
+      return gate;
+    }
+    if (await page.evaluate(() => !!window.__cyclingApp?.state?.ride)) return 'direct';
+    await page.waitForTimeout(200);
+  }
+  return 'direct';
+}
+
+// v0.9.5: plan Orchard → East Coast Park and stop on the Plan screen
+// (no Start Ride) — the shared plan flow, factored out for tests that
+// need to read the Plan screen before starting.
+async function planOrchardToEcp(page) {
+  await page.click('#plan-ride-btn');
+  await page.waitForTimeout(600);
+  await page.fill('#plan-from', 'Orchard');
+  await page.waitForTimeout(600);
+  await page.click('#plan-from-sugg li');
+  await page.waitForTimeout(500);
+  await page.fill('#plan-to', 'East Coast Park');
+  await page.waitForTimeout(600);
+  await page.click('#plan-to-sugg li');
+  await page.waitForTimeout(500);
+  await page.click('#show-routes');
+  await page.waitForTimeout(3500);
+}
+
+// v0.9.5: point on the current ride's route a given distance before
+// the first turn with >= 500 m of route before it (same interpolation
+// as the piper-hold blocks — raw route coords are ~50 m apart).
+async function pointBeforeTurn(page, beforeKm) {
+  return page.evaluate((bk) => {
+    const st = window.__cyclingApp.state;
+    const route = st.routes[st.selectedRoute];
+    const guide = st.ride.voice;
+    const hav = (a, b) => {
+      const R = 6371, dLa = (b[1] - a[1]) * Math.PI / 180, dLo = (b[0] - a[0]) * Math.PI / 180;
+      const la1 = a[1] * Math.PI / 180, la2 = b[1] * Math.PI / 180;
+      const h = Math.sin(dLa / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLo / 2) ** 2;
+      return 2 * R * Math.asin(Math.sqrt(h));
+    };
+    const cum = [0];
+    for (let i = 1; i < route.coords.length; i++) cum.push(cum[i - 1] + hav(route.coords[i - 1], route.coords[i]));
+    const atKm = (km) => {
+      let i = 0;
+      while (i < cum.length - 1 && cum[i + 1] < km) i++;
+      const seg = Math.max(1e-9, cum[Math.min(i + 1, cum.length - 1)] - cum[i]);
+      const f = Math.max(0, Math.min(1, (km - cum[i]) / seg));
+      const a = route.coords[i], b = route.coords[Math.min(i + 1, route.coords.length - 1)];
+      return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+    };
+    const turns = guide.turns;
+    let j = turns.findIndex((t) => t.km > 0.5);
+    if (j < 0) j = 0;
+    return atKm(turns[j].km - bk);
+  }, beforeKm);
+}
+
+// v0.9.5: a point distM perpendicular to the route at 40% along it
+// (a parallel street), for the reroute tests.
+async function offRoutePoint(page, distM) {
+  return page.evaluate((d) => {
+    const st = window.__cyclingApp.state;
+    const route = st.routes[st.selectedRoute];
+    const i = Math.floor(route.coords.length * 0.4);
+    const mid = route.coords[i];
+    const prev = route.coords[Math.max(0, i - 1)];
+    const next = route.coords[Math.min(route.coords.length - 1, i + 1)];
+    const kx = 111320 * Math.cos((mid[1] * Math.PI) / 180), ky = 110540;
+    let dx = (next[0] - prev[0]) * kx, dy = (next[1] - prev[1]) * ky;
+    const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
+    const px = -dy, py = dx;
+    return [mid[0] + (px * d) / kx, mid[1] + (py * d) / ky];
+  }, distM);
+}
+
+// v0.9.5: points crossing the route sideways in 10 m steps from -20 m
+// to +20 m, never more than 20 m from the line — for the
+// direction-aware off-route test.
+async function crossRoutePoints(page) {
+  return page.evaluate(() => {
+    const st = window.__cyclingApp.state;
+    const route = st.routes[st.selectedRoute];
+    const i = Math.floor(route.coords.length * 0.4);
+    const mid = route.coords[i];
+    const prev = route.coords[Math.max(0, i - 1)];
+    const next = route.coords[Math.min(route.coords.length - 1, i + 1)];
+    const kx = 111320 * Math.cos((mid[1] * Math.PI) / 180), ky = 110540;
+    let dx = (next[0] - prev[0]) * kx, dy = (next[1] - prev[1]) * ky;
+    const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
+    const px = -dy, py = dx;
+    const pts = [];
+    for (let m = -20; m <= 20; m += 10) pts.push([mid[0] + (px * m) / kx, mid[1] + (py * m) / ky]);
+    return pts;
+  });
+}
+
 try {
   for (const [label, w, h] of [['mobile', 390, 844], ['desktop', 1280, 800]]) {
     const { ctx, page, errors } = await newPage(label, w, h);
@@ -617,7 +742,7 @@ try {
     const beforeStart = (await speechCalls()).length;
     const beforeStartUtt = (await speechUtterances()).length;
     const destName = await page.evaluate(() => window.__cyclingApp.state.destination?.name);
-    await page.click('#start-ride');
+    await clickStartRide(page);
     const syncStart = await speechCalls();
     ok(label, 'Start Ride issues prime + confirmation synchronously in the tap (v0.6.4: no timer)', syncStart.length === beforeStart + 2 && syncStart[syncStart.length - 2] === 'Voice guidance on' && syncStart[syncStart.length - 1] === `Voice guidance on. Riding to ${destName}.`, JSON.stringify(syncStart.slice(beforeStart)));
     await page.waitForTimeout(1500);
@@ -1038,7 +1163,7 @@ try {
       await page.waitForTimeout(500);
       await page.click('#show-routes');
       await page.waitForTimeout(3500);
-      await page.click('#start-ride');
+      await clickStartRide(page);
       await page.waitForTimeout(1500);
       const riding = await page.evaluate(() => !!window.__cyclingApp.state.ride);
       await page.evaluate(() => { window.__swFake.setController({}); window.__swFake.triggerUpdate(); });
@@ -1144,20 +1269,9 @@ try {
 
   // Shared Plan-flow helper: pick an explicit start and destination,
   // show routes, start the ride.
-  const planRideAndStart = async (page) => {
-    await page.click('#plan-ride-btn');
-    await page.waitForTimeout(600);
-    await page.fill('#plan-from', 'Orchard');
-    await page.waitForTimeout(600);
-    await page.click('#plan-from-sugg li');
-    await page.waitForTimeout(500);
-    await page.fill('#plan-to', 'East Coast Park');
-    await page.waitForTimeout(600);
-    await page.click('#plan-to-sugg li');
-    await page.waitForTimeout(500);
-    await page.click('#show-routes');
-    await page.waitForTimeout(3500);
-    await page.click('#start-ride');
+  const planRideAndStart = async (page, opts) => {
+    await planOrchardToEcp(page);
+    await clickStartRide(page, opts);
     await page.waitForTimeout(2500);
   };
 
@@ -1179,7 +1293,7 @@ try {
     await page.waitForTimeout(500);
     await page.click('#show-routes');
     await page.waitForTimeout(3500);
-    await page.click('#start-ride');
+    await clickStartRide(page);
     await page.waitForTimeout(2500);
     const denied = await page.evaluate(() => ({
       gpsState: document.querySelector('#gps-state')?.textContent || '',
@@ -1430,7 +1544,7 @@ try {
       await page.waitForTimeout(500);
       await page.click('#show-routes');
       await page.waitForTimeout(3500);
-      await page.click('#start-ride');
+      await clickStartRide(page, { waitPiperSettled: false });
       await page.waitForTimeout(1000);
       const held = await page.evaluate(() => ({
         builtIn: window.__speechCalls.slice(),
@@ -1533,7 +1647,7 @@ try {
       await page.click('#show-routes');
       await page.waitForTimeout(3500);
       const rideStartAt = Date.now();
-      await page.click('#start-ride');
+      await clickStartRide(page, { waitPiperSettled: false });
       // Turn prompt from a GPS fix while still loading (150 m before
       // a turn, same move as the piper-hold block): it must be held
       // for Piper too, not lost to built-in.
@@ -1596,6 +1710,11 @@ try {
       ok(label, 'held prompts never fall back to built-in while loading (90 s stall)', !anyBuiltIn, JSON.stringify(samples.map((s) => [s.t, s.builtIn])));
       ok(label, 'hold outlasts the old 30 s bound (still loading at 35 s+)', pastBoundLoading, JSON.stringify(samples.map((s) => [s.t, s.piper])));
       ok(label, 'toggle keeps showing loading while Piper downloads', loadingToggle, JSON.stringify(samples.map((s) => [s.t, s.toggle])));
+      // v0.9.5: with no progress event for 45+ s the download is slow
+      // in effect (the voice model fetch has not produced a byte yet)
+      // — the toggle must say so, not keep showing a bare loading %.
+      const slowShown = samples.some((s) => s.t >= 50 && /slowly/i.test(s.toggle));
+      ok(label, 'toggle says the download is slow after 45 s with no progress', slowShown, JSON.stringify(samples.map((s) => [s.t, s.toggle])));
       ok(label, 'held confirmation + turn prompt speak via Piper once ready, no further tap', st.piper === 'ready' && st.n >= 2 && (st.peak || 0) > 0.05, JSON.stringify(st));
       console.log(`[${label}] ready at ~${readyAt}s, first speech at ~${spokenAt}s after Start Ride (5 s poll granularity); first held prompt delay ${st.firstDelay} ms`);
       const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test|jsdelivr|huggingface/i.test(e));
@@ -1627,7 +1746,7 @@ try {
     await page.waitForTimeout(500);
     await page.click('#show-routes');
     await page.waitForTimeout(3500);
-    await page.click('#start-ride');
+    await clickStartRide(page);
     await page.waitForTimeout(1500);
     const nearMiss = await page.evaluate(() => {
       const st = window.__cyclingApp.state;
@@ -1668,6 +1787,248 @@ try {
     await ctx.close();
   }
 
+  // v0.9.5: pre-ride Test voice button — speaks a real turn prompt
+  // through the same path as ride prompts and reports the measured
+  // result. Piper must be ready first; the test proves the button
+  // reports "Voice OK" and that a real synthesis happened.
+  {
+    const label = 'voice-test-button';
+    const cdnReady = await ensurePiperCdn();
+    if (!cdnReady) {
+      console.log(`\n[${label}] SKIP — Piper CDN files unavailable (no internet to download them)`);
+    } else {
+      const { ctx, page, errors } = await newPage(label, 390, 844);
+      await piperRoutes(page);
+      await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+      let piperState = null;
+      for (let i = 0; i < 90; i++) {
+        await page.waitForTimeout(2000);
+        piperState = await page.evaluate(() => window.__cyclingApp?.voice?.piper);
+        if (piperState === 'ready' || piperState === 'failed') break;
+      }
+      ok(label, 'Piper ready before the test', piperState === 'ready', `piper=${piperState}`);
+      await planOrchardToEcp(page);
+      const nBefore = await page.evaluate(() => window.__cyclingApp?.voice?.piperSyntheses || 0);
+      await page.click('#test-voice');
+      let status = '';
+      let testResult = null;
+      for (let i = 0; i < 15; i++) {
+        await page.waitForTimeout(2000);
+        const s = await page.evaluate(() => ({
+          status: document.querySelector('#voice-status')?.textContent || '',
+          test: window.__cyclingApp?.voice?.voiceTest,
+        }));
+        status = s.status; testResult = s.test;
+        if (s.test?.ok) break;
+      }
+      const nAfter = await page.evaluate(() => window.__cyclingApp?.voice?.piperSyntheses || 0);
+      console.log(`[${label}]`, JSON.stringify({ status, test: testResult, nBefore, nAfter }));
+      ok(label, 'Test voice reports Voice OK after a real prompt', /Voice OK/.test(status) && testResult?.ok === true, JSON.stringify({ status, test: testResult }));
+      ok(label, 'Test voice ran a real Piper synthesis (peak > 0.05)', (testResult?.peak || 0) > 0.05 && nAfter > nBefore, JSON.stringify({ test: testResult, nBefore, nAfter }));
+      const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test|jsdelivr|huggingface/i.test(e));
+      ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+      await ctx.close();
+    }
+  }
+
+  // v0.9.5: on iOS there is no silent built-in fallback — a prompt
+  // with Piper failed is dropped and COUNTED, never spoken into
+  // silence. iPhone Chrome UA, no Piper mock (Piper fails fast in the
+  // sandbox): the Plan screen says voice failed, the ride starts
+  // through the gate, and a turn prompt increments the missed counter
+  // on the HUD with zero built-in calls.
+  {
+    const label = 'voice-ios-missed';
+    const ua = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/125.0.6422.80 Mobile/15E148 Safari/604.1';
+    const { ctx, page, errors } = await newPage(label, 390, 844, { userAgent: ua });
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await planOrchardToEcp(page);
+    const planStatus = await page.evaluate(() => ({
+      status: document.querySelector('#voice-status')?.textContent || '',
+      testBtn: document.querySelector('#test-voice')?.textContent || '',
+    }));
+    console.log(`[${label}] plan status:`, JSON.stringify(planStatus));
+    ok(label, 'Plan screen says voice failed on iOS (never a bare "on")', /failed to load/i.test(planStatus.status), JSON.stringify(planStatus));
+    ok(label, 'Test voice button offers a retry when Piper failed', /retry/i.test(planStatus.testBtn), JSON.stringify(planStatus));
+    await clickStartRide(page);
+    await page.waitForTimeout(1500);
+    const p150 = await pointBeforeTurn(page, 0.15);
+    await ctx.setGeolocation({ latitude: p150[1], longitude: p150[0] });
+    await page.waitForTimeout(2500);
+    const missed = await page.evaluate(() => ({
+      missed: window.__cyclingApp?.voice?.missedPrompts,
+      missedLine: document.querySelector('#voice-missed')?.textContent || '',
+      missedHidden: document.querySelector('#voice-missed')?.hidden,
+      calls: window.__speechCalls.slice(),
+    }));
+    console.log(`[${label}] missed:`, JSON.stringify(missed));
+    ok(label, 'iOS turn prompt with Piper failed is counted as missed (not spoken into silence)', (missed.missed || 0) >= 1 && missed.missedHidden === false && /missed/.test(missed.missedLine), JSON.stringify(missed));
+    ok(label, 'iOS makes zero built-in calls (no silent fallback)', missed.calls.length === 0, JSON.stringify(missed.calls));
+    const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
+    ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+    await ctx.close();
+  }
+
+  // v0.9.5: the 25–45 m dead zone — Juz's ride sat 25–45 m off the
+  // line with the dotted connector visible and no alert, no reroute.
+  // At 30 m off (inside the old dead zone) the Off route banner must
+  // show, the spoken warning must fire, and the reroute must fire
+  // after 4 s. The manual Re-route button is visible throughout.
+  {
+    const label = 'reroute-dead-zone';
+    const { ctx, page, errors } = await newPage(label, 390, 844);
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await planRideAndStart(page);
+    const offPt = await offRoutePoint(page, 30);
+    const moveTo = async (coord) => { await ctx.setGeolocation({ latitude: coord[1], longitude: coord[0] }); await page.waitForTimeout(900); };
+    await moveTo(offPt);
+    const banner = await page.evaluate(() => ({ text: document.querySelector('#turn-banner')?.textContent || '', hidden: document.querySelector('#turn-banner')?.hidden }));
+    ok(label, '30 m deviation (old dead zone) shows the Off route banner', banner.hidden === false && banner.text.includes('Off route'), JSON.stringify(banner));
+    await moveTo(offPt); // second consecutive off-route fix: the spoken warning fires
+    const sc = await page.evaluate(() => window.__speechCalls.slice());
+    ok(label, '30 m deviation speaks the off-route warning', sc.some((t) => t.includes("You're off route")), JSON.stringify(sc.slice(-3)));
+    await moveTo(offPt);
+    await moveTo(offPt);
+    await moveTo(offPt);
+    await moveTo(offPt); // 6th fix, ~4.5 s sustained: the reroute fires
+    const count = await page.evaluate(() => window.__cyclingApp.state.ride?.reroute?.rerouteCount);
+    ok(label, '30 m deviation reroutes after 4 s sustained', count === 1, `reroutes=${count}`);
+    const rerouteNow = await page.evaluate(() => !document.querySelector('#reroute-now')?.hidden);
+    ok(label, 'manual Re-route button is visible while riding a route', rerouteNow, JSON.stringify({ rerouteNow }));
+    const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
+    ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+    await ctx.close();
+  }
+
+  // v0.9.5: manual Re-route button — forces a re-plan from live GPS
+  // immediately, before the 4 s automatic sustain could elapse. The
+  // automatic tracker is untouched (rerouteCount stays 0 — the manual
+  // path does not consume the automatic cooldown).
+  {
+    const label = 'reroute-manual';
+    const { ctx, page, errors } = await newPage(label, 390, 844);
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await planRideAndStart(page);
+    const offPt = await offRoutePoint(page, 30);
+    const firstCoord = await page.evaluate(() => window.__cyclingApp.state.ride.route.coords[0].slice());
+    await ctx.setGeolocation({ latitude: offPt[1], longitude: offPt[0] });
+    await page.waitForTimeout(900);
+    const clickAt = Date.now();
+    await page.click('#reroute-now');
+    await page.waitForTimeout(500);
+    const after = await page.evaluate(() => ({
+      reroutedAt: window.__cyclingApp.state.ride?.reroutedAt || null,
+      firstCoord: window.__cyclingApp.state.ride.route.coords[0].slice(),
+      count: window.__cyclingApp.state.ride?.reroute?.rerouteCount,
+      calls: window.__speechCalls.slice(),
+    }));
+    console.log(`[${label}]`, JSON.stringify(after));
+    ok(label, 'manual Re-route re-plans immediately (before the 4 s sustain)', !!after.reroutedAt && after.reroutedAt - clickAt < 2000, JSON.stringify({ reroutedAt: after.reroutedAt, clickAt }));
+    ok(label, 'manual Re-route changes the route (starts at the live position)', Math.abs(after.firstCoord[0] - firstCoord[0]) > 0.0001 || Math.abs(after.firstCoord[1] - firstCoord[1]) > 0.0001, JSON.stringify({ before: firstCoord, after: after.firstCoord }));
+    ok(label, 'manual Re-route speaks Rerouting', after.calls.some((t) => t.includes('Rerouting')), JSON.stringify(after.calls.slice(-3)));
+    ok(label, 'manual Re-route leaves the automatic tracker untouched', after.count === 0, `reroutes=${after.count}`);
+    const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
+    ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+    await ctx.close();
+  }
+
+  // v0.9.5: direction-aware off-route detection — a rider crossing
+  // the route sideways in 10 m steps, never more than 20 m from the
+  // line, is not following the route even though distance alone says
+  // "on route". The banner must show Off route and the reroute must
+  // fire after ~5 s of sustained sideways movement.
+  {
+    const label = 'reroute-cross-street';
+    const { ctx, page, errors } = await newPage(label, 390, 844);
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await planRideAndStart(page);
+    const pts = await crossRoutePoints(page);
+    const moveTo = async (coord) => { await ctx.setGeolocation({ latitude: coord[1], longitude: coord[0] }); await page.waitForTimeout(900); };
+    for (const p of pts) await moveTo(p);
+    const banner = await page.evaluate(() => ({ text: document.querySelector('#turn-banner')?.textContent || '', hidden: document.querySelector('#turn-banner')?.hidden }));
+    ok(label, 'crossing the route sideways shows the Off route banner (direction-aware, never >20 m from the line)', banner.hidden === false && banner.text.includes('Off route'), JSON.stringify(banner));
+    for (const p of [...pts].reverse()) await moveTo(p);
+    const count = await page.evaluate(() => window.__cyclingApp.state.ride?.reroute?.rerouteCount);
+    ok(label, 'crossing the route sideways reroutes after 4 s sustained', count === 1, `reroutes=${count}`);
+    const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
+    ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+    await ctx.close();
+  }
+
+  // v0.9.5: screen-lock resilience — if a prompt's playback is
+  // interrupted mid-way (AudioContext suspended, as iOS does on lock),
+  // the queue halts, the loss is counted, and a tap-to-resume button
+  // appears. Resuming restarts the queue; the next prompt speaks.
+  {
+    const label = 'voice-playback-stall';
+    const cdnReady = await ensurePiperCdn();
+    if (!cdnReady) {
+      console.log(`\n[${label}] SKIP — Piper CDN files unavailable (no internet to download them)`);
+    } else {
+      const { ctx, page, errors } = await newPage(label, 390, 844);
+      await piperRoutes(page);
+      await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+      let piperState = null;
+      for (let i = 0; i < 90; i++) {
+        await page.waitForTimeout(2000);
+        piperState = await page.evaluate(() => window.__cyclingApp?.voice?.piper);
+        if (piperState === 'ready' || piperState === 'failed') break;
+      }
+      ok(label, 'Piper ready before the test', piperState === 'ready', `piper=${piperState}`);
+      await planRideAndStart(page); // Piper ready: no gate, the ride starts directly
+      // Wait for the Start Ride confirmation synthesis to finish so
+      // the turn prompt below is the synthesis being counted.
+      for (let i = 0; i < 30; i++) {
+        await page.waitForTimeout(1000);
+        const n = await page.evaluate(() => window.__cyclingApp?.voice?.piperSyntheses || 0);
+        if (n >= 1) break;
+      }
+      const p150 = await pointBeforeTurn(page, 0.15);
+      const nBefore = await page.evaluate(() => window.__cyclingApp?.voice?.piperSyntheses || 0);
+      await ctx.setGeolocation({ latitude: p150[1], longitude: p150[0] });
+      let nAfter = nBefore;
+      for (let i = 0; i < 30; i++) {
+        await page.waitForTimeout(1000);
+        nAfter = await page.evaluate(() => window.__cyclingApp?.voice?.piperSyntheses);
+        if (nAfter > nBefore) break;
+      }
+      ok(label, 'turn prompt started a Piper synthesis', nAfter > nBefore, `before=${nBefore} after=${nAfter}`);
+      // Suspend the AudioContext mid-playback (what iOS does on
+      // screen lock) and wait past the duration+2 s playback timeout.
+      await page.evaluate(() => window.__cyclingApp.voiceAudio.suspend());
+      await page.waitForTimeout(7000);
+      const stalled = await page.evaluate(() => ({
+        stalled: window.__cyclingApp?.voice?.playbackStalled,
+        missed: window.__cyclingApp?.voice?.missedPrompts,
+        resumeVisible: !document.querySelector('#resume-voice')?.hidden,
+      }));
+      console.log(`[${label}] stalled:`, JSON.stringify(stalled));
+      ok(label, 'interrupted playback is counted and surfaces tap-to-resume', stalled.stalled === true && (stalled.missed || 0) >= 1 && stalled.resumeVisible, JSON.stringify(stalled));
+      await page.click('#resume-voice');
+      await page.waitForTimeout(1000);
+      const resumed = await page.evaluate(() => ({ stalled: window.__cyclingApp?.voice?.playbackStalled }));
+      ok(label, 'tap to resume clears the stall', resumed.stalled === false, JSON.stringify(resumed));
+      // The next prompt speaks: move to 40 m before a turn.
+      const p40 = await pointBeforeTurn(page, 0.04);
+      const nBefore2 = await page.evaluate(() => window.__cyclingApp?.voice?.piperSyntheses);
+      await ctx.setGeolocation({ latitude: p40[1], longitude: p40[0] });
+      let nAfter2 = nBefore2;
+      for (let i = 0; i < 30; i++) {
+        await page.waitForTimeout(1000);
+        nAfter2 = await page.evaluate(() => window.__cyclingApp?.voice?.piperSyntheses);
+        if (nAfter2 > nBefore2) break;
+      }
+      ok(label, 'prompts speak again after resume', nAfter2 > nBefore2, `before=${nBefore2} after=${nAfter2}`);
+      const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test|jsdelivr|huggingface/i.test(e));
+      ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+      await ctx.close();
+    }
+  }
+
   // v0.7.1: Speed and Average in the ride HUD. v0.7.0 showed
   // distance/elapsed in BOTH fields and counted every raw GPS delta,
   // so a stationary rider read 3.9 km/h in both (Juz's ride: 0.04 km
@@ -1691,7 +2052,7 @@ try {
     await page.waitForTimeout(500);
     await page.click('#show-routes');
     await page.waitForTimeout(3500);
-    await page.click('#start-ride');
+    await clickStartRide(page);
     await page.waitForTimeout(1500);
     const moveTo = async (coord) => { await ctx.setGeolocation({ latitude: coord[1], longitude: coord[0] }); await page.waitForTimeout(900); };
     const hud = () => page.evaluate(() => ({
@@ -1775,7 +2136,7 @@ try {
     await page.waitForTimeout(3500);
     const planBtns = await page.evaluate(() => ({ start: !!document.querySelector('#start-ride'), exportGpx: !!document.querySelector('#export-gpx') }));
     ok('rides-history', 'plan view has Start Ride and no standalone Export GPX (v0.6.5)', planBtns.start && !planBtns.exportGpx, JSON.stringify(planBtns));
-    await page.click('#start-ride');
+    await clickStartRide(page);
     await page.waitForTimeout(1500);
     // Walk the rider along the route so the ride has real distance +
     // a track to draw on the summary map. v0.7.1: walk in realistic
@@ -2126,7 +2487,7 @@ try {
     // nearest-segment projection is the thing under test here.)
     await page.click('.layer-row[data-row="loop:Eastern Coastal Loop"] .layer-main');
     await page.waitForTimeout(2500);
-    await page.click('#start-ride');
+    await clickStartRide(page);
     await page.waitForTimeout(1500);
     const loopVoice = await page.evaluate(() => {
       const st = window.__cyclingApp.state;
