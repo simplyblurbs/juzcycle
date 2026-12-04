@@ -43,6 +43,31 @@ check('racks = 396, sheltered 178', (geo.racks?.features.length || 0) === 396
 check('mrt stations = 185', (geo.mrt?.features.length || 0) === 185);
 check('nea rain zones = 47', (geo['wx.zones']?.features.length || 0) === 47);
 check('rail corridor features >= 100', (geo['rail.corridor']?.features.length || 0) >= 100);
+// v0.9.4: the six animal shape routes are the EXACT reference tracks
+// (GPL-3.0 — see regions/sg/data/animals/NOTICE), used verbatim:
+// single LineString each, point counts and computed lengths pinned
+// (Rabbit 343 pts / 26.82 km, Crocodile 4317 / 32.33, T-Rex 2349 /
+// 125.05, Godzilla 8347 / 97.88, Seahorse 6336 / 26.53, Pig 6004 /
+// 15.70). The NOTICE lives with the data files only — no credit in
+// the app UI (pinned by the no-happydugong check above).
+const animalFiles = { animalRabbit: ['rabbit', 343, 26.82], animalCrocodile: ['crocodile', 4317, 32.33], animalTrex: ['trex', 2349, 125.05], animalGodzilla: ['godzilla', 8347, 97.88], animalSeahorse: ['seahorse', 6336, 26.53], animalPig: ['pig', 6004, 15.70] };
+for (const [key, [name, pts, km]] of Object.entries(animalFiles)) {
+  try {
+    const j = JSON.parse(read(`regions/sg/data/animals/${name}.geojson`));
+    geo[key] = j;
+    const coords = j.features?.[0]?.geometry?.coordinates;
+    // Local haversine (independent of js/router.js — this check pins
+    // the data, not the router).
+    const havKm = (a, b) => { const R = 6371, dLat = (b[1] - a[1]) * Math.PI / 180, dLon = (b[0] - a[0]) * Math.PI / 180, s = Math.sin(dLat / 2) ** 2 + Math.cos(a[1] * Math.PI / 180) * Math.cos(b[1] * Math.PI / 180) * Math.sin(dLon / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(s)); };
+    let len = 0;
+    if (Array.isArray(coords)) for (let i = 0; i < coords.length - 1; i++) len += havKm(coords[i], coords[i + 1]);
+    check(`animal geojson ${name}: single LineString, ${pts} points, ${km} km`, j.type === 'FeatureCollection' && j.features?.length === 1 && j.features[0].geometry?.type === 'LineString' && coords?.length === pts && Math.abs(len - km) < 0.01, `pts=${coords?.length} len=${len.toFixed(2)}`);
+  } catch (e) { check(`animal geojson ${name}`, false, e.message); }
+}
+const noticePath = path.join(root, 'regions/sg/data/animals/NOTICE');
+const notice = fs.existsSync(noticePath) ? fs.readFileSync(noticePath, 'utf8') : '';
+check('animal NOTICE exists and names the source + GPL-3.0', notice.includes('cyclesg') && notice.includes('GPL-3.0') && notice.includes('happydugong'));
+check('animal NOTICE lists all six files', ['rabbit.geojson', 'crocodile.geojson', 'trex.geojson', 'godzilla.geojson', 'seahorse.geojson', 'pig.geojson'].every((f) => notice.includes(f)));
 check('crossings bridge+underpass', (geo.crossings?.features.filter((x) => x.properties.kind === 'bridge').length || 0) >= 1 && (geo.crossings?.features.filter((x) => x.properties.kind === 'underpass').length || 0) >= 1);
 // Contracted OSM routing graph
 let graphJson = null;
@@ -134,7 +159,7 @@ check('selected route is vivid violet, not PCN green', app.includes("'#7c3aed'")
 check('selected route has a white casing', app.includes("sel ? '#ffffff'"));
 check('selected route is thick at island zoom (6.5px @ z10)', app.includes('coreW(sel ? 6.5 : 2, sel ? 9 : 3.5, sel ? 12 : 5)'));
 check('unselected routes are thin dim grey', app.includes("'#94a3b8'"));
-check('crossing markers only for crossings on the route line (50 m, not 500 m)', app.includes('return d < 0.05'));
+check('crossing markers only for crossings on the route line (50 m, not 500 m)', app.includes('haversineKm(f.geometry.coordinates, c) < 0.05')); // v0.9.4: routeCrossings is grid-indexed now, same 50 m rule
 // Voice guidance (v0.2.1, Juz 2026-11-30): spoken turn-by-turn via the
 // phone's built-in speech, triggered by live GPS distance to the next
 // turn, with a persisted mute toggle. v0.7.0: Piper natural voice first
@@ -353,7 +378,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.9.3', appVersion === '0.9.3', `appVersion=${appVersion}`);
+  check('displayed version is 0.9.4', appVersion === '0.9.4', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
@@ -394,7 +419,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
 {
   const sg = await import('../regions/sg/index.js');
   const { LOOP_RIDES, THEME_RIDES, loopChainPath, searchIndex, curatedRoutes, layerStats } = sg;
-  const data = { pcn: geo['pcn.loops'], rail: geo['rail.corridor'], paths: geo['lta.paths'], parks: geo.parks, racks: geo.racks, crossings: geo.crossings, mrt: geo.mrt, zones: geo['wx.zones'] };
+  const data = { pcn: geo['pcn.loops'], rail: geo['rail.corridor'], paths: geo['lta.paths'], parks: geo.parks, racks: geo.racks, crossings: geo.crossings, mrt: geo.mrt, zones: geo['wx.zones'], animalRabbit: geo.animalRabbit, animalCrocodile: geo.animalCrocodile, animalTrex: geo.animalTrex, animalGodzilla: geo.animalGodzilla, animalSeahorse: geo.animalSeahorse, animalPig: geo.animalPig };
   const index = searchIndex(data);
   const loopNames = new Set((geo['pcn.loops']?.features || []).map((x) => x.properties.loop));
   check('LOOP_RIDES covers all 7 loops', Object.keys(LOOP_RIDES).length === 7 && [...loopNames].every((n) => LOOP_RIDES[n]), Object.keys(LOOP_RIDES).join(','));
@@ -428,29 +453,35 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   check('THEME_RIDES = 18 themed rides (6 animal shapes + 12 interest)', THEME_RIDES.length === 18 && THEME_RIDES.filter((t) => t.group === 'Shape routes').length === 6 && THEME_RIDES.filter((t) => t.group === 'Interest themes').length === 12, THEME_RIDES.map((t) => t.id).join(', '));
   check('curated rides = 18 themes + Rail Corridor, all with a theme', rides.length === 19 && rides.every((r) => typeof r.theme === 'string' && r.theme.length > 0), rides.map((r) => `${r.id}:${r.theme}`).join(', '));
   check('no curated ride is a relabelled loop (no loopName anywhere)', rides.every((r) => r.loopName === undefined));
-  check('every theme ride carries its routeDef (kind/profile/waypoints)', rides.filter((r) => r.routeDef).length === 18 && rides.every((r) => !r.routeDef || (['circuit', 'linear'].includes(r.routeDef.kind) && ['safest', 'balanced', 'fastest'].includes(r.routeDef.profile) && r.routeDef.waypoints.length >= 4)));
+  check('every theme ride carries its routeDef (waypoint rides: kind/profile/waypoints; shape rides: kind/geometry)', rides.filter((r) => r.routeDef).length === 18 && rides.every((r) => !r.routeDef || (['circuit', 'linear'].includes(r.routeDef.kind) && (r.routeDef.geometry ? typeof r.routeDef.geometry === 'string' : (['safest', 'balanced', 'fastest'].includes(r.routeDef.profile) && r.routeDef.waypoints.length >= 4)))));
   check('Rail Corridor has no routeDef (keeps its nearer-end path)', rides.find((r) => r.id === 'fun-rail-corridor')?.routeDef === undefined);
   check('theme ride ids are unique', new Set(rides.map((r) => r.id)).size === rides.length);
   // Every theme stop resolves (names via the index, literal coords as-is).
   const unresolvedTheme = [];
-  for (const t of THEME_RIDES) for (const [label, spec] of t.waypoints) if (!resolve(spec)) unresolvedTheme.push(`${t.id}:${label}`);
+  for (const t of THEME_RIDES) for (const [label, spec] of t.waypoints || []) if (!resolve(spec)) unresolvedTheme.push(`${t.id}:${label}`);
   check('every theme stop resolves to a place', unresolvedTheme.length === 0, unresolvedTheme.join(', '));
-  // v0.9.3: the six animal shape routes are our OWN waypoint designs
-  // (traced road-by-road from the reference app's road lists, with
-  // dense waypoints geocoded against real OSM geometry — never CycleSG's
-  // GPL-3.0 GeoJSON): every shape waypoint is a literal [lng, lat]
-  // snapped to the routing graph, each shape is a Fastest circuit of
-  // 15+ waypoints (Safest detours onto a nearby PCN even between
-  // waypoints 350 m apart on the same road — measured on AMK Ave 3:
-  // safest 0.97 km vs fastest 1.00 km for a 0.35 km chord, the safest
-  // 0.97 km being 0.92 km of cycleway — so shape legs use fastest to
-  // track the outline), and no Maxwell Food Centre (it verified on
-  // neither Photon nor Nominatim, so it is excluded, not shipped).
+  // v0.9.4: the six animal shape routes are the EXACT reference tracks
+  // (GPL-3.0 — see regions/sg/data/animals/NOTICE), used verbatim:
+  // each entry names its geometry file, has no waypoints and no A*
+  // profile, and its curated ride carries the LineString as
+  // previewCoords with km = the computed length of the exact
+  // coordinates. No Star/Heart/Butterfly, and no Maxwell Food Centre
+  // (it verified on neither Photon nor Nominatim, so it is excluded,
+  // not shipped).
   const shapeRides = THEME_RIDES.filter((t) => t.group === 'Shape routes');
   check('six animal shape routes (Rabbit, Crocodile, T-Rex, Godzilla, Seahorse, Pig)', shapeRides.length === 6 && ['shape-rabbit', 'shape-crocodile', 'shape-trex', 'shape-godzilla', 'shape-seahorse', 'shape-pig'].every((id) => shapeRides.some((t) => t.id === id)), shapeRides.map((t) => t.id).join(', '));
-  check('animal shapes are our own designs: literal coords, Fastest circuits, 15+ waypoints', shapeRides.every((t) => t.kind === 'circuit' && t.profile === 'fastest' && t.waypoints.length >= 15 && t.waypoints.every(([, spec]) => Array.isArray(spec) && spec.length === 2)), shapeRides.map((t) => `${t.id}:${t.waypoints.length}`).join(', '));
+  check('animal shapes are exact geometry entries (no waypoints, no profile)', shapeRides.every((t) => t.kind === 'circuit' && !t.profile && !t.waypoints && typeof t.geometry === 'string' && t.geometry.startsWith('animal')), shapeRides.map((t) => `${t.id}:${t.geometry}`).join(', '));
   check('no Star/Heart/Butterfly shape routes remain', !THEME_RIDES.some((t) => /shape-star|shape-heart|shape-butterfly/i.test(t.id)));
-  check('no Maxwell Food Centre stop (unverified on Photon and Nominatim)', !THEME_RIDES.some((t) => t.waypoints.some(([label]) => /maxwell/i.test(label))));
+  check('no Maxwell Food Centre stop (unverified on Photon and Nominatim)', !THEME_RIDES.some((t) => (t.waypoints || []).some(([label]) => /maxwell/i.test(label))));
+  // The curated shape rides carry the verbatim LineString: km is the
+  // computed length of the exact coordinates (Rabbit 26.82, Crocodile
+  // 32.33, T-Rex 125.05, Godzilla 97.88, Seahorse 26.53, Pig 15.70),
+  // previewCoords IS the track, and the panel shows the exact number
+  // from first paint (no precompute).
+  const exactKm = { 'shape-rabbit': 26.82, 'shape-crocodile': 32.33, 'shape-trex': 125.05, 'shape-godzilla': 97.88, 'shape-seahorse': 26.53, 'shape-pig': 15.70 };
+  const exactPts = { 'shape-rabbit': 343, 'shape-crocodile': 4317, 'shape-trex': 2349, 'shape-godzilla': 8347, 'shape-seahorse': 6336, 'shape-pig': 6004 };
+  const shapeRidesCur = rides.filter((r) => exactKm[r.id]);
+  check('six curated shape rides carry the exact track (previewCoords = LineString, km = computed length)', shapeRidesCur.length === 6 && shapeRidesCur.every((r) => Array.isArray(r.previewCoords) && r.previewCoords.length === exactPts[r.id] && Math.abs(r.km - exactKm[r.id]) < 0.01 && r.routeDef.geometry), shapeRidesCur.map((r) => `${r.id}:${r.km.toFixed(2)}km/${r.previewCoords?.length}pts`).join(', '));
   // Pinned coordinates for the Photon-verified stops (never guessed).
   const pinned = [
     ['Marina Icons', 'Merlion Park', 103.8541592, 1.2856852],
@@ -545,16 +576,30 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const themeCfg = (await import('../config/regions.js')).REGIONS.sg.routing;
   const themeLeg = (profileName) => (a, b) => router.routeAllProfiles(graph, a, b, { [profileName]: themeCfg.profiles[profileName] }, themeCfg.cyclingSpeedKmh)[profileName];
   const themeRanges = {
-    // v0.9.3 re-traced distances (builder): rabbit 39.2, crocodile 37.1,
-    // trex 153.7, godzilla 149.0, seahorse 13.8, pig 30.6 km.
-    'shape-rabbit': [38, 47], 'shape-crocodile': [35, 44], 'shape-trex': [140, 165],
-    'shape-godzilla': [135, 160], 'shape-seahorse': [12, 19], 'shape-pig': [28, 34],
+    // v0.9.4 exact track lengths (computed from the coordinates):
+    // rabbit 26.82, crocodile 32.33, trex 125.05, godzilla 97.88,
+    // seahorse 26.53, pig 15.70 km — tight ranges, since the track
+    // is verbatim (no A* legs to drift).
+    'shape-rabbit': [26, 28], 'shape-crocodile': [31, 34], 'shape-trex': [124, 126],
+    'shape-godzilla': [97, 99], 'shape-seahorse': [26, 27], 'shape-pig': [15, 16],
     'heritage-trail': [8, 14], 'hawker-trail': [10, 18], 'parks-tour': [22, 32],
     'coastal-ride': [32, 42], 'sunset-ride': [7, 13], 'reservoirs-loop': [24, 34],
     'marina-icons': [4, 9], 'street-art-trail': [4, 8], 'city-lights': [10, 17],
     'family-easy': [18, 27], 'wwii-history': [70, 90], 'river-trail': [5, 9],
   };
   const buildThemeRouteStatic = (t) => {
+    if (t.geometry) {
+      // v0.9.4: an exact-shape ride — the track IS the route. No A*
+      // legs at all: dist is the computed length of the exact
+      // coordinates (the same number the panel shows), turns come
+      // from the track itself (closed at its first point so the last
+      // turn counts).
+      const coords = geo[t.geometry]?.features?.[0]?.geometry?.coordinates;
+      if (!coords || coords.length < 2) return null;
+      let dist = 0;
+      for (let i = 0; i < coords.length - 1; i++) dist += router.haversineKm(coords[i], coords[i + 1]);
+      return { coords: [...coords, coords[0]], dist };
+    }
     const wps = t.waypoints.map(([, spec]) => resolve(spec));
     if (wps.some((w) => !w)) return null;
     const legFn = themeLeg(t.profile);
@@ -1018,7 +1063,7 @@ check('region minZoom 9 (phones fit the island)', REGIONS.sg.map.minZoom === 9);
 check('region maxBounds is generous (contains the fit camera)', Array.isArray(REGIONS.sg.map.maxBounds)
   && REGIONS.sg.map.maxBounds[0][0] < 103.6 && REGIONS.sg.map.maxBounds[1][0] > 104.05
   && REGIONS.sg.map.maxBounds[0][1] < 1.22 && REGIONS.sg.map.maxBounds[1][1] > 1.48);
-const data = { pcn: geo['pcn.loops'], rail: geo['rail.corridor'], paths: geo['lta.paths'], parks: geo.parks, racks: geo.racks, mrt: geo.mrt, zones: geo['wx.zones'] };
+const data = { pcn: geo['pcn.loops'], rail: geo['rail.corridor'], paths: geo['lta.paths'], parks: geo.parks, racks: geo.racks, mrt: geo.mrt, zones: geo['wx.zones'], animalRabbit: geo.animalRabbit, animalCrocodile: geo.animalCrocodile, animalTrex: geo.animalTrex, animalGodzilla: geo.animalGodzilla, animalSeahorse: geo.animalSeahorse, animalPig: geo.animalPig };
 const stats = layerStats(data);
 check('layerStats 7 loops with km', stats.loops.length === 7 && stats.loops.every((l) => l.km > 0), stats.loops.map((l) => `${l.name}:${l.km.toFixed(0)}km`).join(', '));
 check('layerStats rail km > 0', stats.rail.km > 0, `rail=${stats.rail.km.toFixed(1)}km`);
@@ -1143,7 +1188,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.9.3', sw.includes('cycling-app-v0.9.3'));
+check('sw cache v0.9.4', sw.includes('cycling-app-v0.9.4'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);

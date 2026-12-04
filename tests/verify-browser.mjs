@@ -1973,7 +1973,7 @@ try {
     ok(label, '19 theme rides, grouped Shape routes then Interest themes', panel.themeRows.length === 19 && panel.themeGroup.includes('Shape routes') && panel.themeGroup.includes('Interest themes'), JSON.stringify(panel.themeRows.map((r) => r.id)));
     ok(label, 'shape routes come first in the Theme routes group', panel.themeRows.slice(0, 6).every((r) => r.id.startsWith('fun:shape-')) && panel.themeRows.slice(6).every((r) => !r.id.startsWith('fun:shape-')), JSON.stringify(panel.themeRows.map((r) => r.id)));
     ok(label, 'no fake theme labels on loop rows (Coastal/City/Nature/West/Heritage)', panel.loopFacts.every((f) => !/Coastal|City|Nature|West|Heritage/.test(f)), JSON.stringify(panel.loopFacts));
-    ok(label, 'theme rows show their honest km once precomputed (Rabbit ~39 km)', panel.themeRows.some((r) => r.id === 'fun:shape-rabbit' && /3[0-9]\.\d km/.test(r.fact)), JSON.stringify(panel.themeRows));
+    ok(label, 'theme rows show their honest km (Rabbit ~27 km, exact from first paint)', panel.themeRows.some((r) => r.id === 'fun:shape-rabbit' && /2[0-9]\.\d km/.test(r.fact)), JSON.stringify(panel.themeRows));
     // v0.9.2 (Juz, screenshot): theme rows looked greyed out/disabled
     // because every row carried the 'off' class unless highlighted.
     // No theme row may carry 'off', and the name + swatch render at
@@ -2066,9 +2066,13 @@ try {
         return u && Math.abs(u[0] - want[0]) < 0.0005 && Math.abs(u[1] - want[1]) < 0.0005;
       }, lngLat, { timeout: 8000 }).catch(() => {});
     };
-    // v0.9.3 re-traced distances (builder): rabbit 39.2, crocodile 37.1,
-    // trex 153.7, godzilla 149.0, seahorse 13.8, pig 30.6 km.
-    const expectedKm = { 'shape-rabbit': [38, 47], 'shape-crocodile': [35, 44], 'shape-trex': [140, 165], 'shape-godzilla': [135, 160], 'shape-seahorse': [12, 19], 'shape-pig': [28, 34], 'heritage-trail': [8, 14], 'hawker-trail': [10, 18], 'parks-tour': [22, 32], 'coastal-ride': [32, 42], 'sunset-ride': [7, 13], 'reservoirs-loop': [24, 34], 'marina-icons': [4, 9], 'street-art-trail': [4, 8], 'city-lights': [10, 17], 'family-easy': [18, 27], 'wwii-history': [70, 90], 'river-trail': [5, 9] };
+    // v0.9.4 exact track lengths (computed from the coordinates):
+    // rabbit 26.82, crocodile 32.33, trex 125.05, godzilla 97.88,
+    // seahorse 26.53, pig 15.70 km. The ridden distance adds the
+    // closing chord (Seahorse's track is open: +0.64 km), so its
+    // range is [26, 28]; the rider parks at the track's first point,
+    // so there is no approach leg.
+    const expectedKm = { 'shape-rabbit': [26, 28], 'shape-crocodile': [31, 34], 'shape-trex': [124, 126], 'shape-godzilla': [97, 99], 'shape-seahorse': [26, 28], 'shape-pig': [15, 16], 'heritage-trail': [8, 14], 'hawker-trail': [10, 18], 'parks-tour': [22, 32], 'coastal-ride': [32, 42], 'sunset-ride': [7, 13], 'reservoirs-loop': [24, 34], 'marina-icons': [4, 9], 'street-art-trail': [4, 8], 'city-lights': [10, 17], 'family-easy': [18, 27], 'wwii-history': [70, 90], 'river-trail': [5, 9] };
     const themeResults = [];
     for (const id of [...Object.keys(expectedKm), 'fun-rail-corridor']) {
       if (id === 'fun-rail-corridor') {
