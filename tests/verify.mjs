@@ -411,7 +411,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.10.0', appVersion === '0.10.0', `appVersion=${appVersion}`);
+  check('displayed version is 0.11.0', appVersion === '0.11.0', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
@@ -576,10 +576,11 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   check('v0.9.8 fix (b, ECL) + v0.9.9 (CUL): built route geometry is cached for verified loops (loopRideGeom)', app.includes('loopRideGeom: {}') && app.includes("if (VERIFIED_RIDE_LOOPS.includes(loop.name)) { state.loopRideGeom[loop.name] = built.route.coords; applyLayers(); }"));
   check('v0.9.8 fix (b, ECL) + v0.9.9 (CUL): lone verified loop hides raw pcn segments and draws the ride line', app.includes('function setLoopRideLine(name)') && app.includes("const onlyVerified = visibleLoops.length === 1 && VERIFIED_RIDE_LOOPS.includes(visibleLoops[0])") && app.includes("setLoopRideLine(onlyVerified ? visibleLoops[0] : null)"));
   check('v0.9.8 fix (b, ECL) + v0.9.9 (CUL): other loops still draw raw dataset segments', app.includes("loopFilter = onlyVerified ? ['==', ['get', 'loop'], '__none__'] : (visibleLoops.length ? ['in', ['get', 'loop'], ['literal', visibleLoops]]"));
-  check('v0.9.8 fix (b, ECL) + v0.9.9 (CUL) + v0.10.0 (NERL): panel labels the verified lines as the app ride line, never official NParks geometry', app.includes('The Eastern Coastal Loop, Central Urban Loop and North Eastern Riverine Loop show the app’s own verified ride line, not official NParks geometry') && app.includes('Raw NParks segments show only under All Paths'));
+  check('v0.9.8 fix (b, ECL) + v0.9.9 (CUL) + v0.10.0 (NERL) + v0.11.0 (WAL): panel labels the verified lines as the app ride line, never official NParks geometry', app.includes('The Eastern Coastal Loop, Central Urban Loop, North Eastern Riverine Loop and Western Adventure Loop show the app’s own verified ride line, not official NParks geometry') && app.includes('Raw NParks segments show only under All Paths'));
   check('v0.10.0 (NERL + graph fix): the Pelton retrace disclosure is gone — the canal PC is reconnected, so no caption may claim it is ridden twice', !app.includes('0.32 km at Pelton Canal is ridden twice') && !app.includes('the canal path is missing from our routing data'));
   check('v0.10.0 (NERL): panel discloses the two material ride deviations — the CUL Kallang closure detour and the NERL west-end park cut', app.includes('Central Urban Loop detours around the closed Kallang Park Connector (until 2H 2027)') && app.includes('North Eastern Riverine Loop cuts through the park for ~0.5 km at the Punggol Waterway’s west end instead of following the waterfront'));
-  check('v0.10.0 (NERL): North Eastern Riverine Loop is a verified ride loop (app ride line, not raw dataset)', app.includes("const VERIFIED_RIDE_LOOPS = ['Eastern Coastal Loop', 'Central Urban Loop', 'North Eastern Riverine Loop']"));
+  check('v0.11.0 (WAL): panel discloses the 0.85 km Jurong diagonal shared corridor on the Western Adventure Loop ride (accepted deviation, Juz 2026-12-05)', app.includes('Western Adventure Loop: 0.85 km on the Jurong Park Connector diagonal is ridden twice — the brochure’s own route uses this one corridor both ways'));
+  check('v0.11.0 (WAL): Western Adventure Loop is a verified ride loop (app ride line, not raw dataset)', app.includes("const VERIFIED_RIDE_LOOPS = ['Eastern Coastal Loop', 'Central Urban Loop', 'North Eastern Riverine Loop', 'Western Adventure Loop']"));
   check('v0.10.0 (NERL): no exact-duplicate geometries remain in the NERL dataset (hygiene checked — none to remove)', (() => { const seen = new Set(); for (const f of geo['pcn.loops']?.features || []) { if (f.properties.loop !== 'North Eastern Riverine Loop') continue; const c = f.geometry.coordinates; const k = JSON.stringify(c) < JSON.stringify([...c].reverse()) ? JSON.stringify(c) : JSON.stringify([...c].reverse()); if (seen.has(k)) return false; seen.add(k); } return true; })());
   check('v0.10.0 (graph fix): routing graph has the joint bridges + dataset edge (301,975 edges, 209,868 nodes)', graphJson && graphJson.nodes.length === 209868 && graphJson.edges.length === 301975, `nodes=${graphJson?.nodes?.length} edges=${graphJson?.edges?.length}`);
   check('v0.9.8 fix (b, ECL) + v0.9.9 (CUL): framing a verified loop no longer highlights the raw dataset segments', app.includes("if (VERIFIED_RIDE_LOOPS.includes(loop.name)) setHighlight([]); else setHighlight(loop.features);"));
@@ -712,7 +713,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
     'Northern Explorer Loop': { dist: [35, 40], pct: [52, 67] }, // measured 37.42 km, 56/71% (v0.9.7: CC spur out-and-back added)
     'North Eastern Riverine Loop': { dist: [22, 26], pct: [84, 93] }, // measured 24.83 km, 87/96% (v0.10.0: north-bank re-anchoring + graph fix — legs 17-20 on the north bank, legs 22-23 on the south bank; was 23.90 km, 55/65% in v0.9.7)
     'Southern Ridges Loop': { dist: [13, 17], pct: [5, 8] }, // measured 15.12 km, 7/10% — FLAGGED, structural (pedestrian-only ridge trail)
-    'Western Adventure Loop': { dist: [30, 35], pct: [38, 50] }, // measured 32.45 km, 42/53%
+    'Western Adventure Loop': { dist: [27, 31], pct: [45, 53] }, // measured 29.18 km, 48/56% (v0.11.0: rebuilt from the brochure map — green line, not the yellow short-loop line; was 32.45 km, 42/53% in v0.9.7)
   };
   for (const [name, { dist: [lo, hi], pct: [p30min, p100min] }] of Object.entries(loopExpect)) {
     // Built from the first waypoint itself (no approach leg): the
@@ -1440,7 +1441,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.10.0', sw.includes('cycling-app-v0.10.0'));
+check('sw cache v0.11.0', sw.includes('cycling-app-v0.11.0'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);

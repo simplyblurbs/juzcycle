@@ -2545,7 +2545,7 @@ try {
       'Northern Explorer Loop': { km: [35, 40], pct: [52, 67], entry: [103.77681, 1.45121] },
       'North Eastern Riverine Loop': { km: [22, 26], pct: [50, 60], entry: [103.8983, 1.37713] },
       'Southern Ridges Loop': { km: [13, 17], pct: [5, 8], entry: [103.8215, 1.26541] },
-      'Western Adventure Loop': { km: [30, 35], pct: [38, 50], entry: [103.74806, 1.38783] },
+      'Western Adventure Loop': { km: [27, 31], pct: [45, 53], entry: [103.74806, 1.38783] }, // v0.11.0: measured 29.18 km, 48/56% (rebuilt from the brochure map — green line; was 32.45 km, 42/53% in v0.9.7)
     };
     const loopShapes = [];
     for (const [name, exp] of Object.entries(loopExpect)) {
