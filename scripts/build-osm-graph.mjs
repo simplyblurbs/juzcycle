@@ -256,8 +256,139 @@ const nodesFinal = [...keep].sort((a, b) => a - b).map((old) => nodesOut[old]);
 const edgesFinal = edgesOut.filter(([a, b]) => keep.has(a) && keep.has(b)).map(([a, b, c, p, inter]) => [remap.get(a), remap.get(b), c, p, inter]);
 console.log(`largest component: ${nodesFinal.length} nodes, ${edgesFinal.length} edges`);
 
-// ---- PCN flag: edge within 25 m of a PCN line ----
+// ---- graph repair: joint bridges + explicit dataset edges ----
+// The contracted graph drops real paths where OSM ways meet without a
+// shared node (two way-endpoints a few metres apart, each a dead end).
+// Those breaks stop the router from following the official NParks Park
+// Connector line, so a loop either retraces (rides one bank twice) or
+// detours. Two repairs, both source-proven, run here so a rebuild
+// reproduces them:
+//   (1) JOINT BRIDGES (algorithmic): a dead-end node (degree 1) within
+//       50 m of another node, where BOTH lie within 25 m of the SAME
+//       NParks dataset segment and the bridge direction aligns with
+//       the segment (dot >= 0.7). The bridge is the chord between the
+//       two nodes; cls 0 (cycleway), pcn 1. No freehand geometry.
+//       Deliberately NOT bridged: gaps over highway=steps (cyclists
+//       cannot ride steps) and official closures (Kallang PC, closed
+//       for construction until 2H 2027) — those are not dead-end pairs
+//       on a single dataset segment, so the rule does not fire there.
+//   (2) EXPLICIT DATASET EDGES (hand-listed, one per gap): where the
+//       break is not a dead-end pair — e.g. a chain passes 2 m from a
+//       junction without sharing a node, so the anchor snaps to a
+//       nearby road node instead. Each entry names its dataset
+//       segment, its endpoint coordinates, and the nodes it joins
+//       (found by nearest-node lookup, <= 30 m, so a rebuild from a
+//       newer PBF still finds them).
+// Verified 2026-12-05 (graph-fix-v010): the joint rule finds 892
+// bridges island-wide; the CUL+NERL subset (199) removes the Pelton
+// Canal retrace and the Punggol Waterway north-bank retrace.
 const pcn = JSON.parse(fs.readFileSync(pcnPath, 'utf8'));
+const distToSegM = (p, a, b) => {
+  const kx = 111320 * Math.cos((p[1] * Math.PI) / 180), ky = 110540;
+  const dx = (b[0] - a[0]) * kx, dy = (b[1] - a[1]) * ky, l2 = dx * dx + dy * dy;
+  const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, (((p[0] - a[0]) * kx) * dx + ((p[1] - a[1]) * ky) * dy) / l2));
+  return Math.hypot((p[0] - a[0]) * kx - t * dx, (p[1] - a[1]) * ky - t * dy);
+};
+// dataset segments indexed by grid cell
+const dsGrid = new Map();
+const dsCk = (x, y) => `${Math.floor(x / 0.01)}|${Math.floor(y / 0.01)}`;
+for (const f of pcn.features) {
+  const coords = f.geometry.coordinates;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const s = { id: f.properties.id, loop: f.properties.loop, park: f.properties.park, a: coords[i], b: coords[i + 1] };
+    const k = dsCk((coords[i][0] + coords[i + 1][0]) / 2, (coords[i][1] + coords[i + 1][1]) / 2);
+    if (!dsGrid.has(k)) dsGrid.set(k, []);
+    dsGrid.get(k).push(s);
+  }
+}
+const datasetSegsNear = (pt, radiusM = 25) => {
+  const cx = Math.floor(pt[0] / 0.01), cy = Math.floor(pt[1] / 0.01);
+  const out = [];
+  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++)
+    for (const s of dsGrid.get(`${cx + dx}|${cy + dy}`) || []) {
+      if (distToSegM(pt, s.a, s.b) <= radiusM) out.push(s);
+    }
+  return out;
+};
+// node grid for the joint search
+const nodeGrid = new Map();
+nodesFinal.forEach((c, i) => {
+  const k = dsCk(c[0], c[1]);
+  if (!nodeGrid.has(k)) nodeGrid.set(k, []);
+  nodeGrid.get(k).push(i);
+});
+const degFinal = new Map();
+for (const [a, b] of edgesFinal) { degFinal.set(a, (degFinal.get(a) || 0) + 1); degFinal.set(b, (degFinal.get(b) || 0) + 1); }
+const edgeExists = new Set(edgesFinal.map(([a, b]) => a < b ? `${a}|${b}` : `${b}|${a}`));
+let jointCount = 0;
+const deadEnds = [...degFinal.entries()].filter(([, d]) => d === 1).map(([n]) => n);
+for (const u of deadEnds) {
+  const cu = nodesFinal[u];
+  const cx = Math.floor(cu[0] / 0.01), cy = Math.floor(cu[1] / 0.01);
+  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+    for (const v of nodeGrid.get(`${cx + dx}|${cy + dy}`) || []) {
+      if (v <= u) continue;
+      const cv = nodesFinal[v];
+      const dM = haversine(cu, cv) * 1000;
+      if (dM > 50 || dM < 2) continue;
+      if (edgeExists.has(u < v ? `${u}|${v}` : `${v}|${u}`)) continue;
+      const mid = [(cu[0] + cv[0]) / 2, (cu[1] + cv[1]) / 2];
+      for (const s of datasetSegsNear(mid, 25)) {
+        if (distToSegM(cu, s.a, s.b) > 25 || distToSegM(cv, s.a, s.b) > 25) continue;
+        const jx = (cv[0] - cu[0]) * 111320 * Math.cos((mid[1] * Math.PI) / 180), jy = (cv[1] - cu[1]) * 110540;
+        const sx = (s.b[0] - s.a[0]) * 111320 * Math.cos((mid[1] * Math.PI) / 180), sy = (s.b[1] - s.a[1]) * 110540;
+        const jl = Math.hypot(jx, jy), sl = Math.hypot(sx, sy);
+        if (jl === 0 || sl === 0) continue;
+        if (Math.abs((jx * sx + jy * sy) / (jl * sl)) < 0.7) continue;
+        edgesFinal.push([u, v, 0, 1, []]);
+        edgeExists.add(`${u}|${v}`);
+        jointCount++;
+        break;
+      }
+    }
+  }
+}
+console.log(`joint bridges added: ${jointCount}`);
+// explicit dataset edges: {from, to, via, cls, pcn, note}
+const DATASET_EDGES = [
+  {
+    // F — Point Walk junction (NERL leg 10/11). NParks dataset pcn-78431
+    // (Punggol Promenade Punggol Point Walk) STARTS exactly at the
+    // junction [103.90842,1.4211] and runs east along the Point Walk.
+    // The OSM Point Walk chain (ways 1098187967 + 180909682) passes 2 m
+    // from the junction but shares no node with it, so the anchor snaps
+    // to a road node 25 m south and the router detours 1.045 km. This
+    // edge joins the junction's snap node to the chain along the
+    // dataset line (via = pcn-78431's first points). Dijkstra on the
+    // leg: 1.045 km -> 0.185 km.
+    from: [103.90842, 1.4211], to: [103.90977, 1.42132],
+    via: [[103.90842, 1.4211], [103.90854, 1.42112], [103.90858, 1.42113], [103.90977, 1.42132]],
+    cls: 0, pcn: 1, note: 'pcn-78431 Point Walk junction',
+  },
+];
+const nearestNode = (pt, maxM = 30) => {
+  let best = -1, bd = Infinity;
+  const cx = Math.floor(pt[0] / 0.01), cy = Math.floor(pt[1] / 0.01);
+  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++)
+    for (const i of nodeGrid.get(`${cx + dx}|${cy + dy}`) || []) {
+      const d = haversine(pt, nodesFinal[i]) * 1000;
+      if (d < bd) { bd = d; best = i; }
+    }
+  return bd <= maxM ? best : -1;
+};
+let datasetEdgeCount = 0;
+for (const de of DATASET_EDGES) {
+  const a = nearestNode(de.from), b = nearestNode(de.to);
+  if (a < 0 || b < 0) { console.log(`dataset edge SKIPPED (${de.note}): from node ${a}, to node ${b}`); continue; }
+  if (edgeExists.has(a < b ? `${a}|${b}` : `${b}|${a}`)) { console.log(`dataset edge already present (${de.note})`); continue; }
+  edgesFinal.push([a, b, de.cls, de.pcn, de.via]);
+  edgeExists.add(a < b ? `${a}|${b}` : `${b}|${a}`);
+  datasetEdgeCount++;
+  console.log(`dataset edge added (${de.note}): node ${a} <-> node ${b}`);
+}
+console.log(`dataset edges added: ${datasetEdgeCount}`);
+
+// ---- PCN flag: edge within 25 m of a PCN line ----
 const grid = new Map();
 const cellKey = (x, y) => `${Math.floor(x * 100)}|${Math.floor(y * 100)}`;
 for (const f of pcn.features) for (const c of f.geometry.coordinates) {
