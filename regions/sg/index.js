@@ -415,8 +415,12 @@ export function curatedRoutes(data) {
 //    -> Siglap PC -> ECP (Marine Parade, east via Siglap) -> Sports
 //    Hub -> Tanjong Rhu -> Bay East Gardens (close). Anchors are
 //    dataset vertices / graph nodes ON the brochure line (dense
-//    anchors, not sparse park centroids + free A*). The 42 km
-//    brochure figure is a PC-length sum, not a ridden distance.
+//    anchors, not sparse park centroids + free A*). The brochure
+//    prints leg distances summing to 51.3 km (49.7 km for the closed
+//    loop, excl. the 1.6 km Bay East Gardens access) and states no
+//    42 km total — that figure is the 2007 completion figure, not
+//    the brochure's number. Our built loop is 53.82 km: +4.12 km
+//    over the brochure's 49.7 km (leg table in the ECL notes file).
 //  CUL 29.87 km, 44/53% — the dataset's eastern-arm segments are
 //    offset from the real PCN and the MRT anchors sit off-segment by
 //    design (the brochure's stops are the stations; the PCs run
