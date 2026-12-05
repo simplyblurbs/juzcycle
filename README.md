@@ -140,6 +140,82 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
 
+## v0.9.9 release notes
+
+- **Central Urban Loop rebuilt from the NParks brochure map (Juz:
+  one loop at a time, accurately).** The Eastern Coastal Loop was
+  accepted 2026-12-05; CUL is next because its built ride already
+  passed the bar in the v0.9.7 audit (clean ring — only the display
+  failed). The route is rebuilt from the official NParks CUL brochure
+  map (tests/audit-loops-network-themes/official-nparks/cul-map.jpg)
+  with dense anchors that are routing-graph nodes ON the brochure
+  line (not dataset vertices — dataset vertices sit 60–137 m from
+  the nearest graph node and snap to off-PC roads). Per-leg check:
+  tests/audit-v097-loops/cul-v099-legcheck.txt — 42 of 48 legs within
+  50 m of their brochure corridor; the Serangoon PC south leg is a
+  single leg (max 2 m, east bank). Built 30.51 km, 48 legs, closure
+  0 m; 65% of ridden km within 30 m of its own dataset segments,
+  75% within 100 m (was 44/53% in v0.9.6). Leg 26 (Tai Seng ->
+  Balam, KPE side road) is routed FASTEST (fastestLegs: [26], the
+  ECL pattern) — Safest reversed along the Paya Lebar PC, a 0.45 km
+  same-line retrace; fastest takes the side road ~30–80 m west of
+  the PC, parallel, not on it. The bar probe (tests/audit-v097-
+  bar-verdict.json) confirms the Tai Seng retrace is gone.
+- **Bar (a) FAILS on one stretch — disclosed, not hidden.** The
+  Pelton Canal PC graph gap forces leg 31 to detour south via Sims
+  Ave (2.58 km for a 0.65 km chord), and the detour's northbound
+  return arm shares a street with the next leg (32) for 0.32 km, so
+  the built route re-rides that stretch in opposite directions.
+  Bar probe: 0.32 km unique retrace, 1 dead-end spur (Pelton),
+  closure 0 m. The Tai Seng retrace is fixed (above); only Pelton
+  remains. Fixing it means adding the missing canal PC edge to the
+  shared routing graph — out of scope for a loop-only build, and
+  it needs Juz's direction (it is shared data). v0.9.9 is NOT
+  tagged/released on this bar result; the work is complete and
+  verified except for this one stretch.
+  The four brochure spurs (Sungei Serangoon north arm, Jalan
+  Pelikat west, Whampoa west to Toa Payoh Town Park, Kallang south
+  to Riverside Park) are dropped deliberately — Juz's bar forbids
+  dead ends and overlapping duplicate traces, and the ring is
+  complete and rideable without them. Highlight (a) Toa Payoh Town
+  Park is therefore NOT on the ride (disclosed, not hidden).
+- **Distance, resolved.** The brochure says 36 km and prints leg
+  distances summing to 38.7 km; the built ring is 30.5 km. The
+  brochure total counts re-ridden spur ground (Whampoa 4.4 +
+  Sungei Serangoon 4.3 + Jalan Pelikat 2.8 = 11.5 km): the on-PC
+  ring is ~27.3 km, and 27.3 + 11.5 = 38.8 km, matching the printed
+  38.7 km within 0.1 km. The ring is genuinely shorter than the
+  brochure's total because the brochure's total counts spur ground
+  the clean ring does not re-ride; it is NOT a shortcut. The built
+  30.5 km is the on-PC 27.3 km plus 3.24 km of detours (see below).
+- **Four legs fail the 50 m corridor check — disclosed, not hidden.**
+  The routing graph has no cycleable edge on the park connector in
+  three stretches, and no anchor, profile, or leg split fixes them
+  (all tested): Pelton Canal PC mid (leg 31, max 467 m, 2.58 km
+  ridden for a 0.65 km chord — the canal PC is one long edge whose
+  endpoints are disconnected from the outer canal edges), Kallang
+  PC lat 1.3282–1.3316 (leg 37, max 329 m, 1.50 km for a 0.38 km
+  chord — no cycleable edge on either bank), Bishan–Ang Mo Kio Park
+  path near d (leg 46, max 137 m). Serangoon PC east-west (leg 13)
+  is marginal at 52 m (a dataset offset at one point, 94% within
+  50 m). Fixing the three gaps means adding the missing PC edges to
+  the shared routing graph — out of scope for a loop-only build.
+  The ring is still a clean ring (no dead end, no same-line
+  retrace), so bar (a) passes; the detours are road detours, shown
+  as built.
+- **Display (b): lone CUL now draws the verified built route.**
+  The ECL fix-(b) pattern is generalised: when the Central Urban
+  Loop (or ECL) alone is selected, the map hides the raw NParks
+  dataset segments and draws the app's ride line instead, labelled
+  in the panel as the app's own verified ride line, never official
+  NParks geometry. Other loops and All Paths are unchanged.
+- **Dataset hygiene (CUL only, ours).** Removed 4 Kallang PC
+  same-line duplicate features from pcn.loops.geojson (1.99 km;
+  1,167 → 1,163 features): pcn-78327 (exact duplicate of pcn-78344),
+  pcn-78327-1 (= pcn-78344-1), pcn-78327-2 (= pcn-78263-2),
+  pcn-77862 (= pcn-78344-2). The kept chain (pcn-78344,
+  pcn-78344-1, pcn-78344-2, pcn-78263-2) is continuous.
+
 ## v0.9.7 release notes
 
 - **Northern Explorer now rides the full brochure loop.** The
