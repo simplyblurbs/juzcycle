@@ -33,7 +33,7 @@ for (const f of ['pcn.loops','rail.corridor','lta.paths','parks','racks','crossi
     check(`geojson ${f}`, j.type === 'FeatureCollection' && Array.isArray(j.features) && j.features.length > 0, `features=${j.features?.length}`);
   } catch (e) { check(`geojson ${f}`, false, e.message); }
 }
-check('pcn segments = 1167 (7 loops; v0.9.8 ECL-only hygiene removed 10 ECL exact-duplicate features)', (geo['pcn.loops']?.features.length || 0) === 1167);
+check('pcn segments = 1163 (7 loops; v0.9.8 ECL-only hygiene removed 10 ECL exact-duplicate features, v0.9.9 CUL hygiene removed 4 Kallang PC same-line duplicates)', (geo['pcn.loops']?.features.length || 0) === 1163);
 check('pcn loops = 7 distinct', new Set((geo['pcn.loops']?.features || []).map((x) => x.properties.loop)).size === 7);
 check('lta paths = 8527', (geo['lta.paths']?.features.length || 0) === 8527);
 check('parks = 291 (7 reserves)', (geo.parks?.features.length || 0) === 291
@@ -411,7 +411,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.9.8', appVersion === '0.9.8', `appVersion=${appVersion}`);
+  check('displayed version is 0.9.9', appVersion === '0.9.9', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
@@ -569,15 +569,19 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   check('loop frame button shows only that loop', app.includes('if (loop) { showOnlyLoop(loop.name); frameBounds(loop.bounds);'));
   check('riding a loop selects it (only its segments stay drawn)', app.includes('showOnlyLoop(loopName);') && app.includes('function planLoopRide(loopName)'));
   check('All Paths master switch still turns every loop on at once (exempt from exclusivity)', app.includes('for (const loop of s.loops) state.layers.loops[loop.name] = turnOn;'));
-  // v0.9.8 (fix b, ECL ONLY): when the Eastern Coastal Loop alone is
+  // v0.9.8 (fix b, ECL) + v0.9.9 (CUL): when a verified loop alone is
   // selected, the map draws its VERIFIED built route (the app's ride
   // line), not the raw NParks dataset segments. Other loops keep their
   // current display (raw segments); All Paths is unaffected.
-  check('v0.9.8 fix (b, ECL only): built route geometry is cached for ECL (loopRideGeom)', app.includes('loopRideGeom: {}') && app.includes("if (loop.name === 'Eastern Coastal Loop') { state.loopRideGeom[loop.name] = built.route.coords; applyLayers(); }"));
-  check('v0.9.8 fix (b, ECL only): lone ECL hides raw pcn segments and draws the ride line', app.includes('function setLoopRideLine(name)') && app.includes("const onlyEcl = visibleLoops.length === 1 && visibleLoops[0] === 'Eastern Coastal Loop'") && app.includes("setLoopRideLine(onlyEcl ? 'Eastern Coastal Loop' : null)"));
-  check('v0.9.8 fix (b, ECL only): other loops still draw raw dataset segments', app.includes("loopFilter = onlyEcl ? ['==', ['get', 'loop'], '__none__'] : (visibleLoops.length ? ['in', ['get', 'loop'], ['literal', visibleLoops]]"));
-  check('v0.9.8 fix (b, ECL only): panel labels the ECL line as the app ride line, never official NParks geometry', app.includes('The Eastern Coastal Loop shows the app’s own verified ride line, not official NParks geometry') && app.includes('Raw NParks segments show only under All Paths'));
-  check('v0.9.8 fix (b, ECL only): framing ECL no longer highlights the raw dataset segments', app.includes("if (loop.name === 'Eastern Coastal Loop') setHighlight([]); else setHighlight(loop.features);"));
+  check('v0.9.8 fix (b, ECL) + v0.9.9 (CUL): built route geometry is cached for verified loops (loopRideGeom)', app.includes('loopRideGeom: {}') && app.includes("if (VERIFIED_RIDE_LOOPS.includes(loop.name)) { state.loopRideGeom[loop.name] = built.route.coords; applyLayers(); }"));
+  check('v0.9.8 fix (b, ECL) + v0.9.9 (CUL): lone verified loop hides raw pcn segments and draws the ride line', app.includes('function setLoopRideLine(name)') && app.includes("const onlyVerified = visibleLoops.length === 1 && VERIFIED_RIDE_LOOPS.includes(visibleLoops[0])") && app.includes("setLoopRideLine(onlyVerified ? visibleLoops[0] : null)"));
+  check('v0.9.8 fix (b, ECL) + v0.9.9 (CUL): other loops still draw raw dataset segments', app.includes("loopFilter = onlyVerified ? ['==', ['get', 'loop'], '__none__'] : (visibleLoops.length ? ['in', ['get', 'loop'], ['literal', visibleLoops]]"));
+  check('v0.9.8 fix (b, ECL) + v0.9.9 (CUL): panel labels the verified lines as the app ride line, never official NParks geometry', app.includes('The Eastern Coastal Loop and Central Urban Loop show the app’s own verified ride line, not official NParks geometry') && app.includes('Raw NParks segments show only under All Paths'));
+  check('v0.9.9 (CUL): panel discloses the 0.32 km Pelton Canal retrace on the Central Urban Loop ride (accepted deviation, Juz 2026-12-05)', app.includes('Central Urban Loop: 0.32 km at Pelton Canal is ridden twice — the canal path is missing from our routing data'));
+  check('v0.9.8 fix (b, ECL) + v0.9.9 (CUL): framing a verified loop no longer highlights the raw dataset segments', app.includes("if (VERIFIED_RIDE_LOOPS.includes(loop.name)) setHighlight([]); else setHighlight(loop.features);"));
+  check('v0.9.9 (CUL): the four removed Kallang PC duplicates are gone (pcn-78327, pcn-78327-1, pcn-78327-2, pcn-77862)', ['pcn-78327', 'pcn-78327-1', 'pcn-78327-2', 'pcn-77862'].every((id) => !(geo['pcn.loops']?.features || []).some((x) => x.properties.id === id)));
+  check('v0.9.9 (CUL): the kept Kallang PC chain is intact (pcn-78344, pcn-78344-1, pcn-78344-2, pcn-78263-2)', ['pcn-78344', 'pcn-78344-1', 'pcn-78344-2', 'pcn-78263-2'].every((id) => (geo['pcn.loops']?.features || []).some((x) => x.properties.id === id)));
+  check('v0.9.9 (CUL): no exact-duplicate geometries remain in the CUL Kallang PC', (() => { const seen = new Set(); for (const f of geo['pcn.loops']?.features || []) { if (f.properties.loop !== 'Central Urban Loop' || !(f.properties.park || '').includes('Kallang')) continue; const c = f.geometry.coordinates; const k = JSON.stringify(c) < JSON.stringify([...c].reverse()) ? JSON.stringify(c) : JSON.stringify([...c].reverse()); if (seen.has(k)) return false; seen.add(k); } return true; })());
   check('v0.9.8 fix (b, ECL only): ECL exact-duplicate geometries are gone (ECP 1.61 km x3 + Changi x3)', (() => { const seen = new Set(); for (const f of geo['pcn.loops']?.features || []) { if (f.properties.loop !== 'Eastern Coastal Loop') continue; const c = f.geometry.coordinates; const k = JSON.stringify(c) < JSON.stringify([...c].reverse()) ? JSON.stringify(c) : JSON.stringify([...c].reverse()); if (seen.has(k)) return false; seen.add(k); } return true; })());
   check('v0.9.8 fix (b, ECL only): Bay East–Tanjong Rhu segment pcn-77865 is labelled Eastern Coastal Loop', (() => { const f = (geo['pcn.loops']?.features || []).find((x) => x.properties.id === 'pcn-77865'); return f && f.properties.loop === 'Eastern Coastal Loop'; })());
   check('loop builder reuses the route object shape + Safest legs', app.includes('function buildLoopRoute(loopName, from)') && app.includes("hasOnRoad: (mixKm.onroad || 0) > 0.05"));
@@ -700,7 +704,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   // [p30, p100] = on-loop % thresholds (just below measured).
   const loopExpect = {
     'Eastern Coastal Loop': { dist: [52, 57], pct: [44, 53] }, // measured 53.82 km, 47/56% (v0.9.8 ECL-only rebuild from the brochure map)
-    'Central Urban Loop': { dist: [27, 32], pct: [40, 50] }, // measured 29.87 km, 44/53% (dropping the Toa Payoh detour — not on the brochure route — raised it from 25/32%)
+    'Central Urban Loop': { dist: [29, 32], pct: [62, 70] }, // measured 30.51 km, 65/75% (v0.9.9: graph-node anchors on the brochure line + Kallang PC dedupe + fastestLegs [26] for the Tai Seng KPE side road; was 29.87 km, 44/53% in v0.9.6)
     'Northern Explorer Loop': { dist: [35, 40], pct: [52, 67] }, // measured 37.42 km, 56/71% (v0.9.7: CC spur out-and-back added)
     'North Eastern Riverine Loop': { dist: [22, 26], pct: [50, 60] }, // measured 23.90 km, 55/65%
     'Southern Ridges Loop': { dist: [13, 17], pct: [5, 8] }, // measured 15.12 km, 7/10% — FLAGGED, structural (pedestrian-only ridge trail)
@@ -1432,7 +1436,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.9.8', sw.includes('cycling-app-v0.9.8'));
+check('sw cache v0.9.9', sw.includes('cycling-app-v0.9.9'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
