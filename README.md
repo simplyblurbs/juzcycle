@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.9.4)
+# Cycling App — Singapore (v0.10.0)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.9.4-blue)
+![Version](https://img.shields.io/badge/version-v0.10.0-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -139,6 +139,88 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.10.0 release notes
+
+- **Routing-graph fix (Juz authorised 2026-12-05) + North Eastern
+  Riverine Loop completed.** The same root cause blocked two loops:
+  the contracted OSM graph drops real paths where two ways meet
+  without a shared node (each way-end a dead end a few metres from
+  the other). The fix lives in the graph BUILDER
+  (`scripts/build-osm-graph.mjs`), so a rebuild reproduces it — not
+  a hand-patched graph file. Two repairs, both source-proven:
+  (1) 892 joint bridges, computed algorithmically — a dead-end node
+  (degree 1) within 50 m of another node, where BOTH lie within
+  25 m of the SAME NParks dataset segment and the bridge direction
+  aligns with the segment (dot ≥ 0.7); the bridge is the chord
+  between the two nodes (cls 0 cycleway, pcn 1), no freehand
+  geometry. (2) One explicit dataset edge: the Point Walk junction
+  (node 68313 ↔ node 73966 along NParks dataset pcn-78431, which
+  starts exactly at the junction [103.90842,1.4211] — the OSM Point
+  Walk chain passes 2 m from the junction without sharing a node).
+  Full record: `tests/audit-v097-loops/graph-fix-v010.md`.
+  Base rebuild reproduces the live v0.9.9 graph exactly (209,868
+  nodes / 301,082 edges, md5 `8b4cd0a80486a9ce6fab2183e80805a8`)
+  before the fix step; with the fix: 209,868 nodes / 301,975 edges,
+  11,761,587 B, md5 `9ae47da10c8170121856e48045d68ebd`. Rail corridor
+  and crossings outputs are byte-identical to v0.9.9.
+- **Pelton Canal PC — FIXED, and the v0.9.9 disclosure is removed.**
+  Joint bridge node 63303 ↔ node 63306 (27 m, via dataset pcn-78242)
+  reconnects the canal edge. Central Urban Loop rebuilt 28.71 km
+  (was 30.51 km), 48 legs, closure 0 m; leg 31 now rides the canal
+  (0.78 km for a 0.70 km chord, max 10 m off the dataset line —
+  PASSES the legcheck, was 467 m / 2.58 km). Bar probe: 0 runs,
+  0 km self-overlap — the 0.32 km Pelton retrace accepted as
+  disclosed in v0.9.9 is GONE. The in-app Pelton disclosure and this
+  README's v0.9.9 Pelton paragraph are superseded by this section.
+  CUL legcheck now 45/48 PASS; the 3 fails are leg 13 (52 m,
+  dataset offset), leg 37 (329 m — Kallang PC officially closed
+  until 2H 2027, road detour is the correct current route, do NOT
+  route through it), leg 46 (137 m — the real PC winding, not a
+  gap). The on-PC ring is ~27.4 km; ring 27.4 + spurs 11.5 = 38.9 km
+  vs the brochure's printed 38.7 km (within 0.2 km).
+- **North Eastern Riverine Loop rebuilt and verified (v0.10.0).**
+  The north bank is pinned with four anchors ON OSM way 163791722
+  ("Punggol Waterway", cycleway, 3.935 km — the official north-bank
+  line, traced within 50 m by dataset pcn-77723 and pcn-78109).
+  Built 24.83 km, 29 legs, closure 0 m. Bar probe: self-overlap
+  0.6 km total — same-line 0.2 km, both `dir=cross` (bridge-junction
+  crossings, not retrace), parallel 0.4 km; opposite-direction
+  0.29 km, all parallel-band; **no dead-end spurs**. Legcheck 25/29
+  PASS (tests/audit-v097-loops/nerl-v010-legcheck.txt); the 4 fails
+  are leg 2 (67 m — steps span the pcn-77980/77979 junction, do NOT
+  bridge; the 0.46 km footway detour is the rideable route), leg 5
+  (142 m — dataset pcn-78398 doubles back), leg 9 (127 m —
+  pcn-78516 dataset/PC alignment), leg 21 (156 m — cost tie, not a
+  graph gap: the north-bank west portion IS connected end to end but
+  is 1.28 km via the dip while the park cut is 1.27 km; a dip-pin
+  anchor was tried and reverted because it created a 0.23 km
+  same-line retrace). The two v0.9.7 spurs (Coney Island, Lorong
+  Halus) were the builder's errors and are fixed — the brochure
+  never goes to Coney Island, and Lorong Halus is on the
+  through-line.
+- **Display (b): NERL joins the verified ride loops.** When the
+  North Eastern Riverine Loop alone is selected, the map hides the
+  raw NParks dataset segments and draws the app's ride line
+  instead, labelled in the panel as the app's own verified ride
+  line, never official NParks geometry (the ECL/CUL pattern).
+  The panel caption now names all three verified loops and
+  discloses the two material ride deviations: CUL detours around
+  the closed Kallang Park Connector (until 2H 2027), and NERL cuts
+  through the park for ~0.5 km at the Punggol Waterway's west end
+  instead of following the waterfront. Dataset hygiene (NERL only,
+  checked): NERL has 58 features and ZERO exact duplicates, so
+  nothing was removed. (The 7 exact duplicates in the dataset are
+  all Southern Ridges pcn-77951-1..7 — NOT NERL, and SR awaits its
+  one-at-a-time rebuild; left untouched.)
+- **Regression check (graph is shared — every route uses it).**
+  Eastern Coastal Loop unchanged (53.82 km, 0 km same-line, 1.14 km
+  parallel). Central Urban Loop improved (retrace gone, above).
+  Northern Explorer Loop improved slightly (37.42 → 37.37 km,
+  same-line overlap 7.26 → 7.00 km). Western Adventure and Southern
+  Ridges unchanged (still fail the bar — pre-existing v0.9.7 state,
+  they await their one-at-a-time rebuilds; the graph fix did not
+  make them worse). No accepted loop regressed.
 
 ## v0.9.9 release notes
 
