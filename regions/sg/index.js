@@ -807,17 +807,55 @@ export const LOOP_RIDES = {
   // the panel row says so (note), and the ride is the full circuit,
   // not the 10 km one-way trail.
   'Southern Ridges Loop': { waypoints: ['Harbourfront MRT', 'Telok Blangah Hill Park', 'Hortpark', 'Kent Ridge MRT', 'Labrador Park MRT'], note: 'Ridge trail is pedestrian-only — this ride uses the roads below the ridge.' },
-  // Western Adventure Loop — brochure full loop (map green line):
-  // Choa Chu Kang Park (START) -> Pang Sua PC -> Bukit Panjang PC ->
-  // Zhenghua Park -> Dairy Farm Nature Park -> Bukit Batok Nature
-  // Park -> Bukit Batok East PC -> Ulu Pandan PC -> Jurong Lake Park
-  // -> Pandan Reservoir -> back via Jurong PC, Bukit Batok PC,
-  // Bukit Batok West PC, Choa Chu Kang PC -> CCK Park. Jelapang MRT
-  // anchors the Pang Sua north stretch (no park there); Bukit Gombak
-  // MRT anchors the return leg. Jurong Lake Gardens [103.7272711,
-  // 1.3345561] is the Photon-verified theme literal; Pandan Reservoir
-  // [103.74873, 1.31748] is the Pandan Reservoir Fitness Corner point.
-  // The built full loop is ~32 km (see the validation note above) —
-  // the page text's "20 km" does not reconcile with the map.
-  'Western Adventure Loop': { waypoints: ['Choa Chu Kang Park', 'Jelapang MRT', 'Bukit Panjang MRT', 'Zhenghua Nature Park', 'Dairy Farm Nature Park', 'Bukit Batok Nature Park', [103.7272711, 1.3345561], [103.74873, 1.31748], 'Bukit Gombak MRT'] },
+  // Western Adventure Loop — rebuilt v0.11.0 from the official NParks WAL
+  // brochure MAP (green "Park Connector" line, Apr 2016, 2 pp) + its
+  // "Highlights along the Loop" strip (a->b 3.9 via Bukit Batok PC, b->c
+  // 2.7, c->d 0.7, d->e 4.1 via Bukit Timah PC, e->f 1.5, f->g 3.7,
+  // g->h 4.8, h->a 7.4 via Choa Chu Kang; strip total 28.8 km). The
+  // brochure's printed "20 km" is the 9-connector PC-length table
+  // (19.9 km: Bukit Batok 2.0 + Bukit Batok West 1.0 + Choa Chu Kang
+  // 4.8 + Choa Chu Kang North 1.3 + Pang Sua 4.8 + Bukit Panjang 1.3
+  // + Bukit Timah 1.6 + Hillview 2.2 + Bukit Batok East 0.9) — it
+  // EXCLUDES Ulu Pandan PC, Jurong PC and the Bukit Timah detour, so
+  // it is not the green line's ridden distance; the green line as
+  // drawn is ~28.8 km (strip) and the clean ring builds to 29.18 km.
+  // Clockwise from CCK Park: Pang Sua PC north-east along the diagonal
+  // (pcn-77666-2) to where it meets the top edge (Villa Verde PC, lat
+  // ~1.389, at ~[103.7545,1.389]) — then top edge east (Stagmont/Villa
+  // Verde/Choa Chu Kang North PC, Woodlands Rd / Bukit Panjang Ring Rd)
+  // -> Zhenghua Park north end -> SOUTH through Zhenghua Park (pcn-77792,
+  // 2.87 km) -> Dairy Farm Rd east -> Dairy Farm NP east end -> SOUTH
+  // along the Bukit Timah PC (lng ~103.778-103.784, reserve east side) ->
+  // Bukit Timah PC south end -> WEST along the Bukit Timah PC
+  // (lat ~1.3476) -> Bukit Batok NP -> Bukit Batok East PC south ->
+  // Ulu Pandan PC south -> Jurong PC (lake east side) south to the
+  // Jurong junction -> WEST along the lake south shore (Jurong PC)
+  // to Jurong Lake Gardens -> NORTH along the lake west shore ->
+  // EAST along the lake north shore (lat ~1.343) -> Bukit Batok PC
+  // south end -> NORTH along Bukit Batok PC -> Bukit Batok West PC
+  // west -> Choa Chu Kang PC northwest -> CCK Park. NOTE: the northern
+  // river pcn-77664 (Pang Sua PC Stagmont Ring–CCK Way, lat 1.3935–1.405
+  // to Yew Tee/Stagmont) is NOT on the green line — its south end
+  // [103.75254,1.39353] is a three-way junction (north river / diagonal /
+  // top-edge chain) and anchoring there created a 0.27 km dead-end spur
+  // (route went north up the connector then back south to the top edge).
+  // The YELLOW short-loop line (Bukit Panjang PC, diagonal Pang Sua PC past
+  // Pending, Hillview PC direct Dairy Farm -> Bukit Batok NP) is NOT
+  // the green line and is not used. DISCLOSED DEVIATIONS (v0.11.0):
+  // (1) the route turns west at the lake south shore (lat ~1.334)
+  // and does not dip ~1 km south to Jurong Lake's southern tip: the
+  // routing graph has no southward PC from the Jurong junction to
+  // the tip (forcing it loops 3-5 km around the lake's southwest);
+  // the dataset's Jurong PC east side ends at the junction.
+  // (2) Pandan Reservoir (brochure stop 8) is NOT on the ring: it is
+  // a dead-end spur off the lake's south end (only a footway at its
+  // NE corner in the dataset/graph), and the brochure's own numbers
+  // (20 km table, 28.8 km strip) exclude it — see the reservoir
+  // variant measurement in tests/audit-v097-loops/wal-v011-legcheck.txt.
+  // The old v0.9.7 waypoints (Jelapang/Bukit Panjang MRT station
+  // anchors, the mislabelled Teban "Pandan Reservoir" point
+  // [103.74873, 1.31748], Bukit Gombak MRT return) are removed: they
+  // drove the three dead-end spurs (Pandan 1.40, Teban 0.88, Bukit
+  // Batok 0.37 km) and the 0.91 km Jurong Lake shared corridor.
+  'Western Adventure Loop': { waypoints: ['Choa Chu Kang Park', [103.7510, 1.3890], [103.7532, 1.3887], [103.7739, 1.3887], [103.7795, 1.3626], [103.7780, 1.3520], [103.7763, 1.3476], [103.7610, 1.3479], [103.7598, 1.3516], [103.7546, 1.3440], [103.73770, 1.33310], [103.72727, 1.33456], [103.7278, 1.3445], [103.7449, 1.3429], [103.7456, 1.3438]] },
 };
