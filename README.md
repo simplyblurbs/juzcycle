@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.10.0)
+# Cycling App — Singapore (v0.11.0)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.10.0-blue)
+![Version](https://img.shields.io/badge/version-v0.11.0-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -139,6 +139,48 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.11.0 release notes
+
+- **Western Adventure Loop rebuilt and verified (v0.11.0).** Rebuilt
+  from the official NParks WAL brochure MAP (green "Park Connector"
+  line, Apr 2016, 2 pp) — the v0.9.7 route followed the YELLOW
+  short-loop line; this build follows the GREEN line (Pang Sua
+  diagonal → top edge → Zhenghua → Dairy Farm → Bukit Timah detour →
+  Bukit Batok NP → Ulu Pandan PC → Jurong Lake → back). Built
+  29.18 km, 15 legs, closure 0 m, **0 dead-end spurs** (the three
+  v0.9.7 spurs are gone: Pandan 1.40, Teban 0.88, Bukit Batok
+  0.37 km). Distance resolved: built 29.18 km vs the brochure's
+  "Highlights along the Loop" strip total 28.8 km (+1.3%); the
+  printed "20 km" is the 9-connector PC-length table (19.9 km),
+  which EXCLUDES Ulu Pandan PC, Jurong PC and the Bukit Timah
+  detour, so it is not the green line's ridden distance. Legcheck
+  3 PASS on the dataset, 4 GAP (leg on the graph PC corridor,
+  dataset gappy/offset), 8 ROAD/MAP/APPROACH judged vs the brochure
+  map — no leg is a genuine route deviation
+  (tests/audit-v097-loops/wal-v011-legcheck.txt). Full record:
+  `~/workspace/goals/singapore-cycling-web-app/hidden_files/wal-v011-decision-item-20261205.md`.
+- **The 0.85 km Jurong diagonal shared corridor — ACCEPTED as
+  disclosed (Juz 2026-12-05).** The diagonal
+  [103.74724,1.34560] ↔ [103.74312,1.34059] is ridden southwest
+  outbound and northeast on the return — the brochure's own line
+  (its only PC corridor between the lake and Bukit Batok / Ulu
+  Pandan); no second PC path exists in the NParks dataset or OSM.
+  A graph fix was attempted and REJECTED on the evidence: the only
+  bypass is already in the graph (~40 unnamed footway/cycleway
+  fragments + crossings of 6 named roads through a housing estate
+  and motorway interchange) and using it abandons the brochure
+  corridor (median 289 m off the green line, max ~0.94 km, 88% of
+  samples >50 m) — it would change the lakeside park-connector
+  ride into estate footpaths. The panel caption discloses the
+  shared corridor in the app. Pandan Reservoir (brochure stop 8)
+  stays OFF the ring (Variant A, clean ring): it is a dead-end
+  spur off the lake's south end and the brochure's own numbers
+  exclude it; adding it as an out-and-back spur (Variant B,
+  30.37 km) adds a 0.60 km dead-end spur. The route also does not
+  dip ~1 km south to Jurong Lake's southern tip (no southward PC
+  from the Jurong junction in the graph; forcing it loops 3–5 km
+  around the lake's southwest).
 
 ## v0.10.0 release notes
 
