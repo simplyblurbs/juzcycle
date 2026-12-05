@@ -22,7 +22,7 @@ const region = getRegion('sg');
 // version string in the UI again (v0.9.0 shipped displaying v0.8.0
 // while the code was v0.9.0; Juz caught it). A static check pins this
 // to the service-worker cache version.
-const APP_VERSION = '0.9.8';
+const APP_VERSION = '0.9.9';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -41,9 +41,20 @@ const state = {
   // sums every segment including duplicates, so the real ride distance
   // per loop is computed in the background after load and cached here.
   loopRideKm: {},
-  // v0.9.8 (fix b, ECL only): the Eastern Coastal Loop's verified built
-  // route geometry, cached by precomputeRideKms so a selected ECL can
+  // v0.9.8 (fix b, ECL) + v0.9.9 (CUL): a loop's verified built route
+  // geometry, cached by precomputeRideKms so a selected loop can
   // draw the app's ride line instead of the raw dataset segments.
+  // Only the loops in VERIFIED_RIDE_LOOPS use this; the other loops
+  // keep drawing their raw dataset segments.
+  // Loops whose verified built route is drawn as the app's ride line
+  // when that loop alone is selected (fix b: v0.9.8 ECL, v0.9.9 CUL).
+  // A loop joins this list only after its per-leg brochure check and
+  // bar probes pass for the built route; the other loops keep drawing
+  // their raw NParks dataset segments.
+  // Note: CUL's built route carries four disclosed graph-gap legs
+  // (13, 31, 37, 46 — see regions/sg/index.js); the ride line shows
+  // the route as built, detours included, and the panel caption says
+  // so. It is the app's ride line, never official NParks geometry.
   loopRideGeom: {},
   ride: null, rainOn: false, follow: false, followWatch: null, pin: null,
   highlightedRide: null, deferredPrompt: null,
@@ -52,6 +63,12 @@ const state = {
   // separate from the local index so local hits always render first.
   addressResults: [], addressQuery: '',
 };
+// Loops whose verified built route is drawn as the app's ride line
+// when that loop alone is selected (fix b: v0.9.8 ECL, v0.9.9 CUL).
+// A loop joins this list only after its per-leg brochure check and
+// bar probes pass for the built route; the other loops keep drawing
+// their raw NParks dataset segments.
+const VERIFIED_RIDE_LOOPS = ['Eastern Coastal Loop', 'Central Urban Loop'];
 const addressSearch = (() => {
   // OneMap proxy URL: config first. A ?onemapProxy= URL parameter
   // overrides it — a harness/testing seam, so the browser check can
@@ -238,10 +255,10 @@ function addLayers() {
   src('highlight-src', { type: 'FeatureCollection', features: [] });
   line('highlight-casing', 'highlight-src', { 'line-color': casingColor(), 'line-width': 9, 'line-opacity': 0.9 });
   line('highlight', 'highlight-src', { 'line-color': '#0b6e4f', 'line-width': 5, 'line-opacity': 0.95 });
-  // v0.9.8 (fix b, ECL only): the Eastern Coastal Loop's verified built
-  // route, drawn as the app's ride line when ECL alone is selected —
-  // a separate source/layer from highlight-src and pcn-src so the
-  // three never overwrite each other.
+  // v0.9.8 (fix b, ECL) + v0.9.9 (CUL): a verified loop's built
+  // route, drawn as the app's ride line when that loop alone is
+  // selected — a separate source/layer from highlight-src and
+  // pcn-src so the three never overwrite each other.
   src('loopride-src', { type: 'FeatureCollection', features: [] });
   line('loopride-casing', 'loopride-src', { 'line-color': casingColor(), 'line-width': 9, 'line-opacity': 0.9 });
   line('loopride', 'loopride-src', { 'line-color': '#0b6e4f', 'line-width': 5, 'line-opacity': 0.95 });
@@ -327,15 +344,15 @@ function applyLayers() {
   const vis = (on) => on ? 'visible' : 'none';
   const L = state.layers;
   const visibleLoops = Object.entries(L.loops).filter(([, on]) => on).map(([n]) => n);
-  // v0.9.8 (fix b, ECL only): when the Eastern Coastal Loop alone is
+  // v0.9.8 (fix b, ECL) + v0.9.9 (CUL): when a verified loop alone is
   // selected, hide the raw NParks dataset segments and draw the
   // verified built route (the app's ride line) instead. Every other
   // combination draws the raw segments as before; All Paths (every
   // loop on) is unaffected, and other loops keep their current display.
-  const onlyEcl = visibleLoops.length === 1 && visibleLoops[0] === 'Eastern Coastal Loop';
-  const loopFilter = onlyEcl ? ['==', ['get', 'loop'], '__none__'] : (visibleLoops.length ? ['in', ['get', 'loop'], ['literal', visibleLoops]] : ['==', ['get', 'loop'], '__none__']);
+  const onlyVerified = visibleLoops.length === 1 && VERIFIED_RIDE_LOOPS.includes(visibleLoops[0]);
+  const loopFilter = onlyVerified ? ['==', ['get', 'loop'], '__none__'] : (visibleLoops.length ? ['in', ['get', 'loop'], ['literal', visibleLoops]] : ['==', ['get', 'loop'], '__none__']);
   for (const id of ['pcn', 'pcn-casing', 'pcn-hit']) { map.setFilter(id, loopFilter); map.setLayoutProperty(id, 'visibility', 'visible'); }
-  setLoopRideLine(onlyEcl ? 'Eastern Coastal Loop' : null);
+  setLoopRideLine(onlyVerified ? visibleLoops[0] : null);
   for (const id of ['rail-open', 'rail-closed', 'rail-casing']) map.setLayoutProperty(id, 'visibility', vis(L.rail));
   for (const id of ['paths', 'paths-casing']) map.setLayoutProperty(id, 'visibility', vis(L.paths));
   for (const id of ['parks-fill', 'reserves-fill']) map.setLayoutProperty(id, 'visibility', vis(L.parks));
@@ -356,10 +373,10 @@ function setHighlight(features) {
   if (!map || !map.getSource('highlight-src')) return;
   map.getSource('highlight-src').setData({ type: 'FeatureCollection', features: features || [] });
 }
-// v0.9.8 (fix b, ECL only): draw the Eastern Coastal Loop's verified
-// built route on the loopride source (the app's ride line). Any other
-// name — or null — clears it. Only ECL uses this; other loops keep
-// drawing their raw dataset segments.
+// v0.9.8 (fix b, ECL) + v0.9.9 (CUL): draw a verified loop's built
+// route on the loopride source (the app's ride line). Any other
+// name — or null — clears it. Only the VERIFIED_RIDE_LOOPS use this;
+// other loops keep drawing their raw dataset segments.
 function setLoopRideLine(name) {
   if (!map || !map.getSource('loopride-src')) return;
   const coords = name ? state.loopRideGeom[name] : null;
@@ -580,10 +597,15 @@ function renderLayersPanel() {
     badge: allPathsOn ? 'ON' : 'OFF', on: allPathsOn,
   }));
   rows.push('<div class="layers-group">Park Connector loops</div>');
-  // v0.9.8 (ECL only): the Eastern Coastal Loop's selected line is the
-  // app's own verified ride line, not official NParks geometry. Raw
-  // NParks segments show only under All Paths.
-  rows.push('<div class="layer-desc" style="padding:0 6px 6px">The Eastern Coastal Loop shows the app’s own verified ride line, not official NParks geometry. Raw NParks segments show only under All Paths.</div>');
+  // v0.9.8 (ECL) + v0.9.9 (CUL): a verified loop's selected line is
+  // the app's own ride line, not official NParks geometry. Raw
+  // NParks segments show only under All Paths. CUL's ride line
+  // includes four disclosed detours where the routing graph has no
+  // cycleable edge on the park connector (see regions/sg/index.js).
+  // The Pelton detour retraces 0.32 km of one street — accepted by
+  // Juz 2026-12-05 as a disclosed deviation, and disclosed to the
+  // rider in the caption below.
+  rows.push('<div class="layer-desc" style="padding:0 6px 6px">The Eastern Coastal Loop and Central Urban Loop show the app’s own verified ride line, not official NParks geometry. Raw NParks segments show only under All Paths. Central Urban Loop: 0.32 km at Pelton Canal is ridden twice — the canal path is missing from our routing data.</div>');
   // v0.9.6: only loops with a ride get a row. The seventh loop
   // (Adam PC, ~1.9 km) was removed 2026-12-04 at Juz's direction
   // — too short to be useful, and NParks does not publish it. Its
@@ -716,7 +738,7 @@ function renderLayersPanel() {
         const loop = s.loops.find((l) => l.name === id.slice(5));
         // Framing a loop shows only that loop (v0.9.7 one-at-a-time
         // display); framing a switched-off loop turns it back on.
-        if (loop) { showOnlyLoop(loop.name); frameBounds(loop.bounds); if (loop.name === 'Eastern Coastal Loop') setHighlight([]); else setHighlight(loop.features); state.highlightedRide = null; renderLayersPanel(); }
+        if (loop) { showOnlyLoop(loop.name); frameBounds(loop.bounds); if (VERIFIED_RIDE_LOOPS.includes(loop.name)) setHighlight([]); else setHighlight(loop.features); state.highlightedRide = null; renderLayersPanel(); }
       } else if (id.startsWith('fun:')) {
         showFunRide(id.slice(4), true);
       } else if (isNetworkRow(id)) {
@@ -1385,11 +1407,12 @@ function precomputeRideKms() {
       const built = buildLoopRoute(loop.name, fromCoords);
       if (built) {
         state.loopRideKm[loop.name] = built.route.distanceKm;
-        // v0.9.8 (fix b, ECL only): cache the built route geometry so
-        // a selected ECL can draw the app's ride line. applyLayers()
-        // re-runs so the line appears once it is cached (until then a
-        // lone ECL draws nothing — never the raw segments).
-        if (loop.name === 'Eastern Coastal Loop') { state.loopRideGeom[loop.name] = built.route.coords; applyLayers(); }
+        // v0.9.8 (fix b, ECL) + v0.9.9 (CUL): cache the built route
+        // geometry so a selected verified loop can draw the app's ride
+        // line. applyLayers() re-runs so the line appears once it is
+        // cached (until then a lone verified loop draws nothing —
+        // never the raw segments).
+        if (VERIFIED_RIDE_LOOPS.includes(loop.name)) { state.loopRideGeom[loop.name] = built.route.coords; applyLayers(); }
         renderLayersPanel();
       }
     }
@@ -2504,7 +2527,8 @@ function aboutHtml() {
   // (drawn only under All Paths), so the unfiltered count said
   // "7 PCN loops · 333 km" while the panel lists 6 loops totalling
   // 193 km of rides — a visible contradiction. The segment total is
-  // the same figure the panel rows sum to (1,159).
+  // the same figure the panel rows sum to (1,155 after the v0.9.9 CUL
+  // hygiene removed 4 Kallang PC duplicates; was 1,159 in v0.9.8).
   const rideLoops = s ? s.loops.filter((l) => LOOP_RIDES[l.name]) : [];
   const totalPcnSegs = rideLoops.reduce((a, l) => a + l.segments, 0);
   return `<dl class="sheet-list">
