@@ -522,17 +522,22 @@ export const LOOP_RIDES = {
   // and the router crossed to the west bank; the single leg stays on
   // the east bank, max 2 m). Dense anchors are used only where they
   // are graph nodes on the line; elsewhere one leg spans the whole
-  // PC stretch. EXCEPTION — Pelton Canal PC: the canal PC in the
-  // routing graph is ONE long edge [103.88136, 1.32234] ->
-  // [103.87579, 1.32059] whose endpoints are disconnected from the
-  // outer canal edges (a routing between the edge endpoint and the
-  // dataset vertex 18–26 m away detours 0.44–3.17 km — the endpoints
-  // sit on a graph island). So the Pelton anchors are the DATASET
-  // vertices [103.88154, 1.32243] and [103.87553, 1.32062], which
-  // snap to well-connected nodes on the outer canal edges (outer
-  // legs max 3–5 m); only the middle leg between them fails (see
-  // PELTON GAP below). Using the edge endpoints instead made the
-  // middle leg pass but broke BOTH outer legs (327 m, 573 m) — worse.
+  // PC stretch. Pelton Canal PC — FIXED in v0.10.0 (was the EXCEPTION):
+  // the canal PC in the routing graph was ONE long edge [103.88136,
+  // 1.32234] -> [103.87579, 1.32059] whose endpoints were disconnected
+  // from the outer canal edges (a routing between the edge endpoint
+  // and the dataset vertex 18–26 m away detoured 0.44–3.17 km — the
+  // endpoints sat on a graph island). The v0.10.0 graph fix adds a
+  // joint bridge node 63303 [103.87557,1.3207] <-> node 63306
+  // [103.87579,1.32059], 27 m, via NParks dataset pcn-78242 (Pelton
+  // Canal Park Connector) — see tests/audit-v097-loops/graph-fix-
+  // v010.md. The Pelton anchors remain the DATASET vertices
+  // [103.88154, 1.32243] and [103.87553, 1.32062], which snap to
+  // well-connected nodes on the outer canal edges; the middle leg
+  // between them now rides the canal (0.78 km for a 0.70 km chord,
+  // max 10 m off the dataset line — PASSES the legcheck). The 0.32 km
+  // Pelton retrace accepted as disclosed in v0.9.9 is GONE, and the
+  // in-app Pelton disclosure is removed in v0.10.0.
   // FOUR spurs on the brochure's green line are DROPPED, deliberately,
   // because Juz's bar forbids them (no dead end, no overlapping
   // duplicate trace) and the ring is complete and rideable without
@@ -552,23 +557,24 @@ export const LOOP_RIDES = {
   // loop ride omits them. Re-adding any spur as a labelled
   // out-and-back (the NEL CC-spur pattern) is a deliberate bar
   // exception Juz can order — it would fail the mechanical bar check.
-  // DISTANCE: the built ring is 30.51 km (legcheck,
+  // DISTANCE: the built ring is 28.71 km (v0.10.0 legcheck,
   // tests/audit-v097-loops/cul-v099-legcheck.txt, 48 legs, closure
   // 0 m; leg 26 Tai Seng -> Balam is FASTEST, 0.85 km on the KPE
-  // side road — see fastestLegs below). The on-PC ring is ~27.3 km:
-  // the built total is inflated by the three graph-gap detours — Pelton +1.93 km (leg 31, 2.58
-  // km ridden for a 0.65 km chord), Kallang +1.12 km (leg 37, 1.50
-  // km for a 0.38 km chord), Park +0.19 km (leg 46, 0.85 km for a
-  // 0.66 km chord) = +3.24 km. The brochure's published 36 km and
-  // printed leg sum 38.7 km INCLUDE the three out-and-back spurs
-  // (Whampoa 4.4 + Sungei Serangoon 4.3 + Jalan Pelikat 2.8 = 11.5
-  // km of re-ridden ground): ring 27.3 + spurs 11.5 = 38.8 km,
-  // matching the printed 38.7 km within 0.1 km. The ring is
-  // genuinely shorter than the brochure's total because the
-  // brochure's total counts re-ridden spur ground; it is NOT a
-  // shortcut — every ring leg traces the brochure's green line
-  // (per-leg check, tests/audit-v097-loops/cul-v099-legcheck.txt),
-  // except the four disclosed graph-gap legs (13, 31, 37, 46).
+  // side road — see fastestLegs below). The on-PC ring is ~27.4 km:
+  // the built total is inflated by the two remaining detours —
+  // Kallang +1.10 km (leg 37, 1.50 km ridden for a 0.40 km chord),
+  // Park +0.19 km (leg 46, 0.85 km for a 0.66 km chord) = +1.29 km.
+  // (The Pelton detour, +1.93 km in v0.9.9, is GONE in v0.10.0 — leg
+  // 31 now rides the canal, 0.78 km for a 0.70 km chord.) The
+  // brochure's published 36 km and printed leg sum 38.7 km INCLUDE
+  // the three out-and-back spurs (Whampoa 4.4 + Sungei Serangoon 4.3
+  // + Jalan Pelikat 2.8 = 11.5 km of re-ridden ground): ring 27.4 +
+  // spurs 11.5 = 38.9 km, matching the printed 38.7 km within
+  // 0.2 km. The ring is genuinely shorter than the brochure's total
+  // because the brochure's total counts re-ridden spur ground; it
+  // is NOT a shortcut — every ring leg traces the brochure's green
+  // line (per-leg check, tests/audit-v097-loops/cul-v099-legcheck.txt),
+  // except the three disclosed legs (13, 37, 46).
   // KALLANG GAP (disclosed, not fixed — same class as ECL's Siglap
   // deviation, v0.9.8): the routing graph has NO cycleable edge on
   // the Kallang PC between lat 1.3282 and 1.3316 (~0.38 km), on
@@ -583,34 +589,26 @@ export const LOOP_RIDES = {
   // tests/audit-v097-loops/cul-v099-legcheck.txt). The Kallang
   // detour itself is a road detour, not a dead end and not a
   // same-line retrace (the bar probe flags no Kallang retrace).
-  // But bar (a) as a whole FAILS on the Pelton stretch (see PELTON
-  // GAP below) — do not claim bar (a) passes. PELTON GAP (disclosed, not fixed — same class
-  // as ECL's Siglap): the Pelton Canal PC in the routing graph is
-  // one long PCN edge [103.88136, 1.32234] -> [103.87579, 1.32059]
-  // whose endpoints are disconnected from the outer canal edges, so
+  // BAR (a) now PASSES for CUL (v0.10.0): the bar probe shows 0
+  // runs, 0 km self-overlap. PELTON GAP — FIXED in v0.10.0 (was
+  // disclosed, not fixed): the Pelton Canal PC joint bridge (node
+  // 63303 <-> 63306, 27 m, pcn-78242) reconnects the canal edge, so
   // the middle leg [103.88154, 1.32243] -> [103.87553, 1.32062]
-  // detours south via roads (Sims Ave), max ~467 m from the canal
-  // PC, 2.58 km ridden for a 0.65 km chord. It FAILS the 50 m
-  // per-leg corridor check (see cul-v099-legcheck.txt). BAR PROBE
-  // (2026-12-05): the detour's northbound return arm and the next
-  // leg (32, Pelton -> Kallang) share a street for 0.32 km, so the
-  // built route re-rides that stretch in opposite directions —
-  // bar (a) FAILS on this one stretch (0.32 km unique retrace, 1
-  // dead-end spur per the verdict script). The Tai Seng retrace
-  // (0.45 km, Safest leg 26 reversing along the Paya Lebar PC) is
-  // FIXED by fastestLegs: [26] (see above) — the bar probe
-  // re-run shows only the Pelton 0.32 km remaining. Fixing Pelton
-  // means adding the missing canal PC edge to the shared routing
-  // graph — out of scope for a loop-only build. PARK GAP
-  // (disclosed, not fixed — same class): the Bishan-Ang Mo Kio Park
-  // path edge is broken near [103.84274, 1.36253], so the leg
-  // [103.84758, 1.35982] -> [103.84320, 1.36380] detours via a road,
-  // max ~137 m from the park path. It FAILS the 50 m check. Fixing
-  // any of the three gaps (Kallang, Pelton, Park) means adding the
-  // missing PC edge to the shared routing graph
-  // (regions/sg/data/routing.graph.json) — out of scope for a
-  // loop-only build (it would also change NERL, which shares the
-  // Serangoon PC).
+  // rides the canal (0.78 km for a 0.70 km chord, max 10 m off the
+  // dataset line — PASSES the legcheck). The 0.32 km Pelton retrace
+  // (the detour's northbound return arm sharing a street with leg
+  // 32) is gone. The Tai Seng retrace (0.45 km, Safest leg 26
+  // reversing along the Paya Lebar PC) is FIXED by fastestLegs: [26]
+  // (see above). PARK GAP (disclosed, not fixed — same class): the
+  // Bishan-Ang Mo Kio Park path edge is broken near [103.84274,
+  // 1.36253], so the leg [103.84758, 1.35982] -> [103.84320, 1.36380]
+  // detours via a road, max ~137 m from the park path. It FAILS the
+  // 50 m check. (Re-measurement in v0.10.0: node 147957 there is
+  // degree 3 and connected — the 137 m is the real PC winding vs the
+  // straighter dataset line, not a missing edge. No graph fix
+  // applies.) The Kallang closure is official (closed until 2H
+  // 2027) and must NOT be routed through. Full graph-fix record:
+  // tests/audit-v097-loops/graph-fix-v010.md.
   // The Tai Seng -> Balam connector has no dataset PC: the brochure's
   // green line runs south from Tai Seng MRT along the KPE side road
   // to the Balam PC north end [103.88886, 1.33278]. CORRECTION
@@ -665,19 +663,143 @@ export const LOOP_RIDES = {
   // Ulu Sembawang PC [103.7924139, 1.4195699] is a Photon-verified
   // literal.
   'Northern Explorer Loop': { waypoints: ['Woodlands Waterfront Park', 'Sembawang Park', 'Yishun Park', 'Lower Seletar Reservoir Park', 'Upper Seletar Reservoir Park', [103.77846, 1.41066], [103.77768, 1.40008], [103.77846, 1.41066], [103.7924139, 1.4195699]], fastestLegs: [4, 7] },
-  // North Eastern Riverine Loop — brochure order segments 1–12:
-  // Punggol Park -> Sengkang Riverside Park -> Punggol PC north ->
-  // Punggol Point Walk -> Punggol Point -> Promenade Nature Walk
-  // (Coney Island) -> Punggol Waterway loop (both banks) -> Riverside
-  // Walk -> Lorong Halus Wetland -> Sungei Serangoon PC -> Serangoon
-  // PC -> Buangkok PC -> Punggol Park (close). Sun Plaza Park is
-  // DROPPED (it is on Eastern Coastal, not Riverine). The waterway
-  // loop uses the dataset's own vertices: north bank
-  // [103.9026, 1.4113] ('Punggol Waterway Park 1' segment) and west
-  // end [103.89664, 1.40962] (south bank) — both Nominatim-verified
-  // as "Punggol Waterway". Lorong Halus Wetland [103.9242263,
-  // 1.3954625] is Photon-verified.
-  'North Eastern Riverine Loop': { waypoints: ['Punggol Park', 'Sengkang Riverside Park', 'Punggol Point MRT', 'Coney Island Park', 'Punggol Waterway Park', [103.9026, 1.4113], [103.89664, 1.40962], [103.9242263, 1.3954625]] },
+  // North Eastern Riverine Loop — rebuilt v0.10.0 from the official
+  // NParks NERL brochure MAP (nerl-brochure.pdf p.2, green line), not
+  // the v0.9.6 park-centroid chain. Brochure order, segments 1–12:
+  // Punggol PC (Gerald Dr – TPE – Waterway – Promenade) -> Punggol
+  // Point Walk -> Punggol Promenade Nature Walk (coast, past Coney
+  // Island, NEVER onto it) -> Punggol Waterway (both banks, see
+  // below) -> Punggol Promenade Riverside Walk -> Sungei Serangoon
+  // PC -> Serangoon PC -> Buangkok PC -> Punggol Park (close).
+  // Sun Plaza Park is NOT on this loop (NParks assigns it to Eastern
+  // Coastal) — do not re-add it.
+  // WATERWAY TOPOLOGY (read off the brochure map at 300 dpi +
+  // dataset vertices): the waterway has TWO banks, both green on the
+  // map. North bank: west-end junction [103.89664, 1.40962] -> east
+  // to the east-end bridge [103.91368, 1.40381] -> NE to the coast
+  // junction [103.91715, 1.40834]. South bank: west-end junction ->
+  // east to the east-end bridge -> SE to the mouth [103.92137,
+  // 1.39782]. The ring traverses the waterway as a THROUGH route:
+  // coast south -> north-east bank (coast [103.92135, 1.40458] ->
+  // [103.91838, 1.40048] -> bridge) -> north bank WEST to the west
+  // end -> south bank EAST back to the bridge -> south bank SE to
+  // the mouth -> Riverside Walk. The bridge is therefore visited
+  // TWICE (as a junction, not a retrace — north and south banks are
+  // different lines; the bar probe confirms 0 km same-line retrace).
+  // The coast south of [103.92135, 1.40458] (pcn-78359 to the mouth)
+  // is NOT on the green line — the map turns west onto the north-
+  // east bank at [103.92135, 1.40458].
+  // v0.9.7 FAILURES FIXED HERE: (1) Coney Island Park centroid
+  // [103.92300, 1.40834] pulled the route 1.18 km off the coast to
+  // an off-graph island point (far end 155 m from any graph node) —
+  // DROPPED; the coast is now anchored on the Nature Walk itself
+  // ([103.91401, 1.41616] -> [103.91715, 1.40834] ->
+  // [103.92135, 1.40458]). (2) Lorong Halus Wetland [103.9242263,
+  // 1.3954625] sits EAST of the green line, across the river — the
+  // route detoured 0.28 km to it and back. The wetland is a
+  // HIGHLIGHT you pass on the west bank, not a point on the line;
+  // the anchor is now the Riverside Walk through-line [103.92152,
+  // 1.39704] (dataset vertex, pcn-77722 east end). (3) The waterway
+  // sub-loop entry/exit shared corridors (0.42 + 0.22 km) are gone:
+  // the ring now passes THROUGH the west-end junction instead of
+  // entering/exiting a sub-loop from a waypoint 0.42 km away, and
+  // the waterway is traversed once, bank by bank. (4) The waterway
+  // east end was never reached in v0.9.7 (route turned back at the
+  // north-bank mid-point) — it is now anchored at the east-end
+  // bridge [103.91368, 1.40381] both ways.
+  // (5) L6 Point Walk: the v0.10.0 route took the inland Punggol Way
+  // cycleway (371 m off the coast) because Safest prefers the shorter
+  // inland line — the Point Walk IS in the graph as a pcn=1 cycleway
+  // (nodes 52273/52275/52266/52263/52267), so a mid anchor
+  // [103.91319, 1.41951] (pcn-78431 mid vertex) pins it. (6) L13
+  // south bank: Safest took the NORTH bank east (offroad) instead of
+  // the south bank (pcn=1 footway) — the route went up to lat 1.412
+  // and cut south to the bridge, retracing the north bank. The south
+  // bank IS in the graph as a pcn=1 footway (pcn-78145), so a mid
+  // anchor [103.90271, 1.40812] (pcn-78145 vertex) pins it. (7) The
+  // two park centroids are GONE as anchors: Punggol Park [103.89830,
+  // 1.37713] sits 196 m south of the Serangoon PC (it failed legs 0
+  // and 18) and Sengkang Riverside Park [103.88250, 1.39488] sits
+  // ~250 m west of the Punggol PC (it failed legs 2 and 3). Both
+  // parks are still PASSED on the route — the Serangoon PC runs
+  // through Punggol Park (pcn-77655) and the Punggol PC runs along
+  // Sengkang Riverside Park's east edge (pcn-77979) — but the anchors
+  // are now dataset vertices ON the PC line: Punggol Park
+  // [103.89805, 1.37888] (pcn-77655 start) and Sengkang
+  // [103.88650, 1.39766] (pcn-77979 north end). A centroid anchor
+  // would pull the route off the PC into a park-interior footway.
+  // (9) Anchor-snap corrections (2026-12-05, legcheck round 2): two
+  // dataset vertices snap to graph nodes 129–196 m away, off the PC
+  // — the contracted graph has no node near them. [103.88752,
+  // 1.40142] (pcn-78192 start) snaps to node 40471 [103.88723,
+  // 1.39968], 196 m south, 142 m off the PC; it is replaced by
+  // [103.88804, 1.40328] (node 40470, the south end of the ONE
+  // traversable pcn=1 edge on pcn-78192, edge 40753, 40470→40472,
+  // max 2 m off the dataset line). [103.89514, 1.40907] (pcn-78192
+  // end) snaps to a ROAD node 75009 [103.89618, 1.40856], 129 m
+  // away; it is DROPPED — the leg now runs 40472 [103.89329,
+  // 1.40725] (the pcn-78192 edge's north end) → junction [103.89604,
+  // 1.41021] via the waterway west-end pcn=1 cycleway (40472→40474→
+  // 40476→40506, all pcn=1). (10) Start/close moved [103.89805,
+  // 1.37888] → [103.89691, 1.37872] (pcn-78062 west end): the old
+  // start sat in a 130 m dataset gap between pcn-77655 and pcn-78062
+  // and failed leg 0 at 52 m; the new start is on the dataset line,
+  // still on the Serangoon PC at Punggol Park's west edge.
+  // GRAPH FIX (authorised by Juz 2026-12-05 ~16:55, done in v0.10.0 —
+  // see tests/audit-v097-loops/graph-fix-v010.md): the pcn=1 network
+  // WAS fragmented along the northward stretch, and the fix below
+  // reconnects it in the shared routing graph
+  // (scripts/build-osm-graph.mjs, so a rebuild reproduces it):
+  // 892 joint bridges island-wide (dead-end pairs <=50 m on the
+  // same NParks dataset segment, dot >= 0.7) + one explicit dataset
+  // edge. What it fixed here: pcn-78516's disconnected fragments
+  // (joint bridges reconnect the chain; the north end 73968→68313
+  // no longer detours 0.71 km) and pcn-78431's Point Walk chain
+  // (explicit dataset edge node 68313 <-> node 73966 along pcn-78431
+  // from the junction [103.90842,1.4211] — the chain passed 2 m
+  // from the junction without sharing a node; the hop junction→
+  // 73966 no longer detours 1.12 km). pcn-78192 still has exactly
+  // ONE pcn=1 edge (40470→40472); its north end (40472→junction)
+  // is crossed on the waterway cycleway, and its south end is
+  // reached by a clean 0.22 km hop — that is the real PC, not a
+  // gap. What the fix deliberately did NOT bridge: the pcn-77980/
+  // 77979 junction (highway=steps span the ~90 m gap — bridging
+  // would route cyclists down steps; the 0.46 km footway detour is
+  // the rideable route; leg 2 measures 67 m, documented).
+  // REMAINING NERL LEGCHECK FAILS (v0.10.0, 25/29 PASS — see
+  // tests/audit-v097-loops/nerl-v010-legcheck.txt): leg 2 (67 m,
+  // steps, above), leg 5 (142 m — dataset pcn-78398 doubles back on
+  // itself; the route follows the rideable PC), leg 9 (127 m —
+  // pcn-78516 dataset/PC alignment), leg 21 (156 m — cost tie, NOT
+  // a graph gap: the north-bank way's west portion IS connected end
+  // to end but is 1.28 km via the dip while the park cut is 1.27 km,
+  // so the router takes the cut; a dip-pin anchor was tried and
+  // reverted because it created a 0.23 km same-line retrace).
+  // (11) NORTH-BANK RE-ANCHOR (2026-12-05, graph-fix v0.10.0): the leg
+  // bridge -> [103.90260, 1.41130] rode the SOUTH bank (mean 5 m off
+  // it, 54 m off the north bank) because that anchor sits ~90 m off
+  // the north-bank way and the south bank (2.82 km) is shorter than
+  // the north bank (3.94 km), so Safest picked the south bank both
+  // ways — 3.98 km same-line retrace. The north bank is now pinned
+  // with anchors ON OSM way 163791722 (cycleway, bicycle=designated,
+  // "Punggol Waterway", 205 pts, 3.935 km) — the official north-bank
+  // line, traced within 50 m by NParks dataset pcn-77723 (68 pts,
+  // 100% within 50 m) and pcn-78109 (255 pts, 100% within 50 m).
+  // Anchors are way vertices with a graph node within 20 m, so the
+  // router snaps onto the way, not onto the south bank. OUTCOME
+  // (v0.10.0, rebuilt graph): NERL 24.83 km, 29 legs, closure 0 m;
+  // bar self-overlap 0.6 km total — same-line 0.2 km, both
+  // dir=cross (bridge-junction crossings, not retrace), parallel
+  // 0.4 km; no dead-end spurs. North-bank legs 17-20 PASS (max
+  // 1-14 m); south-bank legs 22-23 PASS (max 4-6 m). DATASET
+  // HYGIENE (v0.10.0, checked, nothing to remove): NERL has 58
+  // dataset features and ZERO exact duplicates (bar probe:
+  // exact-duplicate extra 0 km in 0 geometries), so no NERL
+  // feature was removed — unlike CUL's v0.9.9 Kallang hygiene.
+  // (The 7 exact duplicates in the dataset are all Southern Ridges
+  // pcn-77951-1..7 duplicating pcn-77833-7..13 — NOT NERL, and SR
+  // awaits its one-at-a-time rebuild; left untouched.)
+  'North Eastern Riverine Loop': { waypoints: [[103.89691, 1.37872], [103.88871, 1.38169], [103.87639, 1.37915], [103.87755, 1.38338], [103.88113, 1.38833], [103.88650, 1.39766], [103.88804, 1.40328], [103.89329, 1.40725], [103.89604, 1.41021], [103.89643, 1.41077], [103.90609, 1.42015], [103.90842, 1.42110], [103.91319, 1.41951], [103.91401, 1.41616], [103.91715, 1.40834], [103.92135, 1.40458], [103.91838, 1.40048], [103.91368, 1.40381], [103.91343, 1.40338], [103.90804, 1.40711], [103.90673, 1.41046], [103.90343, 1.41133], [103.89664, 1.40962], [103.90271, 1.40812], [103.91368, 1.40381], [103.92137, 1.39782], [103.92152, 1.39704], [103.91588, 1.39082], [103.90412, 1.37981]] },
   // Southern Ridges Loop — NParks DIY walk Route A order (Mount Faber
   // -> Telok Blangah Hill Park -> HortPark -> Kent Ridge Park) +
   // Labrador via Route B. The ridge trail itself is pedestrian-only,
