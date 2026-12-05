@@ -22,7 +22,7 @@ const region = getRegion('sg');
 // version string in the UI again (v0.9.0 shipped displaying v0.8.0
 // while the code was v0.9.0; Juz caught it). A static check pins this
 // to the service-worker cache version.
-const APP_VERSION = '0.9.9';
+const APP_VERSION = '0.10.0';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -41,20 +41,25 @@ const state = {
   // sums every segment including duplicates, so the real ride distance
   // per loop is computed in the background after load and cached here.
   loopRideKm: {},
-  // v0.9.8 (fix b, ECL) + v0.9.9 (CUL): a loop's verified built route
-  // geometry, cached by precomputeRideKms so a selected loop can
-  // draw the app's ride line instead of the raw dataset segments.
-  // Only the loops in VERIFIED_RIDE_LOOPS use this; the other loops
-  // keep drawing their raw dataset segments.
+  // v0.9.8 (fix b, ECL) + v0.9.9 (CUL) + v0.10.0 (NERL): a loop's
+  // verified built route geometry, cached by precomputeRideKms so a
+  // selected loop can draw the app's ride line instead of the raw
+  // dataset segments. Only the loops in VERIFIED_RIDE_LOOPS use
+  // this; the other loops keep drawing their raw dataset segments.
   // Loops whose verified built route is drawn as the app's ride line
-  // when that loop alone is selected (fix b: v0.9.8 ECL, v0.9.9 CUL).
-  // A loop joins this list only after its per-leg brochure check and
-  // bar probes pass for the built route; the other loops keep drawing
-  // their raw NParks dataset segments.
-  // Note: CUL's built route carries four disclosed graph-gap legs
-  // (13, 31, 37, 46 — see regions/sg/index.js); the ride line shows
-  // the route as built, detours included, and the panel caption says
-  // so. It is the app's ride line, never official NParks geometry.
+  // when that loop alone is selected (fix b: v0.9.8 ECL, v0.9.9 CUL,
+  // v0.10.0 NERL). A loop joins this list only after its per-leg
+  // brochure check and bar probes pass for the built route; the
+  // other loops keep drawing their raw NParks dataset segments.
+  // Note: CUL's built route carries three disclosed detours (legs
+  // 13, 37, 46 — see regions/sg/index.js); the Pelton 0.32 km
+  // retrace accepted as disclosed in v0.9.9 is GONE in v0.10.0 (the
+  // graph fix reconnected the canal PC). NERL's built route carries
+  // four disclosed deviations (legs 2, 5, 9, 21 — see
+  // regions/sg/index.js and tests/audit-v097-loops/graph-fix-v010.md).
+  // The ride line shows the route as built, detours included, and
+  // the panel caption says so. It is the app's ride line, never
+  // official NParks geometry.
   loopRideGeom: {},
   ride: null, rainOn: false, follow: false, followWatch: null, pin: null,
   highlightedRide: null, deferredPrompt: null,
@@ -64,11 +69,11 @@ const state = {
   addressResults: [], addressQuery: '',
 };
 // Loops whose verified built route is drawn as the app's ride line
-// when that loop alone is selected (fix b: v0.9.8 ECL, v0.9.9 CUL).
-// A loop joins this list only after its per-leg brochure check and
-// bar probes pass for the built route; the other loops keep drawing
-// their raw NParks dataset segments.
-const VERIFIED_RIDE_LOOPS = ['Eastern Coastal Loop', 'Central Urban Loop'];
+// when that loop alone is selected (fix b: v0.9.8 ECL, v0.9.9 CUL,
+// v0.10.0 NERL). A loop joins this list only after its per-leg
+// brochure check and bar probes pass for the built route; the other
+// loops keep drawing their raw NParks dataset segments.
+const VERIFIED_RIDE_LOOPS = ['Eastern Coastal Loop', 'Central Urban Loop', 'North Eastern Riverine Loop'];
 const addressSearch = (() => {
   // OneMap proxy URL: config first. A ?onemapProxy= URL parameter
   // overrides it — a harness/testing seam, so the browser check can
@@ -597,15 +602,16 @@ function renderLayersPanel() {
     badge: allPathsOn ? 'ON' : 'OFF', on: allPathsOn,
   }));
   rows.push('<div class="layers-group">Park Connector loops</div>');
-  // v0.9.8 (ECL) + v0.9.9 (CUL): a verified loop's selected line is
-  // the app's own ride line, not official NParks geometry. Raw
-  // NParks segments show only under All Paths. CUL's ride line
-  // includes four disclosed detours where the routing graph has no
-  // cycleable edge on the park connector (see regions/sg/index.js).
-  // The Pelton detour retraces 0.32 km of one street — accepted by
-  // Juz 2026-12-05 as a disclosed deviation, and disclosed to the
-  // rider in the caption below.
-  rows.push('<div class="layer-desc" style="padding:0 6px 6px">The Eastern Coastal Loop and Central Urban Loop show the app’s own verified ride line, not official NParks geometry. Raw NParks segments show only under All Paths. Central Urban Loop: 0.32 km at Pelton Canal is ridden twice — the canal path is missing from our routing data.</div>');
+  // v0.9.8 (ECL) + v0.9.9 (CUL) + v0.10.0 (NERL): a verified loop's
+  // selected line is the app's own ride line, not official NParks
+  // geometry. Raw NParks segments show only under All Paths. The
+  // ride line shows the route as built, detours included: Central
+  // Urban Loop detours around the closed Kallang Park Connector
+  // (until 2H 2027); North Eastern Riverine Loop cuts through the
+  // park for ~0.5 km at the Punggol Waterway's west end instead of
+  // following the waterfront. The Pelton Canal retrace disclosed in
+  // v0.9.9 is gone in v0.10.0 — the canal path is reconnected.
+  rows.push('<div class="layer-desc" style="padding:0 6px 6px">The Eastern Coastal Loop, Central Urban Loop and North Eastern Riverine Loop show the app’s own verified ride line, not official NParks geometry. Raw NParks segments show only under All Paths. Central Urban Loop detours around the closed Kallang Park Connector (until 2H 2027); North Eastern Riverine Loop cuts through the park for ~0.5 km at the Punggol Waterway’s west end instead of following the waterfront.</div>');
   // v0.9.6: only loops with a ride get a row. The seventh loop
   // (Adam PC, ~1.9 km) was removed 2026-12-04 at Juz's direction
   // — too short to be useful, and NParks does not publish it. Its
