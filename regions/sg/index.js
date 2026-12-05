@@ -502,13 +502,148 @@ export const LOOP_RIDES = {
   // run is ~0.95 km of two distinct paths (coastal road in,
   // pcn-78458 out) running side-by-side at the Pasir Ris junction.
   'Eastern Coastal Loop': { waypoints: [[103.86650, 1.29408], 'East Coast Park Area A', 'East Coast Park Area C', [103.93396, 1.30590], [103.95792, 1.31428], [103.97958, 1.32540], [104.00487, 1.37182], [103.98847, 1.39111], [103.95589, 1.37808], [103.96662, 1.36608], [103.96082, 1.35385], [103.95242, 1.34618], [103.95178, 1.32984], [103.95604, 1.32001], [103.93486, 1.31417], [103.9188, 1.31], [103.87344, 1.29871]], fastestLegs: [5, 7] },
-  // Central Urban Loop — brochure order segments 1–13: Bishan-Ang Mo
-  // Kio Park -> AMK Town Garden West -> AMK Ave 5 PC -> Buangkok PC
-  // -> Serangoon PC -> Hougang Ave 3 PC -> Jalan Pelikat PC -> Paya
-  // Lebar PC -> Balam PC -> Pelton Canal PC -> Whampoa PC -> Kallang
-  // PC -> Bishan-Ang Mo Kio Park. Kovan MRT sits on the Hougang arm;
-  // Paya Lebar MRT [103.8921238, 1.3163845] is Photon-verified.
-  'Central Urban Loop': { waypoints: ['Bishan-ang Mo Kio Park (river Plains)', 'Ang Mo Kio Town Garden West', 'Buangkok MRT', 'Hougang MRT', 'Kovan MRT', 'Paya Lebar MRT', 'Kallang Riverside Park'] },
+  // Central Urban Loop — v0.9.9 rebuilt from the official NParks CUL
+  // brochure MAP (tests/audit-loops-network-themes/official-nparks/
+  // cul-map.jpg) + brochure text (segments 1–13), traced along the
+  // drawn green line in brochure order: Bishan-Ang Mo Kio Park (d) ->
+  // Ang Mo Kio PC (Ave 6) -> Ang Mo Kio Town Garden West (e) -> AMK
+  // Ave 5 PC -> Buangkok PC -> Serangoon PC (river, EAST side) ->
+  // Hougang Ave 3 PC -> Paya Lebar PC -> Balam PC -> Pelton Canal PC
+  // -> Kallang PC (river) -> Bishan-Ang Mo Kio Park (close). Anchors
+  // are ROUTING-GRAPH nodes ON the brochure line (verified: a graph
+  // node within 15 m of the dataset PC line), NOT dataset vertices.
+  // Dataset vertices are "indicative" and can sit 60–137 m from the
+  // nearest graph node, which then snaps to an off-PC road and sends
+  // the router down the wrong bank/road (this is what broke legs 16,
+  // 17, 36, 40, 41, 47 in the first 49-anchor draft: splitting a leg
+  // at a dataset vertex made it WORSE, e.g. Pelton split 4.37 km /
+  // 1,046 m). The Serangoon PC south leg is a SINGLE leg
+  // junction->Hougang (no mid anchors: mid anchors snapped off-PC
+  // and the router crossed to the west bank; the single leg stays on
+  // the east bank, max 2 m). Dense anchors are used only where they
+  // are graph nodes on the line; elsewhere one leg spans the whole
+  // PC stretch. EXCEPTION — Pelton Canal PC: the canal PC in the
+  // routing graph is ONE long edge [103.88136, 1.32234] ->
+  // [103.87579, 1.32059] whose endpoints are disconnected from the
+  // outer canal edges (a routing between the edge endpoint and the
+  // dataset vertex 18–26 m away detours 0.44–3.17 km — the endpoints
+  // sit on a graph island). So the Pelton anchors are the DATASET
+  // vertices [103.88154, 1.32243] and [103.87553, 1.32062], which
+  // snap to well-connected nodes on the outer canal edges (outer
+  // legs max 3–5 m); only the middle leg between them fails (see
+  // PELTON GAP below). Using the edge endpoints instead made the
+  // middle leg pass but broke BOTH outer legs (327 m, 573 m) — worse.
+  // FOUR spurs on the brochure's green line are DROPPED, deliberately,
+  // because Juz's bar forbids them (no dead end, no overlapping
+  // duplicate trace) and the ring is complete and rideable without
+  // them (Juz's rideability rule, NEL CC spur 2026-12-04): (1) the
+  // Sungei Serangoon PC north arm from the Serangoon junction
+  // [103.90412, 1.37981] (2.16 km each way) — the loop turns south
+  // at the junction; (2) the Jalan Pelikat PC west to Kovan
+  // [103.87979, 1.35326] (1.42 km each way) — the loop passes the
+  // junction and continues south on Hougang Ave 3; (3) the Whampoa PC
+  // west to Toa Payoh Town Park (a) (2.2 km each way) — the loop
+  // passes the Kallang/Whampoa junction (b) and continues north on
+  // the Kallang PC, so highlight (a) Toa Payoh Town Park is NOT on
+  // the ride (disclosed, not hidden); (4) the Kallang PC south of
+  // the Pelton junction to Kallang Riverside Park (2.0 km each way)
+  // — the loop turns north at the Pelton junction. The dataset
+  // segments for all four spurs stay drawn under All Paths; only the
+  // loop ride omits them. Re-adding any spur as a labelled
+  // out-and-back (the NEL CC-spur pattern) is a deliberate bar
+  // exception Juz can order — it would fail the mechanical bar check.
+  // DISTANCE: the built ring is 30.51 km (legcheck,
+  // tests/audit-v097-loops/cul-v099-legcheck.txt, 48 legs, closure
+  // 0 m; leg 26 Tai Seng -> Balam is FASTEST, 0.85 km on the KPE
+  // side road — see fastestLegs below). The on-PC ring is ~27.3 km:
+  // the built total is inflated by the three graph-gap detours — Pelton +1.93 km (leg 31, 2.58
+  // km ridden for a 0.65 km chord), Kallang +1.12 km (leg 37, 1.50
+  // km for a 0.38 km chord), Park +0.19 km (leg 46, 0.85 km for a
+  // 0.66 km chord) = +3.24 km. The brochure's published 36 km and
+  // printed leg sum 38.7 km INCLUDE the three out-and-back spurs
+  // (Whampoa 4.4 + Sungei Serangoon 4.3 + Jalan Pelikat 2.8 = 11.5
+  // km of re-ridden ground): ring 27.3 + spurs 11.5 = 38.8 km,
+  // matching the printed 38.7 km within 0.1 km. The ring is
+  // genuinely shorter than the brochure's total because the
+  // brochure's total counts re-ridden spur ground; it is NOT a
+  // shortcut — every ring leg traces the brochure's green line
+  // (per-leg check, tests/audit-v097-loops/cul-v099-legcheck.txt),
+  // except the four disclosed graph-gap legs (13, 31, 37, 46).
+  // KALLANG GAP (disclosed, not fixed — same class as ECL's Siglap
+  // deviation, v0.9.8): the routing graph has NO cycleable edge on
+  // the Kallang PC between lat 1.3282 and 1.3316 (~0.38 km), on
+  // either bank — verified by routing between PC graph nodes, west-
+  // bank nodes, and the full stretch, in both safest and balanced
+  // profiles (all detour east via roads; the nearest PCN-flagged
+  // edges there are a 0.03 km service fragment and a primary-road
+  // edge that is not the PC). The leg [103.86534, 1.32816] ->
+  // [103.86408, 1.33157] therefore detours east via roads, max
+  // ~282 m from the Kallang PC, ~1.3 km ridden for a 0.38 km chord.
+  // It FAILS the 50 m per-leg corridor check (see
+  // tests/audit-v097-loops/cul-v099-legcheck.txt). The Kallang
+  // detour itself is a road detour, not a dead end and not a
+  // same-line retrace (the bar probe flags no Kallang retrace).
+  // But bar (a) as a whole FAILS on the Pelton stretch (see PELTON
+  // GAP below) — do not claim bar (a) passes. PELTON GAP (disclosed, not fixed — same class
+  // as ECL's Siglap): the Pelton Canal PC in the routing graph is
+  // one long PCN edge [103.88136, 1.32234] -> [103.87579, 1.32059]
+  // whose endpoints are disconnected from the outer canal edges, so
+  // the middle leg [103.88154, 1.32243] -> [103.87553, 1.32062]
+  // detours south via roads (Sims Ave), max ~467 m from the canal
+  // PC, 2.58 km ridden for a 0.65 km chord. It FAILS the 50 m
+  // per-leg corridor check (see cul-v099-legcheck.txt). BAR PROBE
+  // (2026-12-05): the detour's northbound return arm and the next
+  // leg (32, Pelton -> Kallang) share a street for 0.32 km, so the
+  // built route re-rides that stretch in opposite directions —
+  // bar (a) FAILS on this one stretch (0.32 km unique retrace, 1
+  // dead-end spur per the verdict script). The Tai Seng retrace
+  // (0.45 km, Safest leg 26 reversing along the Paya Lebar PC) is
+  // FIXED by fastestLegs: [26] (see above) — the bar probe
+  // re-run shows only the Pelton 0.32 km remaining. Fixing Pelton
+  // means adding the missing canal PC edge to the shared routing
+  // graph — out of scope for a loop-only build. PARK GAP
+  // (disclosed, not fixed — same class): the Bishan-Ang Mo Kio Park
+  // path edge is broken near [103.84274, 1.36253], so the leg
+  // [103.84758, 1.35982] -> [103.84320, 1.36380] detours via a road,
+  // max ~137 m from the park path. It FAILS the 50 m check. Fixing
+  // any of the three gaps (Kallang, Pelton, Park) means adding the
+  // missing PC edge to the shared routing graph
+  // (regions/sg/data/routing.graph.json) — out of scope for a
+  // loop-only build (it would also change NERL, which shares the
+  // Serangoon PC).
+  // The Tai Seng -> Balam connector has no dataset PC: the brochure's
+  // green line runs south from Tai Seng MRT along the KPE side road
+  // to the Balam PC north end [103.88886, 1.33278]. CORRECTION
+  // (bar probe, 2026-12-05): the SAFEST leg 26 does NOT take the
+  // side road — Safest prefers offroad (cost 1.0) over onroad (6.0),
+  // so it REVERSES along the Paya Lebar PC (within 3 m of the
+  // northbound legs 24–25), a 0.45 km same-line retrace that FAILS
+  // bar (a). The KPE side road is a separate path ~30–80 m WEST of
+  // the Paya Lebar PC (measured: fastest leg 26 passes [103.88706,
+  // 1.33819] and [103.88820, 1.33582], 34–77 m west of the PC). So
+  // leg 26 is routed FASTEST (fastestLegs: [26], the ECL pattern):
+  // fastest takes the side road, parallel to the PC, not on it.
+  // The old comment's "~150–300 m east — not same-line retrace"
+  // was WRONG (unverified estimate); the bar probe proved the
+  // Safest leg retraces. Do not re-add that claim. The Hougang Ave 3
+  // PC bows east to [103.89580, 1.33780] then returns west; anchors
+  // follow the bow. The Kallang PC north stretch is the dataset
+  // chain (Pelton junction -> b -> c). DATASET HYGIENE
+  // Hougang Ave 3 PC bows east to [103.89580, 1.33780] then returns
+  // west; anchors follow the bow. The Kallang PC north stretch is
+  // the dataset chain (Pelton junction -> b -> c). DATASET HYGIENE
+  // (v0.9.9, ours, labelled as such): removed 4 Kallang PC
+  // same-line duplicate features from pcn.loops.geojson (1.99 km;
+  // 1,167 -> 1,163 features): pcn-78327 (exact duplicate of
+  // pcn-78344, 0.20 km, byte-identical coords), pcn-78327-1 (same
+  // line as pcn-78344-1, 0.95 km, maxDev 5 m), pcn-78327-2 (same
+  // line as pcn-78263-2, 0.03 km, maxDev 3 m), pcn-77862 (same line
+  // as pcn-78344-2, 0.80 km, maxDev 3 m). Kept pcn-78344,
+  // pcn-78344-1, pcn-78344-2, pcn-78263-2, which form the continuous
+  // chain. The Hougang Ave 3 overlap (pcn-78127 vs pcn-78275,
+  // ~0.45 km) and Whampoa parallels do NOT share endpoints and
+  // were NOT removed (unsafe to delete by endpoint matching).
+  'Central Urban Loop': { waypoints: [[103.84286, 1.36448], [103.84413, 1.36673], [103.84524, 1.36893], [103.84522, 1.37164], [103.84484, 1.37747], [103.85100, 1.37639], [103.85772, 1.37662], [103.86292, 1.37801], [103.86981, 1.37879], [103.87639, 1.37915], [103.88118, 1.37935], [103.88835, 1.38194], [103.88871, 1.38169], [103.89266, 1.37974], [103.89694, 1.37870], [103.90412, 1.37981], [103.89551, 1.36199], [103.89533, 1.36187], [103.89180, 1.35554], [103.89050, 1.35234], [103.88950, 1.34900], [103.89130, 1.34300], [103.89580, 1.33780], [103.88929, 1.33394], [103.88927, 1.33392], [103.88850, 1.33590], [103.88687, 1.33922], [103.88886, 1.33278], [103.88600, 1.33120], [103.88498, 1.32739], [103.88523, 1.32715], [103.88154, 1.32243], [103.87553, 1.32062], [103.87033, 1.31568], [103.87010, 1.31610], [103.86760, 1.32400], [103.86516, 1.32625], [103.86534, 1.32816], [103.86408, 1.33157], [103.86411, 1.33584], [103.86040, 1.33970], [103.85740, 1.34300], [103.85500, 1.35140], [103.85040, 1.35690], [103.85017, 1.35709], [103.84839, 1.35925], [103.84758, 1.35982], [103.84320, 1.36380]], fastestLegs: [26] },
   // Northern Explorer Loop — brochure full loop, segments 2–11:
   // Woodlands Waterfront -> Sembawang Park -> Yishun Park -> Lower
   // Seletar -> Upper Seletar -> Mandai PC -> Central Catchment PC
