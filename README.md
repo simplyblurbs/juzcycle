@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.11.1)
+# Cycling App — Singapore (v0.12.0)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.11.1-blue)
+![Version](https://img.shields.io/badge/version-v0.12.0-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -139,6 +139,58 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.12.0 release notes
+
+- **Northern Explorer Loop rebuilt and verified (v0.12.0).**
+  Rebuilt from the official NParks NEL brochure map
+  (`nel-map.jpg`), traced along the drawn green line in brochure
+  order: Woodlands Ave 7 PC → Canberra PC → Canberra-Sembawang
+  PC → Sembawang Park → coast road link → Simpang Kiri PC →
+  Yishun PC → Khatib Bongsu PC (south-west half) → Mandai PC →
+  Ulu Sembawang PC → Woodlands (SLE) PC → Woodlands Ave 2 PC →
+  close. Built ring **24.69 km**, closure 0 m, 0 km same-line
+  retrace, 0 dead-end spurs. A lone Northern Explorer Loop now
+  draws the app's verified ride line, not the raw dataset
+  segments (raw segments show only under All Paths).
+- **Distance resolved.** The brochure prints 18 segment lengths
+  totalling 36.3 km; segments 2–11 sum to exactly 25.0 km (the
+  full loop) and segments 1 + 12–18 to 11.3 km (the short
+  western-Woodlands loop); the brochure never labels the split.
+  Segments 2–11 alone do not close, so the ring closes via
+  Woodlands (SLE) PC + Woodlands Ave 2 PC (2.33 km built). The
+  printed 25.0 km counts three brochure spurs the ring drops
+  (below) and excludes the closure, the Sembawang Park
+  through-path and the coast road link (2.14 km built); printed
+  segment lengths are approximate (Canberra-Sembawang printed
+  1.0 km, built 1.71 km; Ulu Sembawang printed 1.5 km, built
+  2.15 km). Built 24.69 km against printed 25.0 km is accounted
+  for, not a shortcut: per-leg check in
+  `tests/audit-v097-loops/nel-v012-legcheck.txt`.
+- **Three brochure spurs dropped** (no dead ends, no circling
+  overlap — the CUL/WAL precedent): Sembawang PC (segment 3,
+  north spur to the coast), the Khatib Bongsu PC north-east
+  branch past Yishun Park (segment 8's far half), and Central
+  Catchment PC (segment 10, south spur off Mandai Rd). All three
+  stay drawn under All Paths.
+- **Central Catchment variants measured** (rideability rule):
+  Variant A, the clean ring without the spur, is 24.69 km with
+  0 km retrace and 0 dead-end spurs. Variant B, ring + CC
+  out-and-back, is 29.40 km: the 1.22 km spur is a dead end and
+  1.83 km of unique ground (spur + Mandai Rd west stretch) is
+  ridden twice. Variant A ships.
+- **Coast link disclosed.** The brochure map draws no green
+  connector between Sembawang Park and the Simpang Kiri PC north
+  end. The ride links them by road east via Andrews Ave / Jalan
+  Mempurong (1.61 km, Fastest profile; Safest backtracks down
+  the Canberra-Sembawang PC). That link is the app's own routing,
+  not NParks geometry. The Ave 12 PC diagonal (segment 18) was
+  not used for closure: its north end does not connect cleanly
+  to the Ave 7/Canberra junction in the routing graph (probed
+  legs loop east and back), and using it would drop segment 2
+  (Woodlands Ave 7 PC) from the ride.
+- **Dataset hygiene checked:** 0 exact-duplicate geometries in
+  the Northern Explorer dataset; nothing removed.
 
 ## v0.11.1 release notes
 
