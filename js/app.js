@@ -22,7 +22,7 @@ const region = getRegion('sg');
 // version string in the UI again (v0.9.0 shipped displaying v0.8.0
 // while the code was v0.9.0; Juz caught it). A static check pins this
 // to the service-worker cache version.
-const APP_VERSION = '0.12.0';
+const APP_VERSION = '0.13.0';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -42,17 +42,18 @@ const state = {
   // per loop is computed in the background after load and cached here.
   loopRideKm: {},
   // v0.9.8 (fix b, ECL) + v0.9.9 (CUL) + v0.10.0 (NERL) + v0.11.0
-  // (WAL) + v0.12.0 (NEL): a loop's verified built route geometry,
+  // (WAL) + v0.12.0 (NEL) + v0.13.0 (SR): a loop's verified built
+  // route geometry,
   // cached by precomputeRideKms so a selected loop can draw the
   // app's ride line instead of the raw dataset segments. Only the
   // loops in VERIFIED_RIDE_LOOPS use this; the other loops keep
   // drawing their raw dataset segments.
   // Loops whose verified built route is drawn as the app's ride line
   // when that loop alone is selected (fix b: v0.9.8 ECL, v0.9.9 CUL,
-  // v0.10.0 NERL, v0.11.0 WAL, v0.12.0 NEL). A loop joins this list
-  // only after its per-leg brochure check and bar probes pass for
-  // the built route; the other loops keep drawing their raw NParks
-  // dataset segments.
+  // v0.10.0 NERL, v0.11.0 WAL, v0.12.0 NEL, v0.13.0 SR — all six
+  // loops now verified). A loop joins this list only after its
+  // per-leg brochure check and bar probes pass for the built route;
+  // the other loops keep drawing their raw NParks dataset segments.
   // Note: CUL's built route carries three disclosed detours (legs
   // 13, 37, 46 — see regions/sg/index.js); the Pelton 0.32 km
   // retrace accepted as disclosed in v0.9.9 is GONE in v0.10.0 (the
@@ -61,7 +62,9 @@ const state = {
   // regions/sg/index.js and tests/audit-v097-loops/graph-fix-v010.md).
   // WAL rides the 0.85 km Jurong diagonal twice (the brochure's own
   // corridor both ways). NEL drops three brochure spurs and uses a
-  // road coast link at Sembawang Park (see regions/sg/index.js).
+  // road coast link at Sembawang Park (see regions/sg/index.js). SR
+  // is a cycling circuit below the pedestrian-only ridge trail
+  // (NParks DIY walk order; the panel row note says so).
   // The ride line shows the route as built, detours included. It is
   // the app's ride line, never official NParks geometry; the
   // disclosures live in the README (the panel caption was removed
@@ -76,11 +79,11 @@ const state = {
 };
 // Loops whose verified built route is drawn as the app's ride line
 // when that loop alone is selected (fix b: v0.9.8 ECL, v0.9.9 CUL,
-// v0.10.0 NERL, v0.11.0 WAL, v0.12.0 NEL). A loop joins this list
-// only after its per-leg brochure check and bar probes pass for the
-// built route; the other loops keep drawing their raw NParks
-// dataset segments.
-const VERIFIED_RIDE_LOOPS = ['Eastern Coastal Loop', 'Central Urban Loop', 'North Eastern Riverine Loop', 'Western Adventure Loop', 'Northern Explorer Loop'];
+// v0.10.0 NERL, v0.11.0 WAL, v0.12.0 NEL, v0.13.0 SR — all six
+// loops now verified). A loop joins this list only after its
+// per-leg brochure check and bar probes pass for the built route;
+// the other loops keep drawing their raw NParks dataset segments.
+const VERIFIED_RIDE_LOOPS = ['Eastern Coastal Loop', 'Central Urban Loop', 'North Eastern Riverine Loop', 'Western Adventure Loop', 'Northern Explorer Loop', 'Southern Ridges Loop'];
 const addressSearch = (() => {
   // OneMap proxy URL: config first. A ?onemapProxy= URL parameter
   // overrides it — a harness/testing seam, so the browser check can
@@ -2540,8 +2543,9 @@ function aboutHtml() {
   // (drawn only under All Paths), so the unfiltered count said
   // "7 PCN loops · 333 km" while the panel lists 6 loops totalling
   // 193 km of rides — a visible contradiction. The segment total is
-  // the same figure the panel rows sum to (1,155 after the v0.9.9 CUL
-  // hygiene removed 4 Kallang PC duplicates; was 1,159 in v0.9.8).
+  // the same figure the panel rows sum to (1,148 after the v0.13.0
+  // SR hygiene removed 7 West Coast PC exact duplicates; was 1,155
+  // in v0.9.9 after the CUL Kallang hygiene).
   const rideLoops = s ? s.loops.filter((l) => LOOP_RIDES[l.name]) : [];
   const totalPcnSegs = rideLoops.reduce((a, l) => a + l.segments, 0);
   return `<dl class="sheet-list">
