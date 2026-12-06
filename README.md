@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.11.0)
+# Cycling App — Singapore (v0.11.1)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.11.0-blue)
+![Version](https://img.shields.io/badge/version-v0.11.1-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -139,6 +139,19 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.11.1 release notes
+
+- **Verified-loops disclaimer caption removed from the panel**
+  (Juz, 2026-12-06 — the panel window is too small for the long
+  block). The facts it stated still hold and are documented in
+  these release notes: a verified loop's line is the app's own
+  ride line, not official NParks geometry; raw NParks segments
+  show only under All Paths; Central Urban detours around the
+  closed Kallang Park Connector (until 2H 2027); North Eastern
+  Riverine cuts through the park ~0.5 km at the Punggol
+  Waterway's west end; Western Adventure rides the 0.85 km
+  Jurong diagonal twice (the brochure's own corridor both ways).
 
 ## v0.11.0 release notes
 
