@@ -22,7 +22,7 @@ const region = getRegion('sg');
 // version string in the UI again (v0.9.0 shipped displaying v0.8.0
 // while the code was v0.9.0; Juz caught it). A static check pins this
 // to the service-worker cache version.
-const APP_VERSION = '0.13.2';
+const APP_VERSION = '0.13.3';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -72,7 +72,6 @@ const state = {
   loopRideGeom: {},
   ride: null, rainOn: false, follow: false, followWatch: null, pin: null,
   highlightedRide: null, deferredPrompt: null,
-  fabSide: localStorage.getItem('cycling-fab-side') || 'right',
   // Address search (v0.4.0): Photon results for the current query, kept
   // separate from the local index so local hits always render first.
   addressResults: [], addressQuery: '',
@@ -860,8 +859,8 @@ function initSheet() {
     const dy = e.clientY - startY;
     if (Math.abs(dy) > 10) dragged = true;
     const cur = $('#sheet').dataset.detent || 'peek';
-    if (dy < -40) setDetent(cur === 'mini' ? 'peek' : cur === 'peek' ? 'half' : 'full');
-    else if (dy > 40) setDetent(cur === 'full' ? 'half' : cur === 'half' ? 'peek' : 'mini');
+    if (dy < -24) setDetent(cur === 'mini' ? 'peek' : cur === 'peek' ? 'half' : 'full');
+    else if (dy > 24) setDetent(cur === 'full' ? 'half' : cur === 'half' ? 'peek' : 'mini');
   });
   grab.addEventListener('click', () => {
     // A drag ends with a click event too — ignore it, or the sheet
@@ -869,6 +868,11 @@ function initSheet() {
     if (dragged) { dragged = false; return; }
     const cur = $('#sheet').dataset.detent || 'peek';
     setDetent(cur === 'mini' ? 'peek' : cur === 'peek' ? 'half' : cur === 'half' ? 'full' : 'peek');
+  });
+  // Chevron: one click retracts to the slim bar, next click restores.
+  $('#sheet-min').addEventListener('click', () => {
+    const cur = $('#sheet').dataset.detent || 'peek';
+    setDetent(cur === 'mini' ? 'peek' : 'mini');
   });
   setDetent('peek');
 }
@@ -2362,7 +2366,6 @@ function renderRidesList() {
 
 // ---------- FABs ----------
 function initFabs() {
-  document.body.classList.toggle('fabs-left', state.fabSide === 'left');
   $('#fab-rain').addEventListener('click', () => {
     const on = !state.rainOn;
     setRainOverlay(on);
@@ -2617,18 +2620,13 @@ function aboutHtml() {
     <dd>Free — completely free, no sign-up.<br>Offline — once loaded, the map, routing and network layers are cached, so route planning works without a connection. Live rain, weather and address search need one.<br>Helmet — required by law on Singapore roads. Any route that uses roads shows a helmet reminder.<br>Install — Add to Home Screen from the Share menu in Safari, or the browser menu in Chrome.</dd>
     <dt>Please note</dt>
     <dd>JuzCycle is a cycling reference. Routes, distances and navigation guidance are for general information and may not reflect new road works, diversions, closures or changes on the ground. Park Connector loops follow the loop order published by NParks, but the exact line is drawn by JuzCycle and optimised for cycling, so it may differ from NParks' maps. Where a connector is closed or diverted, follow the signs on the ground. Always follow traffic rules and signs, ride to the conditions, and use your own judgement. The app and its makers are not responsible for any loss, injury or damage arising from use of the app or reliance on its routes or guidance.</dd>
-  </dl>
-  <div class="setting-row"><span>Map controls position</span>
-    <span class="seg" role="group" aria-label="Map controls position">
-      <button id="fab-right" aria-pressed="${state.fabSide === 'right'}">Right</button>
-      <button id="fab-left" aria-pressed="${state.fabSide === 'left'}">Left</button>
-    </span>
-  </div>`;
+  </dl>`;
 }
 function feedbackHtml() {
-  return `<p class="hint">Tell us what would make the app better. Nothing is uploaded — this opens your mail app with your message, or you can copy it yourself.</p>
+  return `<p class="hint">Tell us what would make the app better. Nothing is uploaded by the app — choose how to send it, or copy it yourself.</p>
   <textarea class="feedback" id="feedback-text" placeholder="What should we fix or add?" aria-label="Feedback message"></textarea>
-  <button class="cta" id="feedback-send">Send via email</button>
+  <button class="cta" id="feedback-send">Send via email app</button>
+  <button class="cta secondary" id="feedback-gmail">Open in Gmail</button>
   <button class="cta secondary" id="feedback-copy">Copy feedback</button>`;
 }
 function installHtml() {
@@ -2693,26 +2691,22 @@ function initTopBar() {
       // Address is not shown in the UI (Juz 2026-12-06).
       location.href = `mailto:juzmuse@muse.ai?subject=${encodeURIComponent('Cycling App feedback')}&body=${encodeURIComponent(text)}`;
     };
+    // v0.13.3 (Juz 2026-12-06): on a desktop with no mail app set up,
+    // mailto hands off to whatever the OS registered (his opened a
+    // browser). Gmail compose works in the browser instead.
+    $('#feedback-gmail').onclick = () => {
+      const text = $('#feedback-text').value.trim() || 'Feedback for Cycling App';
+      window.open(`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent('juzmuse@muse.ai')}&su=${encodeURIComponent('Cycling App feedback')}&body=${encodeURIComponent(text)}`, '_blank', 'noopener');
+    };
     $('#feedback-copy').onclick = async () => {
       try { await navigator.clipboard.writeText($('#feedback-text').value); toast('Feedback copied'); }
       catch { toast('Copy failed — select the text manually'); }
     };
   };
-  $('#about-btn').onclick = () => {
-    showInfoSheet('About', aboutHtml(), 'full');
-    const wire = (id, side) => {
-      const b = $(`#${id}`);
-      if (b) b.onclick = () => {
-        state.fabSide = side;
-        localStorage.setItem('cycling-fab-side', side);
-        document.body.classList.toggle('fabs-left', side === 'left');
-        $('#fab-right')?.setAttribute('aria-pressed', String(side === 'right'));
-        $('#fab-left')?.setAttribute('aria-pressed', String(side === 'left'));
-      };
-    };
-    wire('fab-right', 'right');
-    wire('fab-left', 'left');
-  };
+  // v0.13.3 (Juz 2026-12-06): map-controls position option removed —
+  // the buttons live only above the drawer's top-right corner; Left
+  // blocked the Map & Routes panel.
+  $('#about-btn').onclick = () => showInfoSheet('About', aboutHtml(), 'full');
 }
 
 // ---------- Boot ----------
@@ -2768,7 +2762,6 @@ function watchServiceWorkerUpdates() {
 
 async function boot() {
   document.documentElement.dataset.theme = state.theme === 'night' ? 'night' : 'daylight';
-  document.body.classList.toggle('fabs-left', state.fabSide === 'left');
   try {
     await waitForMapLibre();
   } catch (e) {
