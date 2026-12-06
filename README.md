@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.12.0)
+# Cycling App — Singapore (v0.13.0)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.12.0-blue)
+![Version](https://img.shields.io/badge/version-v0.13.0-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -139,6 +139,63 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.13.0 release notes
+
+- **Southern Ridges Loop rebuilt and verified (v0.13.0)** — the
+  last of the six Park Connector loops; all six are now verified.
+  Southern Ridges has no NParks Park Connector brochure like the
+  other five loops. Its official source is NParks' Southern
+  Ridges DIY walk PDF (Routes A/B): Route A runs east to west,
+  10 km one-way walking — Marang Trail → Faber Walk (Mount Faber
+  Park) → Henderson Waves → Forest of Giants (Telok Blangah Hill
+  Park) → Alkaff Mansion → Forest Walk → The Singing Forest →
+  Alexandra Arch → HortPark → Canopy Walk (Kent Ridge Park).
+  The ridge trail, Henderson Waves included, is
+  **pedestrian-only**, so this ride never rides the trail: it is
+  a cycling circuit on the roads and park connectors below the
+  ridge, following the DIY-walk order as closely as cycleable
+  roads allow, and the panel row says so ("Ridge trail is
+  pedestrian-only — this ride uses the roads below the ridge").
+- **The ring:** HarbourFront MRT → Kampong Bahru Rd / Keppel Rd
+  (Mount Faber east foot) → paths below Mount Faber → Henderson
+  Park Connector → Alexandra Park Connector → Alexandra Canal
+  Linear Park → Alexandra Queensway PC → Alexandra Garden Trail
+  north end → HortPark → Kent Ridge Park west edge → Haw Par
+  Villa MRT → Pasir Panjang MRT → Labrador Park MRT (the Route B
+  area) → back east to HarbourFront. Built ring **20.45 km**,
+  closure 0 m, 0 km same-line retrace, 0 dead-end spurs. A lone
+  Southern Ridges Loop now draws the app's verified ride line,
+  not the raw dataset segments (raw segments show only under
+  All Paths). Per-leg check:
+  `tests/audit-v097-loops/sr-v013-legcheck.txt`.
+- **Distance accounted.** The DIY walk is 10 km one-way on the
+  ridge trail. A cycling circuit around the ridge on roads and
+  connectors below it is necessarily about twice that: 20.45 km
+  built. The panel distance is the circuit, not the trail.
+- **What changed from the old ride:** the old definition built
+  15.12 km of which 9.39 km was re-riding the same line (a stick
+  plus a spur, not a ring), including a 2.49 km dead-end spur to
+  Kent Ridge MRT — the routing graph itself dead-ends there.
+  That spur is dropped (the CUL/WAL/NEL precedent). The Mount
+  Faber summit / Faber Walk and the Telok Blangah Hill park
+  interior are not ridden (pedestrian trail); the ring passes
+  their road and connector feet. An honest out-and-back was
+  measured as the fallback (13.51 km one-way on the north side,
+  27.02 km ridden with 13.51 km ridden twice) — not needed: a
+  clean ring exists, closing east via Kampong Bahru Rd instead
+  of sharing the Telok Blangah Rd corridor both ways (1.13 km
+  shared, measured).
+- **Dataset hygiene (SR only, ours).** Removed the 7
+  exact-duplicate West Coast Park Connector geometries
+  pcn-77951-1..7 (exact duplicates of pcn-77833-7..13, ~1.44 km
+  of extra drawn line; 1,163 → 1,156 features). The "Southern
+  Ridges Loop" dataset label also covers West Coast PC, Ulu
+  Pandan PC and Singapore River segments far from the ridge;
+  relabelling them into the Western Adventure Loop would change
+  that loop's panel segment count, so the label split is
+  flagged here rather than done silently. Raw segments show
+  only under All Paths.
 
 ## v0.12.0 release notes
 
