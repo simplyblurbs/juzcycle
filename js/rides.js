@@ -106,6 +106,13 @@ export function loadRides(storage) {
   return readStore(storage).rides;
 }
 
+// v0.13.1 (Juz 2026-12-06): clear the whole on-device history.
+export function clearRides(storage) {
+  const { store } = readStore(storage);
+  if (store) { try { store.removeItem(RIDES_KEY); } catch { /* ignore */ } }
+  return [];
+}
+
 // Prepend the ride, keep at most MAX_RIDES (newest first). Storage
 // failures (quota, private mode) are swallowed: the ride still shows
 // in this session's card, it just doesn't persist.

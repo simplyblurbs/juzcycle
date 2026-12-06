@@ -10,7 +10,7 @@ import { loadRegionData, searchIndex, layerStats, curatedRoutes, lineLengthKm, b
 import { buildGraph, buildContractedGraph, routeAllProfiles, haversineKm, turnByTurn, nearestPointOnRoute, buildNodeGrid, verbatimMixKm } from './router.js';
 import { getWeather, weatherPillText, rainAlertForRoute, uvWord, pm25Word, severityOf, SEVERITY_LABEL, cachedLabel } from './weather.js';
 import { trackToGpx, download } from './gpx.js';
-import { compactTrack, rideToTrackPoints, rideSummaryText, fmtElapsed, avgSpeedKmh, trackSvg, formatRideDate, loadRides, saveRide } from './rides.js';
+import { compactTrack, rideToTrackPoints, rideSummaryText, fmtElapsed, avgSpeedKmh, trackSvg, formatRideDate, loadRides, saveRide, clearRides } from './rides.js';
 import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking, speak, unlockVoice, voiceAvailable, retryVoiceConfirmation, preloadPiperVoice, voiceStatus, onVoiceStatusChange, voiceState, isIOS, turnVoiceOff, isVoiceOffPending, retryPiperLoad, unlockAudio, resumePiperAudio, resumePiperPlayback, suspendPiperAudio, piperAudioState, OFF_ROUTE_M } from './voice.js';
 import { createRerouteTracker, isAutoRerouteOn, setAutoRerouteOn } from './reroute.js';
 import { createRideStats } from './ride-stats.js';
@@ -22,7 +22,7 @@ const region = getRegion('sg');
 // version string in the UI again (v0.9.0 shipped displaying v0.8.0
 // while the code was v0.9.0; Juz caught it). A static check pins this
 // to the service-worker cache version.
-const APP_VERSION = '0.13.0';
+const APP_VERSION = '0.13.1';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -104,8 +104,20 @@ const svg = {
   frame: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3"/></svg>',
 };
 const casingColor = () => state.theme === 'night' ? '#0c1210' : '#ffffff';
+const zoomWidth = (a, b, c) => ['interpolate', ['linear'], ['zoom'], 10, a, 13, b, 16, c];
 const railColor = () => state.theme === 'night' ? '#DDD2C0' : '#4A3226';
-const sageColor = () => state.theme === 'night' ? '#84958D' : '#5E7169';
+const sageColor = () => state.theme === 'night' ? '#a8b8ae' : '#5E7169';
+// v0.13.1 (Juz 2026-12-06): at night the day palette on the dark
+// basemap was nearly invisible at island zoom. Night uses bright
+// variants of each loop colour and wider lines, like the reference.
+const NIGHT_LOOP_COLORS = {
+  'Southern Ridges Loop': '#ff6ec7',
+  'Eastern Coastal Loop': '#38b6ff',
+  'Central Urban Loop': '#00e68c',
+  'Western Adventure Loop': '#ff5a1f',
+  'North Eastern Riverine Loop': '#ffb400',
+  'Northern Explorer Loop': '#2f9bff',
+};
 
 function toast(msg, ms = 3500) {
   const t = $('#toast');
@@ -135,7 +147,9 @@ function armBasemapFallback() {
     // the style-JSON flag set by the load handlers instead.
     if (!map || styleJsonLoaded) return;
     if (!basemapFallbackTried) useBasemapFallback();
-    else { try { map.setStyle('styles/minimal.json'); } catch { /* blank map, layers still draw */ } }
+    // Last-resort blank style, theme-aware: night must stay dark
+    // even when every basemap host is unreachable (Juz 2026-12-06).
+    else { try { map.setStyle({ version: 8, sources: {}, layers: [{ id: 'background', type: 'background', paint: { 'background-color': state.theme === 'night' ? '#101418' : '#e8e8e8' } }] }); map.once('style.load', () => { addLayers(); restyleTheme(); }); } catch { /* blank map */ } }
   }, 9000);
 }
 function useBasemapFallback() {
@@ -353,6 +367,18 @@ function restyleTheme() {
     if (map.getLayer(id)) map.setPaintProperty(id, 'line-color', railColor());
   }
   if (map.getLayer('paths')) map.setPaintProperty('paths', 'line-color', sageColor());
+  const night = state.theme === 'night';
+  if (map.getLayer('pcn')) {
+    map.setPaintProperty('pcn', 'line-color', night
+      ? ['match', ['get', 'loop'], ...Object.entries(NIGHT_LOOP_COLORS).flat(), ['get', 'color']]
+      : ['get', 'color']);
+    map.setPaintProperty('pcn', 'line-width', night ? zoomWidth(2.2, 3.6, 6) : zoomWidth(1.4, 2.6, 5));
+  }
+  if (map.getLayer('pcn-casing')) map.setPaintProperty('pcn-casing', 'line-width', night ? zoomWidth(4.4, 6.2, 9) : zoomWidth(3.4, 5.2, 8));
+  if (map.getLayer('paths')) map.setPaintProperty('paths', 'line-width', night ? zoomWidth(1.2, 2.2, 4) : zoomWidth(0.8, 1.8, 3.4));
+  for (const id of ['loopride', 'highlight']) {
+    if (map.getLayer(id)) map.setPaintProperty(id, 'line-color', night ? '#19d67c' : '#0b6e4f');
+  }
 }
 function applyLayers() {
   if (!map || !map.getLayer('pcn')) return;
@@ -809,11 +835,13 @@ function showFunRide(rideId, frameOnly = false) {
 // ---------- Bottom sheet ----------
 function setDetent(d) {
   $('#sheet').dataset.detent = d;
+  document.body.dataset.detent = d;
   // Peek is a compact dock, not a 132px slit: it must show the search +
   // Plan a ride + Record a ride cluster and a one-line weather summary
   // on first paint (Juz, 2026-11-30) — see the peek-compaction rules in
-  // css/style.css.
-  const h = d === 'peek' ? 256 : d === 'half' ? Math.round(window.innerHeight * 0.5) : Math.round(window.innerHeight * 0.88);
+  // css/style.css. Mini (v0.13.1, Juz 2026-12-06) retracts the drawer
+  // to a slim bar so the map is clear; drag or tap the handle to reopen.
+  const h = d === 'mini' ? 72 : d === 'peek' ? 256 : d === 'half' ? Math.round(window.innerHeight * 0.5) : Math.round(window.innerHeight * 0.88);
   document.documentElement.style.setProperty('--dockh', `${h}px`);
 }
 function initSheet() {
@@ -823,12 +851,12 @@ function initSheet() {
   grab.addEventListener('pointerup', (e) => {
     const dy = e.clientY - startY;
     const cur = $('#sheet').dataset.detent || 'peek';
-    if (dy < -40) setDetent(cur === 'peek' ? 'half' : 'full');
-    else if (dy > 40) setDetent(cur === 'full' ? 'half' : 'peek');
+    if (dy < -40) setDetent(cur === 'mini' ? 'peek' : cur === 'peek' ? 'half' : 'full');
+    else if (dy > 40) setDetent(cur === 'full' ? 'half' : cur === 'half' ? 'peek' : 'mini');
   });
   grab.addEventListener('click', () => {
     const cur = $('#sheet').dataset.detent || 'peek';
-    setDetent(cur === 'peek' ? 'half' : cur === 'half' ? 'full' : 'peek');
+    setDetent(cur === 'mini' ? 'peek' : cur === 'peek' ? 'half' : cur === 'half' ? 'full' : 'peek');
   });
   setDetent('peek');
 }
@@ -2304,7 +2332,12 @@ function renderRidesList() {
       </button>
       <button class="ride-row-gpx" data-ride="${esc(ride.id)}" aria-label="Export ${esc(ride.dest)} as GPX">GPX</button>
     </div>`).join('');
-  showInfoSheet('My Rides', rides.length ? `<div class="rides-list">${rows}</div>` : '<p class="hint ride-empty">No rides yet — finish a ride and it will appear here.</p>', 'half');
+  showInfoSheet('My Rides', rides.length ? `<div class="rides-list">${rows}</div><button class="cta secondary" id="rides-clear">Clear history</button>` : '<p class="hint ride-empty">No rides yet — finish a ride and it will appear here.</p>', 'half');
+  const clearBtn = $('#rides-clear');
+  if (clearBtn) clearBtn.onclick = () => {
+    if (clearBtn.dataset.armed) { clearRides(); toast('Ride history cleared'); renderRidesList(); }
+    else { clearBtn.dataset.armed = '1'; clearBtn.textContent = 'Tap again to clear all rides'; }
+  };
   document.querySelectorAll('.ride-row-main').forEach((b) => b.onclick = () => {
     const ride = loadRides().find((x) => x.id === b.dataset.ride);
     if (ride) renderRideSummary(ride, { fromHistory: true });
@@ -2548,24 +2581,25 @@ function aboutHtml() {
   // in v0.9.9 after the CUL Kallang hygiene).
   const rideLoops = s ? s.loops.filter((l) => LOOP_RIDES[l.name]) : [];
   const totalPcnSegs = rideLoops.reduce((a, l) => a + l.segments, 0);
+  // v0.13.1: About rewritten concise + disclaimer added, wording
+  // approved by Juz 2026-12-06 (shown to him before publishing).
   return `<dl class="sheet-list">
     <dt>Cycling App v${APP_VERSION} — Singapore</dt>
-    <dd>Free, open-source, mobile-first cycling. Offline routing with automatic rerouting, NEA weather, GPX recording, Singapore address search. No accounts, no tracking. Address search goes through a small proxy (OneMap) only when configured — otherwise it is keyless Photon — and typed searches carry no identity either way.</dd>
-    <dt>Data (live counts)</dt>
+    <dd>Free, open-source cycling app for Singapore. Plan routes that prefer park connectors, ride with turn-by-turn voice guidance and automatic rerouting, check NEA rain and weather, and record rides with GPX export. No accounts, no ads, no tracking.</dd>
+    <dt>Data</dt>
     <dd>${s ? `${rideLoops.length} PCN loops · ${totalPcnSegs.toLocaleString()} PCN segments · LTA paths ${s.pathsKm.toFixed(0)} km · ${s.parks.count} parks (${Math.round(s.parks.ha).toLocaleString()} ha) · ${s.racks.count} racks (${s.racks.spaces.toLocaleString()} spaces) · ${s.mrtCount} MRT stations · ${s.zonesCount} rain zones · routing graph ${state.graph ? state.graph.size.toLocaleString() : '—'} nodes` : 'Loading…'}</dd>
-    <dd>Sources: NParks, LTA and NEA via data.gov.sg (Singapore Open Data Licence); OpenStreetMap contributors (ODbL); basemap © OpenFreeMap (CARTO basemap as fallback). Address search: OneMap (Singapore Land Authority) via a Cloudflare Worker proxy when configured, else Photon (komoot), built on OpenStreetMap data — typed searches are sent to the proxy or photon.komoot.io with no account or identity attached.</dd>
-    <dt>Is it free?</dt><dd>Yes — completely free, no ads, no sign-up.</dd>
-    <dt>Does it work offline?</dt><dd>Yes. Once loaded it caches the map, routing graph and network layers; route planning keeps working without a connection. Only live rain, weather and address search need a connection.</dd>
-    <dt>Do I need a helmet?</dt><dd>Helmets are required by law when cycling on Singapore roads. The app prefers park connectors and shows a helmet reminder whenever a route uses roads.</dd>
-    <dt>How do I install it?</dt><dd>Open the site in your phone's browser and choose Add to Home Screen — the Share menu in Safari on iPhone, or the browser menu in Chrome on Android.</dd>
+    <dd>Sources: NParks, LTA and NEA via data.gov.sg; OpenStreetMap contributors; basemap © OpenFreeMap. Address search uses OneMap (Singapore Land Authority) with Photon as fallback; searches carry no account or identity. Data freshness is checked weekly, and updates are reviewed before release.</dd>
+    <dt>Good to know</dt>
+    <dd>Free — completely free, no sign-up.<br>Offline — once loaded, the map, routing and network layers are cached, so route planning works without a connection. Live rain, weather and address search need one.<br>Helmet — required by law on Singapore roads. Any route that uses roads shows a helmet reminder.<br>Install — Add to Home Screen from the Share menu in Safari, or the browser menu in Chrome.</dd>
+    <dt>Please note</dt>
+    <dd>JuzCycle is a cycling reference. Routes, distances and navigation guidance are for general information and may not reflect new road works, diversions, closures or changes on the ground. Park Connector loops follow the loop order published by NParks, but the exact line is drawn by JuzCycle and optimised for cycling, so it may differ from NParks' maps. Where a connector is closed or diverted, follow the signs on the ground. Always follow traffic rules and signs, ride to the conditions, and use your own judgement. The app and its makers are not responsible for any loss, injury or damage arising from use of the app or reliance on its routes or guidance.</dd>
   </dl>
   <div class="setting-row"><span>Map controls position</span>
     <span class="seg" role="group" aria-label="Map controls position">
       <button id="fab-right" aria-pressed="${state.fabSide === 'right'}">Right</button>
       <button id="fab-left" aria-pressed="${state.fabSide === 'left'}">Left</button>
     </span>
-  </div>
-  <p class="hint">Data is refreshed from official sources on a weekly check (see the project's weekly data check). Search covers Singapore addresses and postcodes, parks, PCN loops, bike racks and MRT stations.</p>`;
+  </div>`;
 }
 function feedbackHtml() {
   return `<p class="hint">Tell us what would make the app better. Nothing is uploaded — this opens your mail app with your message, or you can copy it yourself.</p>
@@ -2589,14 +2623,28 @@ function initTopBar() {
     localStorage.setItem('cycling-theme', state.theme);
     applyTheme();
   };
-  $('#share-btn').onclick = async () => {
+  // v0.13.1 (Juz 2026-12-06): explicit share options so desktop
+  // users get WhatsApp/Telegram too, not only the phone share sheet.
+  // WeChat has no web share link; Copy link covers pasting into it.
+  $('#share-btn').onclick = () => {
     const url = location.href;
-    if (navigator.share) {
-      try { await navigator.share({ title: 'Cycling App — Singapore', url }); } catch { /* dismissed */ }
-    } else {
+    const text = 'Cycling App — Singapore: free park-connector routes, voice guidance and ride recording.';
+    showInfoSheet('Share', `
+      <div class="share-list">
+        <a class="cta share-opt" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(text + ' ' + url)}">WhatsApp</a>
+        <a class="cta share-opt" target="_blank" rel="noopener" href="https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(text)}">Telegram</a>
+        <button class="cta secondary" id="share-copy">Copy link</button>
+        ${navigator.share ? '<button class="cta secondary" id="share-more">More…</button>' : ''}
+        <p class="hint">Copy link works for WeChat and any other app — paste it into a chat.</p>
+      </div>`, 'half');
+    $('#share-copy').onclick = async () => {
       try { await navigator.clipboard.writeText(url); toast('Link copied'); }
       catch { toast('Copy this link: ' + url); }
-    }
+    };
+    const more = $('#share-more');
+    if (more) more.onclick = async () => {
+      try { await navigator.share({ title: 'Cycling App — Singapore', text, url }); } catch { /* dismissed */ }
+    };
   };
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
@@ -2617,7 +2665,9 @@ function initTopBar() {
     showInfoSheet('Feedback', feedbackHtml());
     $('#feedback-send').onclick = () => {
       const text = $('#feedback-text').value.trim() || 'Feedback for Cycling App';
-      location.href = `mailto:?subject=${encodeURIComponent('Cycling App feedback')}&body=${encodeURIComponent(text)}`;
+      // v0.13.1: recipient added (was empty — no mail app opened).
+      // Address is not shown in the UI (Juz 2026-12-06).
+      location.href = `mailto:juzmuse@muse.ai?subject=${encodeURIComponent('Cycling App feedback')}&body=${encodeURIComponent(text)}`;
     };
     $('#feedback-copy').onclick = async () => {
       try { await navigator.clipboard.writeText($('#feedback-text').value); toast('Feedback copied'); }
