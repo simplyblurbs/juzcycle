@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.13.0)
+# Cycling App — Singapore (v0.13.1)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.13.0-blue)
+![Version](https://img.shields.io/badge/version-v0.13.1-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -139,6 +139,41 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.13.1 release notes
+
+- **About rewritten + disclaimer added** (wording approved by Juz
+  2026-12-06, shown to him before publishing). The About panel is
+  now concise: what the app does, data + sources, good-to-know
+  (free / offline / helmet / install), and a "Please note"
+  disclaimer — JuzCycle is a cycling reference; routes, distances
+  and navigation guidance are for general information and may not
+  reflect new road works, diversions, closures or changes on the
+  ground; riders must follow traffic rules and signs, ride to the
+  conditions, and use their own judgement; the app and its makers
+  are not responsible for any loss, injury or damage arising from
+  use of the app or reliance on its routes or guidance. Two
+  accuracy fixes in passing: data freshness is checked weekly and
+  updates reviewed before release (the old text implied weekly
+  auto-refresh); address search states OneMap with Photon fallback
+  directly. The disclaimer also states that Park Connector loops
+  follow NParks' published loop order but the exact line is drawn
+  by JuzCycle and optimised for cycling, so it may differ from
+  NParks' maps (Juz 2026-12-06).
+- **Night-mode lines** (Juz 2026-12-06, reference-checked): bright
+  per-loop colours and wider lines on the dark basemap — the day
+  palette was nearly invisible at island zoom. Last-resort blank
+  basemap is now theme-aware (night stays dark).
+- **Share sheet**: explicit WhatsApp / Telegram / Copy link options
+  (desktop included; Copy link covers WeChat), native share as
+  "More…" where available.
+- **Feedback fix**: "Send via email" now has a recipient (was empty,
+  so no mail app opened); the address is not shown in the UI.
+- **My Rides**: Clear history button with tap-again confirmation.
+- **Map controls**: FABs stay at the bottom corner (left/right
+  setting) and hide at full sheet detent instead of riding up into
+  the top icon row.
+- **Drawer**: drag down past peek retracts to a slim mini bar.
 
 ## v0.13.0 release notes
 
