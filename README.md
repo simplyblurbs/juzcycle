@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.13.1)
+# Cycling App — Singapore (v0.13.2)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.13.1-blue)
+![Version](https://img.shields.io/badge/version-v0.13.2-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -139,6 +139,15 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.13.2 release notes
+
+- **Night lines after theme switch** (found in live verification of
+  v0.13.1): switching day → night could leave day paint on the dark
+  basemap because layers re-added after the restyle ran. Paint is
+  now theme-aware at layer creation, with an idle backstop.
+- **Drawer drag**: a drag ends with a click event that cycled the
+  sheet straight back up; drags no longer trigger the tap cycle.
 
 ## v0.13.1 release notes
 
