@@ -839,13 +839,61 @@ export const LOOP_RIDES = {
   // pcn-77951-1..7 duplicating pcn-77833-7..13 — NOT NERL, and SR
   // awaits its one-at-a-time rebuild; left untouched.)
   'North Eastern Riverine Loop': { waypoints: [[103.89691, 1.37872], [103.88871, 1.38169], [103.87639, 1.37915], [103.87755, 1.38338], [103.88113, 1.38833], [103.88650, 1.39766], [103.88804, 1.40328], [103.89329, 1.40725], [103.89604, 1.41021], [103.89643, 1.41077], [103.90609, 1.42015], [103.90842, 1.42110], [103.91319, 1.41951], [103.91401, 1.41616], [103.91715, 1.40834], [103.92135, 1.40458], [103.91838, 1.40048], [103.91368, 1.40381], [103.91343, 1.40338], [103.90804, 1.40711], [103.90673, 1.41046], [103.90343, 1.41133], [103.89664, 1.40962], [103.90271, 1.40812], [103.91368, 1.40381], [103.92137, 1.39782], [103.92152, 1.39704], [103.91588, 1.39082], [103.90412, 1.37981]] },
-  // Southern Ridges Loop — NParks DIY walk Route A order (Mount Faber
-  // -> Telok Blangah Hill Park -> HortPark -> Kent Ridge Park) +
-  // Labrador via Route B. The ridge trail itself is pedestrian-only,
-  // so the cycling version rides the roads / PCs below the ridge —
-  // the panel row says so (note), and the ride is the full circuit,
-  // not the 10 km one-way trail.
-  'Southern Ridges Loop': { waypoints: ['Harbourfront MRT', 'Telok Blangah Hill Park', 'Hortpark', 'Kent Ridge MRT', 'Labrador Park MRT'], note: 'Ridge trail is pedestrian-only — this ride uses the roads below the ridge.' },
+  // Southern Ridges Loop — rebuilt v0.13.0 (last of the six loops).
+  // OFFICIAL SOURCE: SR has NO NParks Park Connector brochure like
+  // the other five loops. Its official source is NParks' Southern
+  // Ridges DIY walk PDF (HortPark and Southern Ridges, Routes A/B):
+  // Route A east->west, 10 km one-way walking: Marang Trail -> Faber
+  // Walk (Mount Faber Park) -> Henderson Waves -> Sembcorp Forest of
+  // Giants (Telok Blangah Hill Park) -> Alkaff Mansion -> Forest
+  // Walk -> The Singing Forest -> Alexandra Arch -> HortPark ->
+  // Canopy Walk (Kent Ridge Park), HarbourFront MRT to Kent Ridge
+  // MRT. Route B branches to Labrador Nature Reserve. The ridge
+  // trail incl. Henderson Waves / Forest Walk / Canopy Walk is
+  // PEDESTRIAN-ONLY, so this ride is a cycling circuit on the roads
+  // and park connectors BELOW the ridge, following the DIY-walk
+  // order as closely as cycleable roads allow — it never rides the
+  // trail (checked: no leg within 15 m of Henderson Waves or Forest
+  // Walk; Canopy Walk is bicycle=no in OSM and excluded from the
+  // graph). The panel row note says so plainly.
+  // RING (Variant A, ships): HarbourFront MRT -> east to Kampong
+  // Bahru Rd / Keppel Rd (Mount Faber east foot; the second return
+  // corridor — closing directly via Telok Blangah Rd shared a
+  // 1.13 km corridor both ways, measured) -> paths below Mount
+  // Faber's east/south slope -> Henderson PC south end -> Henderson
+  // PC north (dataset line, max dev 19 m) -> Alexandra PC west ->
+  // Alexandra Canal Linear Park -> Alexandra Queensway PC south
+  // (pinned with two dataset anchors; unpinned Safest drifted onto
+  // Alexandra Rd, max dev 496 m) -> Alexandra Garden Trail north
+  // end -> HortPark (below-ridge park paths) -> Kent Ridge Park
+  // west edge -> Haw Par Villa MRT -> Pasir Panjang MRT -> Labrador
+  // Park MRT (Route B area) -> Telok Blangah Rd corridor east ->
+  // close at HarbourFront. Built ring 20.45 km, closure 0 m, 0 km
+  // same-line retrace, 0 km parallel, 0 dead-end spurs. All legs
+  // Safest (no fastestLegs). Per-leg check:
+  // tests/audit-v097-loops/sr-v013-legcheck.txt.
+  // DISTANCE: the DIY walk is 10 km ONE-WAY on the ridge trail.
+  // A cycling circuit around the ridge on roads/PCs below it is
+  // necessarily about twice that: 20.45 km built. The panel km is
+  // the circuit, not the trail; the note keeps that honest.
+  // DROPPED: the Kent Ridge MRT spur (the old definition's 2.49 km
+  // dead end — the routing graph itself dead-ends at Kent Ridge
+  // MRT, degree 1; dropping spurs is the CUL/WAL/NEL precedent).
+  // The Mount Faber summit / Faber Walk and the Telok Blangah Hill
+  // park interior are not ridden (pedestrian trail); the ring
+  // passes their road/PC feet. Variant B (honest out-and-back,
+  // north side) measured 13.51 km one-way / 27.02 km ridden with
+  // 13.51 km ridden twice — not needed: a clean ring exists.
+  // DATASET HYGIENE (v0.13.0, ours): removed the 7 exact-duplicate
+  // West Coast PC geometries pcn-77951-1..7 (exact duplicates of
+  // pcn-77833-7..13, ~1.44 km extra drawn line; 1,163 -> 1,156
+  // features). The "Southern Ridges Loop" dataset label also covers
+  // West Coast PC / Ulu Pandan PC / Singapore River segments far
+  // from the ridge (199 -> 192 features after hygiene); relabelling
+  // them into WAL would change WAL's panel segment count, so the
+  // label split is flagged, not done silently — raw segments show
+  // only under All Paths, and a lone SR draws this ride line.
+  'Southern Ridges Loop': { waypoints: [[103.82150, 1.26541], [103.82800, 1.26800], [103.81645, 1.27729], [103.82316, 1.29180], [103.81549, 1.29252], [103.80525, 1.29664], [103.80068, 1.29145], [103.80435, 1.28722], [103.80218, 1.28138], [103.79616, 1.28004], [103.78250, 1.28850], [103.78201, 1.28306], [103.79203, 1.27600], [103.80236, 1.27211]], note: 'Ridge trail is pedestrian-only — this ride uses the roads below the ridge.' },
   // Western Adventure Loop — rebuilt v0.11.0 from the official NParks WAL
   // brochure MAP (green "Park Connector" line, Apr 2016, 2 pp) + its
   // "Highlights along the Loop" strip (a->b 3.9 via Bukit Batok PC, b->c
