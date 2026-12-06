@@ -427,13 +427,16 @@ export function curatedRoutes(data) {
 //    nearby). The route follows the brochure order exactly
 //    (segments 1–13); Toa Payoh Town Park is NOT on the brochure
 //    route (Kallang PC runs straight to Bishan-AMK Park).
-//  NEL 37.42 km, 56/71% — full 25 km loop via Mandai / Central
-//    Catchment (segment 10, a south spur ridden out-and-back from
-//    its Mandai Rd junction) / Ulu Sembawang; the closure runs Ulu
-//    Sembawang PC -> Woodlands (SLE) -> Ave 12 -> Ave 7 -> Admiralty
-//    West (Marsiling PC is segment 17 — part of the 11 km SHORT loop,
-//    segments 1 + 12–18 — not the full loop's closure). The 25.0 km
-//    is a segment-length sum; ridden is longer.
+//  NEL 24.69 km, 71/95% — v0.12.0 rebuilt from the official NParks
+//    NEL brochure MAP (nel-map.jpg): clean ring in brochure order
+//    (Ave 7 -> Canberra -> Canberra-Sembawang -> Sembawang Park ->
+//    coast road link -> Simpang Kiri -> Yishun -> Khatib Bongsu SW
+//    -> Mandai -> Ulu Sembawang -> SLE -> Ave 2 -> close). Three
+//    brochure spurs dropped (Sembawang PC, Khatib Bongsu NE branch,
+//    Central Catchment PC — CC variants measured, see the NEL def
+//    below); closure via SLE/Ave 2 because segments 2–11 alone do
+//    not close (Marsiling PC is segment 17 — part of the 11 km
+//    SHORT loop, segments 1 + 12–18 — not the full loop's closure).
 //  NERL 23.90 km, 55/65% — brochure order incl. the 8.4 km Punggol
 //    Waterway loop (both banks, via the dataset's own waterway
 //    vertices, Nominatim-verified as "Punggol Waterway").
@@ -642,27 +645,63 @@ export const LOOP_RIDES = {
   // ~0.45 km) and Whampoa parallels do NOT share endpoints and
   // were NOT removed (unsafe to delete by endpoint matching).
   'Central Urban Loop': { waypoints: [[103.84286, 1.36448], [103.84413, 1.36673], [103.84524, 1.36893], [103.84522, 1.37164], [103.84484, 1.37747], [103.85100, 1.37639], [103.85772, 1.37662], [103.86292, 1.37801], [103.86981, 1.37879], [103.87639, 1.37915], [103.88118, 1.37935], [103.88835, 1.38194], [103.88871, 1.38169], [103.89266, 1.37974], [103.89694, 1.37870], [103.90412, 1.37981], [103.89551, 1.36199], [103.89533, 1.36187], [103.89180, 1.35554], [103.89050, 1.35234], [103.88950, 1.34900], [103.89130, 1.34300], [103.89580, 1.33780], [103.88929, 1.33394], [103.88927, 1.33392], [103.88850, 1.33590], [103.88687, 1.33922], [103.88886, 1.33278], [103.88600, 1.33120], [103.88498, 1.32739], [103.88523, 1.32715], [103.88154, 1.32243], [103.87553, 1.32062], [103.87033, 1.31568], [103.87010, 1.31610], [103.86760, 1.32400], [103.86516, 1.32625], [103.86534, 1.32816], [103.86408, 1.33157], [103.86411, 1.33584], [103.86040, 1.33970], [103.85740, 1.34300], [103.85500, 1.35140], [103.85040, 1.35690], [103.85017, 1.35709], [103.84839, 1.35925], [103.84758, 1.35982], [103.84320, 1.36380]], fastestLegs: [26] },
-  // Northern Explorer Loop — brochure full loop, segments 2–11:
-  // Woodlands Waterfront -> Sembawang Park -> Yishun Park -> Lower
-  // Seletar -> Upper Seletar -> Mandai PC -> Central Catchment PC
-  // (segment 10, a south spur off its Mandai Rd junction, ridden as
-  // an out-and-back: junction -> spur end -> junction) -> Ulu
-  // Sembawang PC -> Woodlands (SLE) PC -> Woodlands Ave 12 ->
-  // Woodlands Ave 7 -> Admiralty West -> Woodlands Waterfront
-  // (close). Marsiling PC is segment 17 — part of the 11 km SHORT
-  // loop (segments 1 + 12–18), not the full loop's closure.
-  // Legs 4 and 7 (Upper Seletar -> junction, junction -> Ulu
-  // Sembawang PC) are Fastest: Safest went east via Yishun/Sembawang
-  // (9.85 km for a 2.58 km chord); Fastest traces Mandai Rd west
-  // (leg 4: 4.90 km; leg 7: 2.59 km). The spur legs (5, 6) are
-  // Safest: the spur IS a park connector. CC PC junction
-  // [103.77846, 1.41066] and spur end [103.77768, 1.40008] are the
-  // dataset's own Central Catchment PC endpoints (Nominatim:
-  // "Central Catchment Park Connector" at the junction); the spur
-  // routes 1.22 km each way, 100% within 30 m of the dataset line.
-  // Ulu Sembawang PC [103.7924139, 1.4195699] is a Photon-verified
-  // literal.
-  'Northern Explorer Loop': { waypoints: ['Woodlands Waterfront Park', 'Sembawang Park', 'Yishun Park', 'Lower Seletar Reservoir Park', 'Upper Seletar Reservoir Park', [103.77846, 1.41066], [103.77768, 1.40008], [103.77846, 1.41066], [103.7924139, 1.4195699]], fastestLegs: [4, 7] },
+  // Northern Explorer Loop — rebuilt v0.12.0 from the official
+  // NParks NEL brochure MAP (nel-map.jpg), traced along the drawn
+  // green line in brochure order, not the v0.9.6 park-centroid
+  // chain. Brochure: 18 numbered segments, printed lengths
+  // totalling 36.3 km; segments 2–11 sum to exactly 25.0 km (the
+  // full loop), segments 1 + 12–18 to 11.3 km (the short
+  // western-Woodlands loop). The brochure never labels the split;
+  // the map draws the whole network green. Segments 2–11 alone do
+  // not close: the ring closes from Ulu Sembawang PC (11) via
+  // Woodlands (SLE) PC (12) and Woodlands Ave 2 PC north to the
+  // Woodlands Ave 7 PC (2) west end, then rides Ave 7 east in
+  // brochure order. (The Ave 12 PC diagonal, segment 18, was NOT
+  // used for closure: its north end does not connect cleanly to
+  // the Ave 7/Canberra junction in the routing graph — probed legs
+  // loop east and back, 1.09 km for a 0.26 km chord — and using it
+  // would drop segment 2 from the ride.) Marsiling PC is segment
+  // 17 — part of the 11 km SHORT loop, not the full loop.
+  // SPURS DROPPED (Juz's bar: no dead ends, no circling overlap;
+  // CUL/WAL precedent): Sembawang PC (segment 3, north spur to the
+  // coast), the Khatib Bongsu PC north-east branch past Yishun
+  // Park (segment 8's far half; the ring uses its south-west half
+  // as the Yishun -> Lower Seletar connection), and Central
+  // Catchment PC (segment 10, south spur off Mandai Rd).
+  // CC VARIANTS MEASURED (Juz's rideability rule): A clean ring
+  // 24.69 km, closure 0 m, 0 km same-line retrace, 0 dead-end
+  // spurs — PASSES the bar. B ring + CC out-and-back 29.40 km:
+  // the 1.22 km spur is a dead end and 1.83 km of unique ground
+  // (spur + Mandai Rd west stretch) is ridden twice — FAILS the
+  // bar. Variant A ships; the spur stays drawn under All Paths.
+  // COAST LINK (disclosed): the brochure map draws no green
+  // connector between Sembawang Park and the Simpang Kiri PC
+  // north end. Leg 4 (Sembawang Park north -> Simpang Kiri PC)
+  // is the road link east via Andrews Ave / Jalan Mempurong,
+  // 1.61 km, routed Fastest (Safest backtracks down the
+  // Canberra-Sembawang PC, a retrace). It is our link, not NParks
+  // geometry. All other legs are Safest junction-to-junction
+  // (dense dataset anchors detour under Safest here — probed
+  // 55.09 km with 24.95 km same-line; junction anchors trace the
+  // corridor, per-leg check below).
+  // DISTANCE: built ring 24.69 km vs brochure printed 25.0 km
+  // (segments 2–11). The printed sum counts the three dropped
+  // spurs and excludes the closure (SLE + Ave 2, 2.33 km built),
+  // the Sembawang Park through-path and the coast road link
+  // (2.14 km built); printed segment lengths are approximate
+  // (e.g. Canberra-Sembawang printed 1.0 km, built 1.71 km; Ulu
+  // Sembawang printed 1.5 km, built 2.15 km). Per-leg check:
+  // tests/audit-v097-loops/nel-v012-legcheck.txt — 8 of 12 legs
+  // max <=52 m from the dataset line; leg 5 Simpang Kiri max
+  // 163 m is the dataset's sparse chord vs the winding path;
+  // leg 3 park max 58 m (parallel park paths); leg 9 Ulu
+  // Sembawang max 68 m near the SLE junction (dataset offset);
+  // leg 4 road link has no dataset segment.
+  // DATASET HYGIENE (v0.12.0, ours): checked — 0 exact-duplicate
+  // geometries in the NEL dataset, nothing removed. Raw segment
+  // duplicates remain visible only under All Paths; a lone NEL
+  // draws the built ride line (VERIFIED_RIDE_LOOPS).
+  'Northern Explorer Loop': { waypoints: [[103.78881, 1.43802], [103.81221, 1.44743], [103.82627, 1.44808], [103.83623, 1.45900], [103.83744, 1.46288], [103.84473, 1.45884], [103.83078, 1.44147], [103.83486, 1.42273], [103.82967, 1.41022], [103.78841, 1.41230], [103.79524, 1.42335], [103.78805, 1.43199]], fastestLegs: [4] },
   // North Eastern Riverine Loop — rebuilt v0.10.0 from the official
   // NParks NERL brochure MAP (nerl-brochure.pdf p.2, green line), not
   // the v0.9.6 park-centroid chain. Brochure order, segments 1–12:
