@@ -22,7 +22,7 @@ const region = getRegion('sg');
 // version string in the UI again (v0.9.0 shipped displaying v0.8.0
 // while the code was v0.9.0; Juz caught it). A static check pins this
 // to the service-worker cache version.
-const APP_VERSION = '0.11.0';
+const APP_VERSION = '0.11.1';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -602,19 +602,16 @@ function renderLayersPanel() {
     badge: allPathsOn ? 'ON' : 'OFF', on: allPathsOn,
   }));
   rows.push('<div class="layers-group">Park Connector loops</div>');
-  // v0.9.8 (ECL) + v0.9.9 (CUL) + v0.10.0 (NERL) + v0.11.0 (WAL): a
-  // verified loop's selected line is the app's own ride line, not
-  // official NParks geometry. Raw NParks segments show only under All
-  // Paths. The ride line shows the route as built, detours included:
-  // Central Urban Loop detours around the closed Kallang Park
-  // Connector (until 2H 2027); North Eastern Riverine Loop cuts
-  // through the park for ~0.5 km at the Punggol Waterway's west end
-  // instead of following the waterfront; Western Adventure Loop rides
-  // 0.85 km on the Jurong Park Connector diagonal twice — the
-  // brochure's own route uses this one corridor both ways (accepted
-  // deviation, Juz 2026-12-05). The Pelton Canal retrace disclosed
-  // in v0.9.9 is gone in v0.10.0 — the canal path is reconnected.
-  rows.push('<div class="layer-desc" style="padding:0 6px 6px">The Eastern Coastal Loop, Central Urban Loop, North Eastern Riverine Loop and Western Adventure Loop show the app’s own verified ride line, not official NParks geometry. Raw NParks segments show only under All Paths. Central Urban Loop detours around the closed Kallang Park Connector (until 2H 2027); North Eastern Riverine Loop cuts through the park for ~0.5 km at the Punggol Waterway’s west end instead of following the waterfront; Western Adventure Loop: 0.85 km on the Jurong Park Connector diagonal is ridden twice — the brochure’s own route uses this one corridor both ways.</div>');
+  // v0.11.1: the verified-loops disclaimer caption that sat under this
+  // header was removed at Juz's direction (2026-12-06 — the panel is
+  // too small for it). The facts it stated still hold and are
+  // documented in the README: a verified loop's line is the app's own
+  // ride line, not official NParks geometry; raw segments show only
+  // under All Paths; Central Urban detours around the closed Kallang
+  // Park Connector (until 2H 2027); North Eastern Riverine cuts
+  // through the park ~0.5 km at the Punggol Waterway's west end;
+  // Western Adventure rides the 0.85 km Jurong diagonal twice (the
+  // brochure's own corridor both ways).
   // v0.9.6: only loops with a ride get a row. The seventh loop
   // (Adam PC, ~1.9 km) was removed 2026-12-04 at Juz's direction
   // — too short to be useful, and NParks does not publish it. Its
