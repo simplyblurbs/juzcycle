@@ -22,7 +22,7 @@ const region = getRegion('sg');
 // version string in the UI again (v0.9.0 shipped displaying v0.8.0
 // while the code was v0.9.0; Juz caught it). A static check pins this
 // to the service-worker cache version.
-const APP_VERSION = '0.13.1';
+const APP_VERSION = '0.13.2';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -118,6 +118,17 @@ const NIGHT_LOOP_COLORS = {
   'North Eastern Riverine Loop': '#ffb400',
   'Northern Explorer Loop': '#2f9bff',
 };
+// Paint must be theme-aware at layer creation, not only in
+// restyleTheme: after a theme switch the style.load / isStyleLoaded
+// timing can re-add layers after restyleTheme has run, which left
+// day paint on the night basemap (found live 2026-12-06).
+const pcnColor = () => state.theme === 'night'
+  ? ['match', ['get', 'loop'], ...Object.entries(NIGHT_LOOP_COLORS).flat(), ['get', 'color']]
+  : ['get', 'color'];
+const pcnWidth = () => state.theme === 'night' ? zoomWidth(2.2, 3.6, 6) : zoomWidth(1.4, 2.6, 5);
+const pcnCasingWidth = () => state.theme === 'night' ? zoomWidth(4.4, 6.2, 9) : zoomWidth(3.4, 5.2, 8);
+const pathsWidth = () => state.theme === 'night' ? zoomWidth(1.2, 2.2, 4) : zoomWidth(0.8, 1.8, 3.4);
+const accentLineColor = () => state.theme === 'night' ? '#19d67c' : '#0b6e4f';
 
 function toast(msg, ms = 3500) {
   const t = $('#toast');
@@ -244,7 +255,7 @@ function addLayers() {
   // LTA cycling paths (muted sage, subordinate to PCN) + casing.
   src('paths-src', d.paths);
   line('paths-casing', 'paths-src', { 'line-color': casingColor(), 'line-width': zoomW(1.8, 3.0, 5.2), 'line-opacity': 0.9 });
-  line('paths', 'paths-src', { 'line-color': sageColor(), 'line-width': zoomW(0.8, 1.8, 3.4), 'line-opacity': 0.95 });
+  line('paths', 'paths-src', { 'line-color': sageColor(), 'line-width': pathsWidth(), 'line-opacity': 0.95 });
   // Rail Corridor: brown, dashed; open vs closed stretches.
   src('rail-src', d.rail);
   line('rail-casing', 'rail-src', { 'line-color': casingColor(), 'line-width': zoomW(3.4, 5.0, 7.6), 'line-opacity': 0.9 });
@@ -254,8 +265,8 @@ function addLayers() {
   map.setFilter('rail-closed', ['==', ['get', 'status'], 'closed']);
   // PCN loops: per-loop colour, casing underneath, wide invisible hit area.
   src('pcn-src', d.pcn);
-  line('pcn-casing', 'pcn-src', { 'line-color': casingColor(), 'line-width': zoomW(3.4, 5.2, 8), 'line-opacity': 0.9 });
-  line('pcn', 'pcn-src', { 'line-color': ['get', 'color'], 'line-width': zoomW(1.4, 2.6, 5), 'line-opacity': 0.95 });
+  line('pcn-casing', 'pcn-src', { 'line-color': casingColor(), 'line-width': pcnCasingWidth(), 'line-opacity': 0.9 });
+  line('pcn', 'pcn-src', { 'line-color': pcnColor(), 'line-width': pcnWidth(), 'line-opacity': 0.95 });
   line('pcn-hit', 'pcn-src', { 'line-color': '#000000', 'line-width': 16, 'line-opacity': 0 });
   // Bike racks: "P" markers from zoom 13 only (solid = sheltered).
   src('racks-src', d.racks);
@@ -283,14 +294,14 @@ function addLayers() {
   // Highlight (framed loop / theme ride) + route lines.
   src('highlight-src', { type: 'FeatureCollection', features: [] });
   line('highlight-casing', 'highlight-src', { 'line-color': casingColor(), 'line-width': 9, 'line-opacity': 0.9 });
-  line('highlight', 'highlight-src', { 'line-color': '#0b6e4f', 'line-width': 5, 'line-opacity': 0.95 });
+  line('highlight', 'highlight-src', { 'line-color': accentLineColor(), 'line-width': 5, 'line-opacity': 0.95 });
   // v0.9.8 (fix b, ECL) + v0.9.9 (CUL): a verified loop's built
   // route, drawn as the app's ride line when that loop alone is
   // selected — a separate source/layer from highlight-src and
   // pcn-src so the three never overwrite each other.
   src('loopride-src', { type: 'FeatureCollection', features: [] });
   line('loopride-casing', 'loopride-src', { 'line-color': casingColor(), 'line-width': 9, 'line-opacity': 0.9 });
-  line('loopride', 'loopride-src', { 'line-color': '#0b6e4f', 'line-width': 5, 'line-opacity': 0.95 });
+  line('loopride', 'loopride-src', { 'line-color': accentLineColor(), 'line-width': 5, 'line-opacity': 0.95 });
   // User dot. Small blue dot off-ride; during a ride updateRideMarker()
   // swaps it for a big green pin with a white centre (v0.6.2, reference
   // style — the 8px blue dot was barely visible at ride zoom on a phone).
@@ -367,17 +378,14 @@ function restyleTheme() {
     if (map.getLayer(id)) map.setPaintProperty(id, 'line-color', railColor());
   }
   if (map.getLayer('paths')) map.setPaintProperty('paths', 'line-color', sageColor());
-  const night = state.theme === 'night';
   if (map.getLayer('pcn')) {
-    map.setPaintProperty('pcn', 'line-color', night
-      ? ['match', ['get', 'loop'], ...Object.entries(NIGHT_LOOP_COLORS).flat(), ['get', 'color']]
-      : ['get', 'color']);
-    map.setPaintProperty('pcn', 'line-width', night ? zoomWidth(2.2, 3.6, 6) : zoomWidth(1.4, 2.6, 5));
+    map.setPaintProperty('pcn', 'line-color', pcnColor());
+    map.setPaintProperty('pcn', 'line-width', pcnWidth());
   }
-  if (map.getLayer('pcn-casing')) map.setPaintProperty('pcn-casing', 'line-width', night ? zoomWidth(4.4, 6.2, 9) : zoomWidth(3.4, 5.2, 8));
-  if (map.getLayer('paths')) map.setPaintProperty('paths', 'line-width', night ? zoomWidth(1.2, 2.2, 4) : zoomWidth(0.8, 1.8, 3.4));
+  if (map.getLayer('pcn-casing')) map.setPaintProperty('pcn-casing', 'line-width', pcnCasingWidth());
+  if (map.getLayer('paths')) map.setPaintProperty('paths', 'line-width', pathsWidth());
   for (const id of ['loopride', 'highlight']) {
-    if (map.getLayer(id)) map.setPaintProperty(id, 'line-color', night ? '#19d67c' : '#0b6e4f');
+    if (map.getLayer(id)) map.setPaintProperty(id, 'line-color', accentLineColor());
   }
 }
 function applyLayers() {
@@ -846,15 +854,19 @@ function setDetent(d) {
 }
 function initSheet() {
   const grab = $('#grab');
-  let startY = 0;
-  grab.addEventListener('pointerdown', (e) => { startY = e.clientY; grab.setPointerCapture(e.pointerId); });
+  let startY = 0, dragged = false;
+  grab.addEventListener('pointerdown', (e) => { startY = e.clientY; dragged = false; grab.setPointerCapture(e.pointerId); });
   grab.addEventListener('pointerup', (e) => {
     const dy = e.clientY - startY;
+    if (Math.abs(dy) > 10) dragged = true;
     const cur = $('#sheet').dataset.detent || 'peek';
     if (dy < -40) setDetent(cur === 'mini' ? 'peek' : cur === 'peek' ? 'half' : 'full');
     else if (dy > 40) setDetent(cur === 'full' ? 'half' : cur === 'half' ? 'peek' : 'mini');
   });
   grab.addEventListener('click', () => {
+    // A drag ends with a click event too — ignore it, or the sheet
+    // cycles straight back up (found live 2026-12-06).
+    if (dragged) { dragged = false; return; }
     const cur = $('#sheet').dataset.detent || 'peek';
     setDetent(cur === 'mini' ? 'peek' : cur === 'peek' ? 'half' : cur === 'half' ? 'full' : 'peek');
   });
@@ -2557,7 +2569,19 @@ function applyTheme() {
   if (map) {
     basemapFallbackTried = false;
     map.setStyle(region.map.styles[state.theme]);
-    map.once('style.load', () => { addLayers(); restyleTheme(); });
+    // Restyle immediately in case layers survive the style diff, then
+    // keep ensuring layers exist with current-theme paint until the
+    // new style settles. style.load alone proved unreliable: live
+    // verification 2026-12-06 found night basemap with no lines, and
+    // locally the handler never fired at all.
+    restyleTheme();
+    let tries = 0;
+    const ensure = () => {
+      addLayers(); restyleTheme();
+      if ((!map.getLayer('pcn') || !map.isStyleLoaded()) && ++tries < 40) setTimeout(ensure, 500);
+    };
+    map.once('style.load', ensure);
+    setTimeout(ensure, 300);
     armBasemapFallback();
   }
 }
