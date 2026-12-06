@@ -22,7 +22,7 @@ const region = getRegion('sg');
 // version string in the UI again (v0.9.0 shipped displaying v0.8.0
 // while the code was v0.9.0; Juz caught it). A static check pins this
 // to the service-worker cache version.
-const APP_VERSION = '0.13.3';
+const APP_VERSION = '0.13.4';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -686,11 +686,11 @@ function renderLayersPanel() {
   // and the label "Show X on the map" was a lie. The mainLabel now
   // says what the body does.
   const networkLabel = (name) => `Toggle ${name} — tap to show or hide it`;
-  rows.push(layerRowHtml({ id: 'rail', swatch: railColor(), name: 'Rail Corridor', fact: `${fmtKm(s.rail.km)} · all open`, desc: 'The old railway line, end to end.', badge: 'ROUTE', on: state.layers.rail, mainLabel: networkLabel('Rail Corridor') }));
-  rows.push(layerRowHtml({ id: 'paths', swatch: sageColor(), name: 'Cycling paths', fact: `${fmtKm(s.pathsKm)} · LTA network`, desc: 'LTA cycling paths across the island.', badge: 'ROUTE', on: state.layers.paths, mainLabel: networkLabel('Cycling paths') }));
-  rows.push(layerRowHtml({ id: 'parks', swatch: '#2e7d32', name: 'Parks & reserves', fact: `${s.parks.count} parks · ${s.parks.reserves} reserves · ${Math.round(s.parks.ha).toLocaleString()} ha`, desc: 'Green space to ride through or to.', badge: 'POI', on: state.layers.parks, mainLabel: networkLabel('Parks & reserves') }));
-  rows.push(layerRowHtml({ id: 'racks', swatch: '#0b6e4f', name: 'Bike parking', fact: `${s.racks.count} racks · ${s.racks.spaces.toLocaleString()} spaces · ${s.racks.sheltered} sheltered`, desc: 'Tap a rack for spaces and shelter.', badge: 'POI', on: state.layers.racks, mainLabel: networkLabel('Bike parking') }));
-  rows.push(layerRowHtml({ id: 'mrt', swatch: '#c62828', name: 'MRT stations', fact: `${s.mrtCount} stations`, desc: 'Ride to the station, park, and hop on.', badge: 'POI', on: state.layers.mrt, mainLabel: networkLabel('MRT stations') }));
+  rows.push(layerRowHtml({ id: 'rail', swatch: railColor(), name: 'Rail Corridor', fact: '24 km · south section closed to Jul 2027', desc: 'Woodlands to Tanjong Pagar. Henderson Rd to Spooner Rd closed for works (NParks).', badge: 'ROUTE', on: state.layers.rail, mainLabel: networkLabel('Rail Corridor') }));
+  rows.push(layerRowHtml({ id: 'paths', swatch: sageColor(), name: 'Cycling paths', fact: `${fmtKm(s.pathsKm)} · LTA paths (PCN separate)`, desc: 'Thousands of LTA cycling path segments across the island.', badge: 'ROUTE', on: state.layers.paths, mainLabel: networkLabel('Cycling paths') }));
+  rows.push(layerRowHtml({ id: 'parks', swatch: '#2e7d32', name: 'Parks & reserves', fact: `${s.parks.count} parks · ${s.parks.reserves} nature reserves · ${Math.round(s.parks.ha).toLocaleString()} ha`, desc: 'Green space to ride through or to.', badge: 'POI', on: state.layers.parks, mainLabel: networkLabel('Parks & reserves') }));
+  rows.push(layerRowHtml({ id: 'racks', swatch: '#0b6e4f', name: 'Bike parking', fact: `${s.racks.count} LTA rack locations · ${s.racks.spaces.toLocaleString()} spaces`, desc: 'Tap a rack for spaces and shelter.', badge: 'POI', on: state.layers.racks, mainLabel: networkLabel('Bike parking') }));
+  rows.push(layerRowHtml({ id: 'mrt', swatch: '#c62828', name: 'MRT stations', fact: `${s.mrtCount} stations`, desc: 'Ride to the station, park, and hop on. Includes Marina South, opening soon.', badge: 'POI', on: state.layers.mrt, mainLabel: networkLabel('MRT stations') }));
   // Rain fact is live (v0.9.6): on a dry day the row itself says
   // "no rain anywhere right now" instead of only a toast saying so.
   const wetAreas = Object.entries(state.weather?.rainSeverity || {}).filter(([, sev]) => sev > 0).length;
@@ -937,7 +937,7 @@ function showInspector(item) {
   if (item.kind === 'pcn' || item.kind === 'rail') {
     const loop = state.stats?.loops.find((l) => l.name === (item.loop || item.name));
     if (loop) fact = `<p>${esc(loop.name)} · ${fmtKm(loop.km)} · ${loop.segments} segments</p>`;
-    else if (item.kind === 'rail') fact = `<p>Rail Corridor · ${fmtKm(state.stats?.rail.km || 0)} · all open</p>`;
+    else if (item.kind === 'rail') fact = `<p>Rail Corridor · 24 km · south section closed to Jul 2027</p>`;
   } else if (item.kind === 'theme ride') {
     fact = `<p>${fmtKm(item.km || 0)} · mapped from official data</p>${item.description ? `<p class="hint">${esc(item.description)}</p>` : ''}`;
   } else if (item.kind === 'park') {
