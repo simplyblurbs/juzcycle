@@ -8,7 +8,7 @@
 // (junctions only) and the largest connected component is kept.
 //
 // Also derives, from the same OSM data (ODbL):
-//   * rail.corridor.geojson — abandoned/disused railway ways
+//   * rail.corridor.geojson — the Rail Corridor trail (see below)
 //   * crossings.geojson — midpoints of cycleable bridge/tunnel ways
 //
 // Output: routing.graph.json
@@ -95,7 +95,8 @@ function tagsFromKeysVals(keys, vals, strings) {
 const nodeCoords = new Map(); // OSM node id -> [lng, lat] (SG bbox only)
 const adj = new Map();        // node id -> Set(neighbour ids)
 const edgeCls = new Map();    // "a|b" (sorted) -> cls
-const railWays = [];
+const railCandidates = new Map(); // way id -> {tags, nodeIds} for Rail Corridor assembly
+let railRelationMembers = null;   // ordered member way ids of the Rail Corridor route relation
 const crossings = [];
 let blockCount = 0, denseCount = 0, wayCount = 0;
 
@@ -151,8 +152,13 @@ function readGroupFields(t, ctx, pb) {
     let ref = 0;
     for (const d of wy.refs) { ref += d; ids.push(ref); }
     const pts = ids.map((i) => nodeCoords.get(i)).filter(Boolean);
+    // Rail Corridor assembly (below) needs the route relation's member
+    // ways, but relations are parsed after ways, so candidate trail ways
+    // are kept by id here and resolved once the relation is known.
+    if (tags.name === 'Rail Corridor' || ['cycleway', 'path', 'footway', 'track', 'pedestrian'].includes(hw)) {
+      railCandidates.set(wy.id, { tags, nodeIds: ids });
+    }
     if (rail === 'abandoned' || rail === 'disused') {
-      if (pts.length >= 2) railWays.push(pts);
       return;
     }
     if (!(hw in CYCLEABLE) || EXCLUDE.has(hw) || tags.bicycle === 'no') return;
@@ -168,6 +174,22 @@ function readGroupFields(t, ctx, pb) {
     if (cls <= 3 || tags.name) {
       if (tags.bridge === 'yes') crossings.push(['bridge', tags.name || null, pts[Math.floor(pts.length / 2)]]);
       else if (tags.tunnel === 'yes') crossings.push(['underpass', tags.name || null, pts[Math.floor(pts.length / 2)]]);
+    }
+  } else if (t === 4) { // Relation
+    const rel = { keys: [], vals: [], roles: [], memids: [], types: [] };
+    pb.readMessage((tt, oo, q) => {
+      if (tt === 2) q.readPackedVarint(rel.keys);
+      else if (tt === 3) q.readPackedVarint(rel.vals);
+      else if (tt === 8) q.readPackedVarint(rel.roles);
+      else if (tt === 9) q.readPackedSVarint(rel.memids);
+      else if (tt === 10) q.readPackedVarint(rel.types);
+    }, {});
+    const tags = tagsFromKeysVals(rel.keys, rel.vals, ctx.strings);
+    if (tags.name === 'Rail Corridor' && tags.route === 'bicycle') {
+      const members = [];
+      let m = 0;
+      rel.memids.forEach((d, i) => { m += d; if (rel.types[i] === 1) members.push(m); });
+      railRelationMembers = members;
     }
   }
   // other group fields are auto-skipped by nextField
@@ -195,7 +217,7 @@ while (off < buf.length) {
   if (blockCount % 200 === 0) console.log(`blocks ${blockCount}, nodes in bbox ${nodeCoords.size}, graph nodes ${adj.size}, ways ${wayCount}`);
 }
 console.log(`parsed ${blockCount} blocks, ${denseCount} dense nodes, ${wayCount} ways`);
-console.log(`bbox nodes stored: ${nodeCoords.size}, graph nodes: ${adj.size}, rail ways: ${railWays.length}, crossings: ${crossings.length}`);
+console.log(`bbox nodes stored: ${nodeCoords.size}, graph nodes: ${adj.size}, rail candidates: ${railCandidates.size}, rail relation members: ${railRelationMembers?.length ?? 0}, crossings: ${crossings.length}`);
 
 // ---- contract degree-2 nodes ----
 const junctions = new Set([...adj.entries()].filter(([, nb]) => nb.size !== 2).map(([n]) => n));
@@ -414,11 +436,117 @@ const graph = { nodes: nodesFinal, edges: edgesFinal, meta: { source: 'OpenStree
 fs.writeFileSync(`${outDir}/routing.graph.json`, JSON.stringify(graph));
 console.log(`routing.graph.json: ${(fs.statSync(`${outDir}/routing.graph.json`).size / 1024).toFixed(0)} KB`);
 
-const railFeats = railWays.filter((pts) => pts.length >= 2).map((pts, i) => ({
-  type: 'Feature',
-  properties: { id: `rail-${i}`, name: 'Rail Corridor', color: '#009E73', status: 'open', length_km: Math.round(pts.reduce((s, p, j) => j ? s + haversine(pts[j - 1], p) : s, 0) * 100) / 100, surface: 'offroad' },
-  geometry: { type: 'LineString', coordinates: pts.map((c) => [Math.round(c[0] * 1e5) / 1e5, Math.round(c[1] * 1e5) / 1e5]) },
-}));
+// ---- Rail Corridor ----
+// NParks' official corridor is 24 km, Woodlands (Kranji) to the former
+// Tanjong Pagar Railway Station. The old extraction took every
+// railway=abandoned/disused way in the bbox (31 km: Jurong branch,
+// eastern spurs, sidings) and hard-coded status 'open' — wrong on both
+// counts (audit 2026-12-06). The corridor is instead taken from OSM's
+// route=bicycle relation named "Rail Corridor" (relation 3871697 in
+// the 2026-11-29 extract; note tag links railcorridor.nparks.gov.sg),
+// which follows the actual trail, including the Pang Sua / Villa Verde
+// diversion where the direct alignment is closed. Rules:
+//   * highway=proposed members are excluded (the 2.0 km northern
+//     extension, opening_date 2028, is not part of today's corridor);
+//   * highway=construction members get status 'closed', the rest
+//     'open' — in this extract that marks the Henderson Road to
+//     Spooner Road stretch (NParks Phase 2 closure, 2 Mar 2026 to
+//     31 Jul 2027 per the OSM note/website tags) plus the short
+//     Tanjong Pagar station approach still under construction;
+//   * the main line is the longest chain through the member ways
+//     (diameter path over way endpoints, with dead-end gaps of <= 50 m
+//     bridged by a straight chord), so access spurs and parallel
+//     stubs in the relation drop out; features are ordered
+//     north to south and oriented along the chain.
+// Measured on the 2026-11-29 extract: 87 ways + 5 gap bridges,
+// 23.40 km total (21.23 open, 2.17 closed) vs NParks' rounded 24 km.
+function buildRailCorridor() {
+  if (!railRelationMembers?.length) throw new Error('Rail Corridor route relation not found in PBF');
+  const members = [];
+  for (const id of railRelationMembers) {
+    const w = railCandidates.get(id);
+    if (!w) { console.log(`rail member way ${id} not captured — skipped`); continue; }
+    if (w.tags.highway === 'proposed') { console.log(`rail member way ${id} excluded: highway=proposed`); continue; }
+    const pts = w.nodeIds.map((n) => nodeCoords.get(n)).filter(Boolean);
+    if (pts.length < 2) continue;
+    let km = 0;
+    for (let i = 1; i < pts.length; i++) km += haversine(pts[i - 1], pts[i]);
+    members.push({ id, tags: w.tags, nodeIds: w.nodeIds, pts, km });
+  }
+  // Endpoint graph: nodes are way-endpoint node ids, edges are ways.
+  const adjR = new Map();
+  const coordOf = new Map();
+  const addR = (a, b, edge) => { if (!adjR.has(a)) adjR.set(a, []); adjR.get(a).push({ to: b, ...edge }); };
+  for (const w of members) {
+    const a = w.nodeIds[0], b = w.nodeIds[w.nodeIds.length - 1];
+    coordOf.set(a, w.pts[0]); coordOf.set(b, w.pts[w.pts.length - 1]);
+    addR(a, b, { kind: 'way', way: w, km: w.km });
+    addR(b, a, { kind: 'way', way: w, km: w.km });
+  }
+  // Bridge dead-end gaps <= 50 m (trail continues across a junction
+  // where the ways share no node). Only degree-1 endpoints, so the
+  // bridges can never shortcut past a real way.
+  const terminals = [...adjR.entries()].filter(([, e]) => e.length === 1).map(([n]) => n);
+  for (let i = 0; i < terminals.length; i++) for (let j = i + 1; j < terminals.length; j++) {
+    const a = terminals[i], b = terminals[j];
+    const km = haversine(coordOf.get(a), coordOf.get(b));
+    if (km <= 0.05) { addR(a, b, { kind: 'gap', km }); addR(b, a, { kind: 'gap', km }); }
+  }
+  const dijkstra = (src) => {
+    const dist = new Map([[src, 0]]), prev = new Map();
+    const pq = [[0, src]];
+    while (pq.length) {
+      pq.sort((x, y) => x[0] - y[0]);
+      const [du, u] = pq.shift();
+      if (du > (dist.get(u) ?? Infinity)) continue;
+      for (const e of adjR.get(u) || []) {
+        const nd = du + e.km;
+        if (nd < (dist.get(e.to) ?? Infinity)) { dist.set(e.to, nd); prev.set(e.to, { from: u, ...e }); pq.push([nd, e.to]); }
+      }
+    }
+    return { dist, prev };
+  };
+  // Diameter by two sweeps, then order north (higher lat) to south.
+  let { dist } = dijkstra(terminals[0]);
+  let endA = [...dist.entries()].sort((x, y) => y[1] - x[1])[0][0];
+  ({ dist } = dijkstra(endA));
+  let endB = [...dist.entries()].sort((x, y) => y[1] - x[1])[0][0];
+  if (coordOf.get(endA)[1] < coordOf.get(endB)[1]) [endA, endB] = [endB, endA];
+  const { prev } = dijkstra(endA);
+  const chain = [];
+  for (let cur = endB; cur !== endA;) {
+    const step = prev.get(cur);
+    chain.push({ ...step, to: cur });
+    cur = step.from;
+  }
+  chain.reverse();
+  const usedIds = new Set(chain.filter((s) => s.kind === 'way').map((s) => s.way.id));
+  for (const w of members) if (!usedIds.has(w.id)) console.log(`rail member way ${w.id} excluded: off main chain (${w.km.toFixed(3)} km)`);
+  const feats = [];
+  let openKm = 0, closedKm = 0;
+  for (const step of chain) {
+    let pts, status, surface;
+    if (step.kind === 'gap') {
+      pts = [coordOf.get(step.from), coordOf.get(step.to)];
+      status = 'open'; surface = 'offroad';
+      console.log(`rail gap bridge ${(step.km * 1000).toFixed(0)} m at [${pts[0]}]`);
+    } else {
+      const w = step.way;
+      pts = w.nodeIds[0] === step.from ? w.pts : [...w.pts].reverse();
+      status = w.tags.highway === 'construction' ? 'closed' : 'open';
+      surface = w.tags.surface || 'offroad';
+    }
+    if (status === 'closed') closedKm += step.km; else openKm += step.km;
+    feats.push({
+      type: 'Feature',
+      properties: { id: `rail-${feats.length}`, name: 'Rail Corridor', color: '#009E73', status, length_km: Math.round(step.km * 100) / 100, surface },
+      geometry: { type: 'LineString', coordinates: pts.map((c) => [Math.round(c[0] * 1e5) / 1e5, Math.round(c[1] * 1e5) / 1e5]) },
+    });
+  }
+  console.log(`rail corridor: ${feats.length} features, ${(openKm + closedKm).toFixed(2)} km (open ${openKm.toFixed(2)}, closed ${closedKm.toFixed(2)})`);
+  return feats;
+}
+const railFeats = buildRailCorridor();
 fs.writeFileSync(`${outDir}/rail.corridor.geojson`, JSON.stringify({ type: 'FeatureCollection', features: railFeats }));
 console.log(`rail.corridor.geojson: ${railFeats.length} features`);
 
