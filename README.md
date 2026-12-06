@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.13.3)
+# Cycling App — Singapore (v0.13.4)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.13.3-blue)
+![Version](https://img.shields.io/badge/version-v0.13.4-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -139,6 +139,28 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.13.4 release notes
+
+Network-layer accuracy audit (Juz, 2026-12-06), checked against
+NParks / LTA / NEA / data.gov.sg:
+
+- **Rail Corridor rebuilt**: was every abandoned-railway way in
+  OpenStreetMap (31.0 km, "all open" — wrong). Now the actual
+  Woodlands–Tanjong Pagar trail (OSM route relation; measured
+  23.4 km vs NParks' official 24 km), with the Henderson Rd–
+  Spooner Rd stretch marked closed to Jul 2027 per NParks, plus
+  the Tanjong Pagar station approach still under construction.
+  Caption: "24 km · south section closed to Jul 2027".
+- **Parks & reserves**: caption corrected to 287 parks · 4 nature
+  reserves (dataset flags 7; 3 are reservoir parks, and the old
+  caption double-counted).
+- **Cycling paths**: "434 km · LTA paths (PCN separate)".
+- **Bike parking**: "396 LTA rack locations · 19,329 spaces"
+  (LTA dataset subset, not island-wide total).
+- **MRT stations**: all 185 shown, noting Marina South opening soon.
+- **Rain zones**: verified 47 = NEA 2-hour forecast areas.
+- Panel captions now wrap instead of truncating.
 
 ## v0.13.3 release notes
 
