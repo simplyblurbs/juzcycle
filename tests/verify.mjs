@@ -411,7 +411,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.11.1', appVersion === '0.11.1', `appVersion=${appVersion}`);
+  check('displayed version is 0.12.0', appVersion === '0.12.0', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
@@ -494,14 +494,15 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const nelDef = LOOP_RIDES['Northern Explorer Loop'];
   const nelJunction = JSON.stringify([103.77846, 1.41066]);
   const nelSpurEnd = JSON.stringify([103.77768, 1.40008]);
-  check('NEL rides the Central Catchment spur out-and-back (junction twice + spur end, Mandai Rd legs Fastest)', nelDef.waypoints.filter((w) => JSON.stringify(w) === nelJunction).length === 2 && nelDef.waypoints.some((w) => JSON.stringify(w) === nelSpurEnd) && (nelDef.fastestLegs || []).includes(4) && (nelDef.fastestLegs || []).includes(7));
+  check('v0.12.0 (NEL): Central Catchment spur is NOT ridden (variant A clean ring 24.69 km; variant B measured 29.40 km with a 1.22 km dead-end spur + 1.83 km ridden twice — fails the bar)', !nelDef.waypoints.some((w) => JSON.stringify(w) === nelSpurEnd) && !nelDef.waypoints.some((w) => JSON.stringify(w) === nelJunction));
+  check('v0.12.0 (NEL): coast link leg 4 is Fastest (road link; Safest backtracks), all other legs Safest', JSON.stringify(nelDef.fastestLegs) === '[4]');
   check('NEL comment says Marsiling is short-loop only, not the full-loop closure', sgSrc.includes('not the full loop'));
   check('no "Fort Canning segments" anywhere (the 8 removed-loop segments are Adam PC, not Fort Canning)', !/Fort Canning segments/.test(sgSrc) && !/Fort Canning segments/.test(readmeSrc) && !/Fort Canning segments/.test(appSrc) && sgSrc.includes('8 Adam PC segments'));
   check('no unverifiable WAL "41.3 km" leg-label figure', !/41\.3/.test(sgSrc) && !/41\.3/.test(readmeSrc));
   check('Coastal states its measured 3.65 km retrace honestly (no "no doubling back")', !/no doubling back/.test(sgSrc) && sgSrc.includes('3.65 km'));
   check('WWII detour is ~3.4 km, not ~2 km', sgSrc.includes('~3.4 km') && !/detour is ~2 km/.test(sgSrc));
   check('CUL validation comment reads 44/53% (not the old ~25/32%)', sgSrc.includes('CUL 29.87 km, 44/53%') && !/CUL 29\.87 km, ~25\/32%/.test(sgSrc));
-  check('NEL validation comment reads the measured 37.42 km, 56/71%', sgSrc.includes('NEL 37.42 km, 56/71%'));
+  check('NEL validation comment reads the measured 24.69 km, 71/95%', sgSrc.includes('NEL 24.69 km, 71/95%'));
   // Southern Ridges says plainly that the ridge trail is
   // pedestrian-only and the ride uses the roads below it.
   check('Southern Ridges loop carries the pedestrian-only note', typeof LOOP_RIDES['Southern Ridges Loop']?.note === 'string' && /pedestrian-only/.test(LOOP_RIDES['Southern Ridges Loop'].note));
@@ -580,7 +581,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   check('v0.10.0 (NERL + graph fix): the Pelton retrace disclosure is gone — the canal PC is reconnected, so no caption may claim it is ridden twice', !app.includes('0.32 km at Pelton Canal is ridden twice') && !app.includes('the canal path is missing from our routing data'));
   check('v0.11.1 (Juz 2026-12-06): the Kallang-closure and park-cut caption lines are gone from the panel (disclosures live in the README)', !app.includes('Central Urban Loop detours around the closed Kallang Park Connector (until 2H 2027)') && !app.includes('North Eastern Riverine Loop cuts through the park for ~0.5 km at the Punggol Waterway’s west end instead of following the waterfront'));
   check('v0.11.1 (Juz 2026-12-06): the 0.85 km Jurong diagonal caption line is gone from the panel (accepted deviation, disclosed in the README)', !app.includes('Western Adventure Loop: 0.85 km on the Jurong Park Connector diagonal is ridden twice — the brochure’s own route uses this one corridor both ways'));
-  check('v0.11.0 (WAL): Western Adventure Loop is a verified ride loop (app ride line, not raw dataset)', app.includes("const VERIFIED_RIDE_LOOPS = ['Eastern Coastal Loop', 'Central Urban Loop', 'North Eastern Riverine Loop', 'Western Adventure Loop']"));
+  check('v0.12.0 (NEL): Northern Explorer Loop is a verified ride loop (app ride line, not raw dataset)', app.includes("const VERIFIED_RIDE_LOOPS = ['Eastern Coastal Loop', 'Central Urban Loop', 'North Eastern Riverine Loop', 'Western Adventure Loop', 'Northern Explorer Loop']"));
   check('v0.10.0 (NERL): no exact-duplicate geometries remain in the NERL dataset (hygiene checked — none to remove)', (() => { const seen = new Set(); for (const f of geo['pcn.loops']?.features || []) { if (f.properties.loop !== 'North Eastern Riverine Loop') continue; const c = f.geometry.coordinates; const k = JSON.stringify(c) < JSON.stringify([...c].reverse()) ? JSON.stringify(c) : JSON.stringify([...c].reverse()); if (seen.has(k)) return false; seen.add(k); } return true; })());
   check('v0.10.0 (graph fix): routing graph has the joint bridges + dataset edge (301,975 edges, 209,868 nodes)', graphJson && graphJson.nodes.length === 209868 && graphJson.edges.length === 301975, `nodes=${graphJson?.nodes?.length} edges=${graphJson?.edges?.length}`);
   check('v0.9.8 fix (b, ECL) + v0.9.9 (CUL): framing a verified loop no longer highlights the raw dataset segments', app.includes("if (VERIFIED_RIDE_LOOPS.includes(loop.name)) setHighlight([]); else setHighlight(loop.features);"));
@@ -710,7 +711,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const loopExpect = {
     'Eastern Coastal Loop': { dist: [52, 57], pct: [44, 53] }, // measured 53.82 km, 47/56% (v0.9.8 ECL-only rebuild from the brochure map)
     'Central Urban Loop': { dist: [27, 30], pct: [66, 76] }, // measured 28.71 km, 69/79% (v0.10.0: graph fix reconnects the Pelton Canal PC — leg 31 now rides the canal, 0.78 km for a 0.70 km chord; was 30.51 km, 65/75% in v0.9.9)
-    'Northern Explorer Loop': { dist: [35, 40], pct: [52, 67] }, // measured 37.42 km, 56/71% (v0.9.7: CC spur out-and-back added)
+    'Northern Explorer Loop': { dist: [23, 27], pct: [68, 92] }, // measured 24.69 km, 71/95% (v0.12.0: rebuilt from the brochure map — clean ring, three spurs dropped incl. Central Catchment variant A, coast road link; was 37.42 km, 56/71% in v0.9.7)
     'North Eastern Riverine Loop': { dist: [22, 26], pct: [84, 93] }, // measured 24.83 km, 87/96% (v0.10.0: north-bank re-anchoring + graph fix — legs 17-20 on the north bank, legs 22-23 on the south bank; was 23.90 km, 55/65% in v0.9.7)
     'Southern Ridges Loop': { dist: [13, 17], pct: [5, 8] }, // measured 15.12 km, 7/10% — FLAGGED, structural (pedestrian-only ridge trail)
     'Western Adventure Loop': { dist: [27, 31], pct: [45, 53] }, // measured 29.18 km, 48/56% (v0.11.0: rebuilt from the brochure map — green line, not the yellow short-loop line; was 32.45 km, 42/53% in v0.9.7)
@@ -1441,7 +1442,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.11.1', sw.includes('cycling-app-v0.11.1'));
+check('sw cache v0.12.0', sw.includes('cycling-app-v0.12.0'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);

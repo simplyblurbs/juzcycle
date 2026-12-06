@@ -2542,7 +2542,7 @@ try {
     const loopExpect = {
       'Eastern Coastal Loop': { km: [52, 57], pct: [44, 53], entry: [103.86650, 1.29408] },
       'Central Urban Loop': { km: [27, 32], pct: [40, 50], entry: [103.84596, 1.36059] },
-      'Northern Explorer Loop': { km: [35, 40], pct: [52, 67], entry: [103.77681, 1.45121] },
+      'Northern Explorer Loop': { km: [23, 27], pct: [68, 92], entry: [103.78881, 1.43802] }, // v0.12.0: measured 24.69 km, 71/95% (rebuilt from the brochure map — clean ring, CC spur variant A; was 37.42 km, 56/71% in v0.9.7)
       'North Eastern Riverine Loop': { km: [22, 26], pct: [50, 60], entry: [103.8983, 1.37713] },
       'Southern Ridges Loop': { km: [13, 17], pct: [5, 8], entry: [103.8215, 1.26541] },
       'Western Adventure Loop': { km: [27, 31], pct: [45, 53], entry: [103.74806, 1.38783] }, // v0.11.0: measured 29.18 km, 48/56% (rebuilt from the brochure map — green line; was 32.45 km, 42/53% in v0.9.7)
