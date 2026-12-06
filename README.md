@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.13.2)
+# Cycling App — Singapore (v0.13.3)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.13.2-blue)
+![Version](https://img.shields.io/badge/version-v0.13.3-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -139,6 +139,18 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.13.3 release notes
+
+- **Drawer minimise chevron** (Juz 2026-12-06): visible button at
+  the drawer's top-right retracts it to the slim search bar and
+  restores it; drag threshold lowered. Drag alone was not
+  discoverable on desktop.
+- **Feedback**: "Open in Gmail" option added — on a desktop with no
+  mail app, the mailto hand-off opens whatever the OS registered.
+- **Map controls**: Left/Right position option removed; buttons live
+  only above the drawer's top-right corner (Left blocked the
+  Map & Routes panel).
 
 ## v0.13.2 release notes
 
