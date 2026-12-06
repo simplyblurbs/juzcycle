@@ -5,6 +5,13 @@
 import { getRegion } from '../../config/regions.js';
 import { haversineKm } from '../../js/router.js';
 
+// The 4 gazetted nature reserves (NParks). The dataset flag also
+// marks 3 reservoir parks; those count as parks in captions.
+const GAZETTED_RESERVES = new Set([
+  'Central Catchment Nature Reserve', 'Bukit Timah Nature Reserve',
+  'Labrador Nature Reserve', 'Sungei Buloh Wetland Reserve',
+]);
+
 export async function loadRegionData(code = 'sg') {
   const region = getRegion(code);
   const base = region.data.base;
@@ -116,8 +123,12 @@ export function layerStats(data) {
     pathsKm: lineLengthKm(data.paths?.features || []),
     pathsBounds: boundsOf(data.paths?.features || []),
     parks: {
-      count: data.parks?.features.length || 0,
-      reserves: (data.parks?.features || []).filter((f) => f.properties.kind === 'nature reserve').length,
+      // v0.13.4 (audit 2026-12-06): the dataset N_RESERVE flag marks 7
+      // polygons, but only 4 are gazetted nature reserves (NParks);
+      // Upper/Lower Peirce and Upper Seletar are reservoir parks.
+      // Caption counts them as parks: 287 parks + 4 reserves = 291.
+      count: (data.parks?.features || []).filter((f) => !GAZETTED_RESERVES.has(f.properties.name)).length,
+      reserves: (data.parks?.features || []).filter((f) => GAZETTED_RESERVES.has(f.properties.name)).length,
       ha: (data.parks?.features || []).reduce((s, f) => s + (f.properties.ha || 0), 0),
       bounds: boundsOf(data.parks?.features || []),
       // v0.9.6: frame to the densest park cluster at zoom >= 12 — the
@@ -366,8 +377,11 @@ export function curatedRoutes(data) {
   if (stats.rail.km > 0) {
     rides.push({
       id: 'fun-rail-corridor', name: 'Rail Corridor end-to-end', kind: 'Theme route',
-      description: 'The old railway line, end to end — off-road almost the whole way.',
-      group: 'Interest themes', theme: 'Heritage', km: stats.rail.km, color: '#4A3226',
+      // v0.13.4: Henderson Rd–Spooner Rd closed to Jul 2027 (NParks),
+      // so the line cannot be ridden end to end right now; km is the
+      // open portion.
+      description: 'Kranji to Tanjong Pagar, off-road almost the whole way. South section (Henderson Rd to Spooner Rd) closed to Jul 2027 — not rideable end to end right now.',
+      group: 'Interest themes', theme: 'Heritage', km: stats.rail.openKm, color: '#4A3226',
       bounds: stats.rail.bounds, start: data.rail?.features[0]?.geometry.coordinates[0] || null,
       features: data.rail?.features || [],
     });
