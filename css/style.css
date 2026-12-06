@@ -96,7 +96,11 @@ button{font:inherit;cursor:pointer}
 [data-theme="night"] .badge.sheltered{background:#0b3d2b;color:#7be0b8}
 
 /* FAB stack — bottom-right, above the sheet's current height */
-.fabs{position:fixed;right:14px;bottom:calc(var(--dockh) + 14px + env(safe-area-inset-bottom));z-index:15;display:flex;flex-direction:column;gap:12px;transition:bottom .25s ease}
+/* FABs sit above the dock at a bottom corner (left/right setting).
+   Cap the rise so a full sheet never pushes them into the top icon
+   row / layers panel (Juz 2026-12-06); hide them at full detent. */
+.fabs{position:fixed;right:14px;bottom:min(calc(var(--dockh) + 14px + env(safe-area-inset-bottom)),46vh);z-index:15;display:flex;flex-direction:column;gap:12px;transition:bottom .25s ease,opacity .2s ease}
+body[data-detent="full"] .fabs{opacity:0;pointer-events:none}
 body.fabs-left .fabs{right:auto;left:14px}
 .fab{width:var(--fab);height:var(--fab);border-radius:14px;border:1px solid var(--card-border);background:var(--card);box-shadow:var(--shadow);color:var(--ink);display:flex;align-items:center;justify-content:center;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
 .fab[hidden]{display:none}
@@ -126,6 +130,8 @@ body.fabs-left .fabs{right:auto;left:14px}
    2026-11-30 when routes moved to half detent). With the cap the sheet
    box IS the visible strip and sticky bottom:0 works. */
 .sheet[data-detent="full"]{transform:translateY(0)}
+/* Mini (v0.13.1): drawer retracted to a slim bar, map clear. */
+.sheet[data-detent="mini"]{transform:translateY(calc(100% - 72px))}
 /* Peek is a compact dock: search (persistent, above) then Plan a ride,
    Record a ride, then the weather as one line; the nearby cards stay
    hidden until the sheet is dragged up (Juz 2026-11-30). Peek is only
@@ -153,6 +159,7 @@ body.fabs-left .fabs{right:auto;left:14px}
 .nearby-card .ride-hint{color:var(--accent);font-weight:600;white-space:nowrap}
 .cta{width:100%;min-height:52px;border:0;border-radius:14px;background:var(--accent);color:var(--accent-ink);font-size:17px;font-weight:700;margin-top:12px}
 .cta.secondary{background:var(--chip);color:var(--ink);border:1px solid var(--card-border)}
+.share-opt{display:flex;align-items:center;justify-content:center;text-decoration:none;box-sizing:border-box}
 .cta-row{display:flex;gap:8px}
 .cta-row .cta{flex:1}
 .link-btn{display:block;width:100%;min-height:36px;border:0;background:transparent;color:var(--ink-2);font-size:15px;font-weight:600;text-align:center;margin-top:6px}
