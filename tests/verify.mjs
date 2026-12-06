@@ -36,13 +36,19 @@ for (const f of ['pcn.loops','rail.corridor','lta.paths','parks','racks','crossi
 check('pcn segments = 1156 (7 loops; v0.9.8 ECL-only hygiene removed 10 ECL exact-duplicate features, v0.9.9 CUL hygiene removed 4 Kallang PC same-line duplicates, v0.13.0 SR hygiene removed 7 West Coast PC exact duplicates)', (geo['pcn.loops']?.features.length || 0) === 1156);
 check('pcn loops = 7 distinct', new Set((geo['pcn.loops']?.features || []).map((x) => x.properties.loop)).size === 7);
 check('lta paths = 8527', (geo['lta.paths']?.features.length || 0) === 8527);
-check('parks = 291 (7 reserves)', (geo.parks?.features.length || 0) === 291
+check('parks = 291 (7 dataset reserve flags; 4 gazetted)', (geo.parks?.features.length || 0) === 291
   && (geo.parks?.features.filter((x) => x.properties.kind === 'nature reserve').length || 0) === 7);
 check('racks = 396, sheltered 178', (geo.racks?.features.length || 0) === 396
   && (geo.racks?.features.filter((x) => x.properties.sheltered).length || 0) === 178);
 check('mrt stations = 185', (geo.mrt?.features.length || 0) === 185);
 check('nea rain zones = 47', (geo['wx.zones']?.features.length || 0) === 47);
-check('rail corridor features >= 100', (geo['rail.corridor']?.features.length || 0) >= 100);
+// Rail Corridor rebuilt 2026-12-06 from the OSM route relation (official
+// NParks corridor 24 km, Woodlands–Tanjong Pagar): 92 chained features,
+// 23.41 km, with the Henderson Rd–Spooner Rd Phase 2 closure (to
+// 31 Jul 2027) + Tanjong Pagar station approach marked closed (2.17 km).
+check('rail corridor = 92 features, 23.4 km, 2.17 km closed', (geo['rail.corridor']?.features.length || 0) === 92
+  && Math.abs((geo['rail.corridor']?.features.reduce((s, f) => s + f.properties.length_km, 0) || 0) - 23.39) < 0.05
+  && Math.abs((geo['rail.corridor']?.features.filter((f) => f.properties.status === 'closed').reduce((s, f) => s + f.properties.length_km, 0) || 0) - 2.17) < 0.05);
 // v0.9.4: the six animal shape routes are the EXACT reference tracks
 // (GPL-3.0 — see regions/sg/data/animals/NOTICE), used verbatim:
 // single LineString each, point counts and computed lengths pinned
@@ -411,7 +417,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.13.3', appVersion === '0.13.3', `appVersion=${appVersion}`);
+  check('displayed version is 0.13.4', appVersion === '0.13.4', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
@@ -1445,7 +1451,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.13.3', sw.includes('cycling-app-v0.13.3'));
+check('sw cache v0.13.4', sw.includes('cycling-app-v0.13.4'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
