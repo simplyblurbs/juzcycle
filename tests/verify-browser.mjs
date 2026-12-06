@@ -1112,11 +1112,11 @@ try {
     const about = await page.evaluate(() => {
       const t = document.querySelector('#sheet-content')?.textContent || '';
       const exposed = window.__cyclingApp?.version || '';
-      return { version: exposed ? t.includes('v' + exposed) : false, shown: (t.match(/v[0-9.]+/) || [''])[0], exposed, osm: t.includes('OpenStreetMap contributors (ODbL)'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA') };
+      return { version: exposed ? t.includes('v' + exposed) : false, shown: (t.match(/v[0-9.]+/) || [''])[0], exposed, osm: t.includes('OpenStreetMap contributors'), ofm: t.includes('OpenFreeMap'), sgd: t.includes('NParks, LTA and NEA'), disclaimer: t.includes('JuzCycle is a cycling reference') && t.includes('not responsible for any loss, injury or damage') };
     });
     ok(label, 'About sheet opens with version', about.version, `shown=${about.shown} exposed=${about.exposed}`);
     ok(label, 'About sheet version equals exposed version', about.shown === 'v' + about.exposed && about.exposed === EXPECTED_VERSION, `shown=${about.shown} exposed=${about.exposed}`);
-    ok(label, 'About sheet carries the full credits', about.osm && about.ofm && about.sgd, JSON.stringify(about));
+    ok(label, 'About sheet carries the full credits + disclaimer (v0.13.1)', about.osm && about.ofm && about.sgd && about.disclaimer, JSON.stringify(about));
     await page.click('#feedback-btn');
     await page.waitForTimeout(600);
     const fb = await page.evaluate(() => !!document.querySelector('#feedback-text'));

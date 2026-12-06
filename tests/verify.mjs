@@ -121,7 +121,7 @@ for (const [name, hay, needle] of [
   ['parks radius uses step (zoom only as step input)', app, "['step', ['zoom']"],
   ['PCN loop filter uses literal list', app, "['literal', visibleLoops]"],
   ['basemap fallback guarded by style-JSON flag', app, 'styleJsonLoaded'],
-  ['credits live in the About sheet', app, 'OpenStreetMap contributors (ODbL)'],
+  ['credits live in the About sheet', app, 'OpenStreetMap contributors'],
   ['About credits name the basemap', app, 'basemap © OpenFreeMap'],
   ['long-press pin', app, 'dropPin'],
   ['fun rides', read('regions/sg/index.js'), 'curatedRoutes'],
@@ -305,7 +305,7 @@ check('dock search appends an Addresses group below local hits', app.includes('A
 check('Plan From/To suggestions include addresses too', app.includes('planAddr') && app.includes('Addresses</li>'));
 check('Photon strings are escaped before rendering', app.includes('suggItemHtml'));
 check('Photon credited in ATTRIBUTION.md', read('ATTRIBUTION.md').includes('Photon (komoot)'));
-check('About sheet credits Photon + notes searches go to komoot', app.includes('Photon (komoot)') && app.includes('photon.komoot.io'));
+check('About sheet credits OneMap + Photon fallback, searches carry no identity (v0.13.1 concise About, Juz-approved)', app.includes('Address search uses OneMap (Singapore Land Authority) with Photon as fallback; searches carry no account or identity.'));
 // Address module unit tests (pure module — no browser needed).
 const { createAddressSearch, formatPhotonLabel, isSingaporeFeature, parsePhotonFeatures, dedupeAgainstLocal } = await import('../js/address.js');
 {
@@ -411,7 +411,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.13.0', appVersion === '0.13.0', `appVersion=${appVersion}`);
+  check('displayed version is 0.13.1', appVersion === '0.13.1', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
@@ -583,6 +583,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   check('v0.11.1 (Juz 2026-12-06): the 0.85 km Jurong diagonal caption line is gone from the panel (accepted deviation, disclosed in the README)', !app.includes('Western Adventure Loop: 0.85 km on the Jurong Park Connector diagonal is ridden twice — the brochure’s own route uses this one corridor both ways'));
   check('v0.13.0 (SR): all six loops are verified ride loops (app ride line, not raw dataset)', app.includes("const VERIFIED_RIDE_LOOPS = ['Eastern Coastal Loop', 'Central Urban Loop', 'North Eastern Riverine Loop', 'Western Adventure Loop', 'Northern Explorer Loop', 'Southern Ridges Loop']"));
   check('v0.13.0 (SR): no exact-duplicate geometries remain in the SR dataset (hygiene removed pcn-77951-1..7)', (() => { const seen = new Set(); for (const f of geo['pcn.loops']?.features || []) { if (f.properties.loop !== 'Southern Ridges Loop') continue; const c = f.geometry.coordinates; const k = JSON.stringify(c) < JSON.stringify([...c].reverse()) ? JSON.stringify(c) : JSON.stringify([...c].reverse()); if (seen.has(k)) return false; seen.add(k); } return true; })());
+  check('v0.13.1 (Juz 2026-12-06): About carries the approved disclaimer (cycling reference; diversions/closures; own judgement; not responsible)', app.includes('JuzCycle is a cycling reference. Routes, distances and navigation guidance are for general information and may not reflect new road works, diversions, closures or changes on the ground.') && app.includes('The app and its makers are not responsible for any loss, injury or damage arising from use of the app or reliance on its routes or guidance.') && app.includes("Park Connector loops follow the loop order published by NParks, but the exact line is drawn by JuzCycle and optimised for cycling, so it may differ from NParks' maps."));
   check('v0.13.0 (SR): Kent Ridge MRT dead-end spur is NOT ridden (clean ring 20.45 km; variant B out-and-back measured 13.51 km one-way — not needed)', !JSON.stringify(LOOP_RIDES['Southern Ridges Loop'].waypoints).includes('Kent Ridge MRT') && !LOOP_RIDES['Southern Ridges Loop'].waypoints.some((w) => Array.isArray(w) && Math.abs(w[0] - 103.78458) < 0.001 && Math.abs(w[1] - 1.29349) < 0.001));
   check('v0.10.0 (NERL): no exact-duplicate geometries remain in the NERL dataset (hygiene checked — none to remove)', (() => { const seen = new Set(); for (const f of geo['pcn.loops']?.features || []) { if (f.properties.loop !== 'North Eastern Riverine Loop') continue; const c = f.geometry.coordinates; const k = JSON.stringify(c) < JSON.stringify([...c].reverse()) ? JSON.stringify(c) : JSON.stringify([...c].reverse()); if (seen.has(k)) return false; seen.add(k); } return true; })());
   check('v0.10.0 (graph fix): routing graph has the joint bridges + dataset edge (301,975 edges, 209,868 nodes)', graphJson && graphJson.nodes.length === 209868 && graphJson.edges.length === 301975, `nodes=${graphJson?.nodes?.length} edges=${graphJson?.edges?.length}`);
@@ -1444,7 +1445,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.13.0', sw.includes('cycling-app-v0.13.0'));
+check('sw cache v0.13.1', sw.includes('cycling-app-v0.13.1'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
