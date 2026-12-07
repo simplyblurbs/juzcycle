@@ -240,9 +240,11 @@ export const THEME_RIDES = [
     description: 'Chinatown, Little India and Kampong Glam — the old city in one ride.',
     kind: 'circuit', profile: 'safest', color: '#92400E',
     waypoints: [['Buddha Tooth Relic Temple', [103.8441892, 1.2815093]], ['National Gallery Singapore', [103.8514709, 1.2902557]], ['Fort Canning Park', 'Fort Canning Park'], ['Tekka Centre', [103.8506146, 1.3061912]], ['Sultan Mosque', [103.8592898, 1.3019784]]] },
-  // Hawker Trail (all stops Photon-verified).
-  { id: 'hawker-trail', group: 'Interest themes', name: 'Hawker Trail', theme: 'Food',
-    description: 'Five of the great hawker centres, in one tasty ride.',
+  // City Hawker Trail (all stops Photon-verified). Renamed from
+  // Hawker Trail 2026-12-07 (Juz): all five centres are central;
+  // the old name implied an island-wide trail.
+  { id: 'hawker-trail', group: 'Interest themes', name: 'City Hawker Trail', theme: 'Food',
+    description: 'Five of the great city hawker centres, in one tasty ride.',
     kind: 'linear', profile: 'safest', color: '#EA580C',
     waypoints: [['Chinatown Complex Food Centre', [103.8429495, 1.2854002]], ['Amoy Street Food Centre', [103.8466661, 1.2793519]], ['Lau Pa Sat', [103.8504802, 1.2806167]], ['Newton Food Centre', [103.8392877, 1.312079]], ['Old Airport Road Food Centre', [103.8858564, 1.3082727]]] },
   // Parks Tour (Jurong Lake Gardens Photon; the rest app NParks data).
@@ -658,7 +660,7 @@ export const LOOP_RIDES = {
   // chain. The Hougang Ave 3 overlap (pcn-78127 vs pcn-78275,
   // ~0.45 km) and Whampoa parallels do NOT share endpoints and
   // were NOT removed (unsafe to delete by endpoint matching).
-  'Central Urban Loop': { waypoints: [[103.84286, 1.36448], [103.84413, 1.36673], [103.84524, 1.36893], [103.84522, 1.37164], [103.84484, 1.37747], [103.85100, 1.37639], [103.85772, 1.37662], [103.86292, 1.37801], [103.86981, 1.37879], [103.87639, 1.37915], [103.88118, 1.37935], [103.88835, 1.38194], [103.88871, 1.38169], [103.89266, 1.37974], [103.89694, 1.37870], [103.90412, 1.37981], [103.89551, 1.36199], [103.89533, 1.36187], [103.89180, 1.35554], [103.89050, 1.35234], [103.88950, 1.34900], [103.89130, 1.34300], [103.89580, 1.33780], [103.88929, 1.33394], [103.88927, 1.33392], [103.88850, 1.33590], [103.88687, 1.33922], [103.88886, 1.33278], [103.88600, 1.33120], [103.88498, 1.32739], [103.88523, 1.32715], [103.88154, 1.32243], [103.87553, 1.32062], [103.87033, 1.31568], [103.87010, 1.31610], [103.86760, 1.32400], [103.86516, 1.32625], [103.86534, 1.32816], [103.86408, 1.33157], [103.86411, 1.33584], [103.86040, 1.33970], [103.85740, 1.34300], [103.85500, 1.35140], [103.85040, 1.35690], [103.85017, 1.35709], [103.84839, 1.35925], [103.84758, 1.35982], [103.84320, 1.36380]], fastestLegs: [26] },
+  'Central Urban Loop': { waypoints: [[103.84286, 1.36448], [103.84413, 1.36673], [103.84524, 1.36893], [103.84522, 1.37164], [103.84484, 1.37747], [103.85100, 1.37639], [103.85772, 1.37662], [103.86292, 1.37801], [103.86981, 1.37879], [103.87639, 1.37915], [103.88118, 1.37935], [103.88835, 1.38194], [103.88871, 1.38169], [103.89266, 1.37974], [103.89694, 1.37870], [103.90412, 1.37981], [103.89551, 1.36199], [103.89533, 1.36187], [103.89180, 1.35554], [103.89050, 1.35234], [103.88950, 1.34900], [103.89130, 1.34300], [103.89580, 1.33780], [103.88929, 1.33394], [103.88927, 1.33392], [103.88850, 1.33590], [103.88687, 1.33922], [103.88886, 1.33278], [103.88600, 1.33120], [103.88498, 1.32739], [103.88523, 1.32715], [103.88154, 1.32243], [103.87553, 1.32062], [103.87033, 1.31568], [103.87010, 1.31610], [103.86760, 1.32400], [103.86516, 1.32625], [103.86534, 1.32816], [103.86408, 1.33157], [103.86411, 1.33584], [103.86040, 1.33970], [103.85740, 1.34300], [103.85500, 1.35140], [103.85040, 1.35690], [103.85017, 1.35709], [103.84839, 1.35925], [103.84758, 1.35982], [103.84320, 1.36380]], fastestLegs: [26], note: 'Ang Mo Kio Ave 6 PC section closed for works (NParks, to 2028) — follow on-site diversion signs.' },
   // Northern Explorer Loop — rebuilt v0.12.0 from the official
   // NParks NEL brochure MAP (nel-map.jpg), traced along the drawn
   // green line in brochure order, not the v0.9.6 park-centroid
@@ -907,7 +909,7 @@ export const LOOP_RIDES = {
   // them into WAL would change WAL's panel segment count, so the
   // label split is flagged, not done silently — raw segments show
   // only under All Paths, and a lone SR draws this ride line.
-  'Southern Ridges Loop': { waypoints: [[103.82150, 1.26541], [103.82800, 1.26800], [103.81645, 1.27729], [103.82316, 1.29180], [103.81549, 1.29252], [103.80525, 1.29664], [103.80068, 1.29145], [103.80435, 1.28722], [103.80218, 1.28138], [103.79616, 1.28004], [103.78250, 1.28850], [103.78201, 1.28306], [103.79203, 1.27600], [103.80236, 1.27211]], note: 'Ridge trail is pedestrian-only — this ride uses the roads below the ridge.' },
+  'Southern Ridges Loop': { waypoints: [[103.82150, 1.26541], [103.82800, 1.26800], [103.81645, 1.27729], [103.82316, 1.29180], [103.81549, 1.29252], [103.80525, 1.29664], [103.80068, 1.29145], [103.80435, 1.28722], [103.80218, 1.28138], [103.79616, 1.28004], [103.78250, 1.28850], [103.78201, 1.28306], [103.79203, 1.27600], [103.80236, 1.27211]], note: 'Ridge trail is pedestrian-only — this ride uses the roads below the ridge. Alexandra-Queensway PC section closed to Q3 2027 (NParks) — follow the on-site diversion via Mei Chin Rd.' },
   // Western Adventure Loop — rebuilt v0.11.0 from the official NParks WAL
   // brochure MAP (green "Park Connector" line, Apr 2016, 2 pp) + its
   // "Highlights along the Loop" strip (a->b 3.9 via Bukit Batok PC, b->c
