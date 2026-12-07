@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.13.5)
+# Cycling App — Singapore (v0.13.6)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.13.5-blue)
+![Version](https://img.shields.io/badge/version-v0.13.6-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -139,6 +139,13 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.13.6 release notes
+
+- **Feedback Gmail on phones** (Juz recheck 2026-12-07): the web
+  compose URL opened the Gmail app with no draft. Phones now use
+  the Gmail app compose scheme, falling back to the mail app if
+  Gmail is not installed. Desktop unchanged.
 
 ## v0.13.5 release notes
 
