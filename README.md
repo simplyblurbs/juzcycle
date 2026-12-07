@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.13.4)
+# Cycling App — Singapore (v0.13.5)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.13.4-blue)
+![Version](https://img.shields.io/badge/version-v0.13.5-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -139,6 +139,21 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.13.5 release notes
+
+- **City Hawker Trail**: renamed from Hawker Trail (Juz
+  2026-12-07) — all five centres are central; Heritage Trail
+  unchanged.
+- **Closure disclosures** (audit 2026-12-07, Juz's decision: keep
+  lines, disclose). Leg-by-leg check against NParks notice maps:
+  Southern Ridges rides ~0.64 km of the closed Alexandra-Queensway
+  PC section (closed to Q3 2027; diversion via Mei Chin Rd) and
+  Central Urban rides ~0.69 km of the closed Ang Mo Kio Ave 6 PC
+  section (NParks sources differ: notices page says diverted to
+  Apr 2028, linked map says closed to end-2028). Both loop rows now
+  carry a closure note. Eastern Coastal / Loyang verified
+  unaffected (already on the west-bank alternative).
 
 ## v0.13.4 release notes
 
@@ -741,7 +756,7 @@ NParks / LTA / NEA / data.gov.sg:
   section now lists only genuinely themed rides, each one-tap ride:
   3 shape routes of our own design (Star 44.5 km, Heart 44.0 km,
   Butterfly 44.5 km — each validated to trace its shape on the map)
-  and 12 interest themes (Heritage Trail 10.1 km, Hawker Trail
+  and 12 interest themes (Heritage Trail 10.1 km, City Hawker Trail
   13.4 km, Parks Tour 26.6 km, Coastal Ride 36.9 km, Sunset Ride
   9.6 km, Reservoirs Loop 28.7 km, Marina Icons 6.1 km, Street Art
   Trail 5.3 km, City Lights 12.8 km, Family Easy 22.1 km, WWII
