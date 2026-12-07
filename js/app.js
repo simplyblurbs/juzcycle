@@ -22,7 +22,7 @@ const region = getRegion('sg');
 // version string in the UI again (v0.9.0 shipped displaying v0.8.0
 // while the code was v0.9.0; Juz caught it). A static check pins this
 // to the service-worker cache version.
-const APP_VERSION = '0.13.5';
+const APP_VERSION = '0.13.6';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -2696,7 +2696,22 @@ function initTopBar() {
     // browser). Gmail compose works in the browser instead.
     $('#feedback-gmail').onclick = () => {
       const text = $('#feedback-text').value.trim() || 'Feedback for Cycling App';
-      window.open(`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent('juzmuse@muse.ai')}&su=${encodeURIComponent('Cycling App feedback')}&body=${encodeURIComponent(text)}`, '_blank', 'noopener');
+      const to = encodeURIComponent('juzmuse@muse.ai');
+      const su = encodeURIComponent('Cycling App feedback');
+      const body = encodeURIComponent(text);
+      // v0.13.6 (Juz recheck 2026-12-07): on a phone, the web compose
+      // URL just opens the Gmail app with no draft. Use the Gmail
+      // app's compose scheme there, falling back to the mail app if
+      // Gmail is not installed (page still visible after 1.2 s).
+      if (/iPhone|iPad|Android/i.test(navigator.userAgent)) {
+        const t = setTimeout(() => {
+          if (!document.hidden) location.href = `mailto:juzmuse@muse.ai?subject=${su}&body=${body}`;
+        }, 1200);
+        document.addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(t); }, { once: true });
+        location.href = `googlegmail:///co?to=${to}&subject=${su}&body=${body}`;
+        return;
+      }
+      window.open(`https://mail.google.com/mail/?view=cm&fs=1&to=${to}&su=${su}&body=${body}`, '_blank', 'noopener');
     };
     $('#feedback-copy').onclick = async () => {
       try { await navigator.clipboard.writeText($('#feedback-text').value); toast('Feedback copied'); }
