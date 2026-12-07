@@ -1,4 +1,4 @@
-/* Cycling App v0.9.8 service worker — cache-first for app shell + data, network-first for tiles/weather. */
+/* Cycling App service worker — cache-first for app shell + data, network-first for tiles/weather. */
 const CACHE = 'cycling-app-v0.13.6';
 const SHELL = [
   './', './index.html', './css/style.css', './js/app.js', './js/router.js',
