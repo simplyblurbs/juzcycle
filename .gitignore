@@ -3,3 +3,7 @@ node_modules/
 *.log
 tests/shots-v02/
 tests/vendor/glyphs/
+tests/*.tmp.*
+tests/shot-*.png
+tests/harness-*.txt
+*-test.html
