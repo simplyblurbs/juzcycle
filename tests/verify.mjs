@@ -417,7 +417,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.13.4', appVersion === '0.13.4', `appVersion=${appVersion}`);
+  check('displayed version is 0.13.5', appVersion === '0.13.5', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
@@ -556,7 +556,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
     ['WWII History Trail', 'Kranji War Memorial', 103.7580397, 1.4190605],
     ['WWII History Trail', 'Changi Chapel Museum', 103.973266, 1.3622753],
     ['Heritage Trail', 'Tekka Centre', 103.8506146, 1.3061912],
-    ['Hawker Trail', 'Amoy Street Food Centre', 103.8466661, 1.2793519],
+    ['City Hawker Trail', 'Amoy Street Food Centre', 103.8466661, 1.2793519],
   ];
   const pinBad = [];
   for (const [rideName, label, lng, lat] of pinned) {
@@ -1451,7 +1451,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.13.4', sw.includes('cycling-app-v0.13.4'));
+check('sw cache v0.13.5', sw.includes('cycling-app-v0.13.5'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
