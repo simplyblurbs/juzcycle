@@ -12,7 +12,7 @@ import { getWeather, weatherPillText, rainAlertForRoute, uvWord, pm25Word, sever
 import { trackToGpx, download } from './gpx.js';
 import { compactTrack, rideToTrackPoints, rideSummaryText, fmtElapsed, avgSpeedKmh, trackSvg, formatRideDate, loadRides, saveRide, clearRides } from './rides.js';
 import { createVoiceGuide, isVoiceOn, setVoiceOn, stopSpeaking, speak, unlockVoice, voiceAvailable, retryVoiceConfirmation, preloadPiperVoice, voiceStatus, onVoiceStatusChange, voiceState, isIOS, turnVoiceOff, isVoiceOffPending, retryPiperLoad, unlockAudio, resumePiperAudio, resumePiperPlayback, suspendPiperAudio, piperAudioState, OFF_ROUTE_M } from './voice.js';
-import { createRerouteTracker, isAutoRerouteOn, setAutoRerouteOn } from './reroute.js';
+import { createRerouteTracker, isAutoRerouteOn, setAutoRerouteOn, rejoinGuidanceText } from './reroute.js';
 import { createRideStats } from './ride-stats.js';
 import { createCombinedAddressSearch, dedupeAgainstLocal, pickTypedMatch, ADDRESS_MIN_CHARS, ADDRESS_DEBOUNCE_MS } from './address.js';
 
@@ -22,7 +22,7 @@ const region = getRegion('sg');
 // version string in the UI again (v0.9.0 shipped displaying v0.8.0
 // while the code was v0.9.0; Juz caught it). A static check pins this
 // to the service-worker cache version.
-const APP_VERSION = '0.13.7';
+const APP_VERSION = '0.13.8';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -850,6 +850,7 @@ function setDetent(d) {
   // to a slim bar so the map is clear; drag or tap the handle to reopen.
   const h = d === 'mini' ? 72 : d === 'peek' ? 256 : d === 'half' ? Math.round(window.innerHeight * 0.5) : Math.round(window.innerHeight * 0.88);
   document.documentElement.style.setProperty('--dockh', `${h}px`);
+  syncRideAlert(); // off-route overlay follows the detent (v0.13.8)
 }
 function initSheet() {
   const grab = $('#grab');
@@ -874,6 +875,9 @@ function initSheet() {
     const cur = $('#sheet').dataset.detent || 'peek';
     setDetent(cur === 'mini' ? 'peek' : 'mini');
   });
+  // Alert overlay tap = manual re-route now (v0.13.8): the in-drawer
+  // button is unreachable at mini detent.
+  $('#ride-alert')?.addEventListener('click', () => { if (rideAlertTappable) requestManualReroute(); });
   setDetent('peek');
 }
 function nearestFeature(features, filter) {
@@ -1875,40 +1879,75 @@ function updatePlanOriginState() {
     : 'Start: My location — GPS not fixed yet. Allow location access, or pick a start from the suggestions.';
 }
 // Next-turn banner in the ride HUD — the visual companion to voice.
+// Alert states (off-route / rerouting / reroute-failed) ALSO show in
+// a fixed overlay above the minimised drawer (v0.13.8): the banner
+// lives inside the sheet, so at mini detent it rendered below the
+// viewport and the rider saw no warning state at all (Juz,
+// 2026-12-08). At peek/half/full the in-sheet banner shows as before
+// and the overlay stays hidden — never both.
+let rideAlertHtml = null; // current alert-state banner HTML, or null
+let rideAlertTappable = false; // overlay tap = manual re-route (off-route/failed, not while rerouting)
+function syncRideAlert() {
+  const o = $('#ride-alert');
+  if (!o) return;
+  const show = !!rideAlertHtml && $('#sheet')?.dataset.detent === 'mini' && !!state.ride;
+  // The manual Re-route button lives inside the drawer — unreachable
+  // minimised (audit 2026-12-08) — so the overlay itself is the
+  // button, and says so.
+  o.innerHTML = show ? rideAlertHtml + (rideAlertTappable ? ' <b>· Tap to re-route</b>' : '') : '';
+  o.hidden = !show;
+}
+// "Head south to rejoin, 50 m" for the banner — same nearest point
+// the dotted connector draws to, same direction the voice speaks.
+function rejoinBannerText() {
+  const ride = state.ride;
+  if (!ride?.lastPos || !ride.route?.coords?.length) return null;
+  const near = nearestPointOnRoute(ride.lastPos, ride.route.coords);
+  const spoken = rejoinGuidanceText(ride.lastPos, near);
+  if (!spoken) return null;
+  return spoken.replace(/^You're off route\. /, '').replace(/ metres$/, ' m');
+}
 function updateTurnBanner(v) {
   const b = $('#turn-banner');
   if (!b) return;
+  if (state.ride && v) state.ride.lastVoiceStatus = v;
   // Transient reroute states outrank the normal banner for a few
   // seconds, so the rider sees what just happened before the next
   // turn-by-turn update takes over.
   const now = Date.now();
+  let html = null, alert = false, tappable = false;
   if (state.ride?.reroutedAt && now - state.ride.reroutedAt < 3000) {
-    b.innerHTML = '<b>Rerouting…</b> — finding a new route from your position'; b.hidden = false; return;
-  }
-  if (state.ride?.rerouteFailedAt && now - state.ride.rerouteFailedAt < 5000) {
-    b.innerHTML = '<b>Off route</b> — no new route found from here, rejoin the highlighted line'; b.hidden = false; return;
-  }
-  if (!v) { b.hidden = true; return; }
-  if (v.arrived) { b.innerHTML = '<b>You have arrived</b>'; b.hidden = false; return; }
-  if (v.offRoute) { b.innerHTML = '<b>Off route</b> — rejoin the highlighted line to resume voice guidance'; b.hidden = false; return; }
-  if (v.next) {
+    html = '<b>Rerouting…</b> — finding a new route from your position'; alert = true;
+  } else if (state.ride?.rerouteFailedAt && now - state.ride.rerouteFailedAt < 5000) {
+    html = '<b>Off route</b> — no new route found from here, rejoin the highlighted line'; alert = true; tappable = true;
+  } else if (!v) {
+    html = null;
+  } else if (v.arrived) {
+    html = '<b>You have arrived</b>';
+  } else if (v.offRoute) {
+    const rejoin = rejoinBannerText();
+    html = rejoin
+      ? `<b>Off route</b> — ${esc(rejoin.charAt(0).toLowerCase() + rejoin.slice(1))}`
+      : '<b>Off route</b> — rejoin the highlighted line to resume voice guidance';
+    alert = true; tappable = true;
+  } else if (v.next) {
     const d = v.next.distM >= 1000 ? `${(v.next.distM / 1000).toFixed(1)} km` : `${Math.round(v.next.distM)} m`;
-    b.innerHTML = `<b>${d}</b> — ${esc(v.next.text)}`;
-    b.hidden = false;
-    return;
+    html = `<b>${d}</b> — ${esc(v.next.text)}`;
+  } else {
+    // No turn near: keep a persistent banner so the rider always knows
+    // where they stand — straight-line distance left to the destination.
+    // Before this the banner vanished between turns and the ride looked dead.
+    const dest = state.destination, last = state.ride?.lastPos;
+    if (dest && last) {
+      const dM = Math.round(haversineKm(last, dest.coords) * 1000);
+      const d = dM >= 1000 ? `${(dM / 1000).toFixed(1)} km` : `${dM} m`;
+      html = `<b>Continue</b> — ${d} to go`;
+    }
   }
-  // No turn near: keep a persistent banner so the rider always knows
-  // where they stand — straight-line distance left to the destination.
-  // Before this the banner vanished between turns and the ride looked dead.
-  const dest = state.destination, last = state.ride?.lastPos;
-  if (dest && last) {
-    const dM = Math.round(haversineKm(last, dest.coords) * 1000);
-    const d = dM >= 1000 ? `${(dM / 1000).toFixed(1)} km` : `${dM} m`;
-    b.innerHTML = `<b>Continue</b> — ${d} to go`;
-    b.hidden = false;
-    return;
-  }
-  b.hidden = true;
+  if (html) { b.innerHTML = html; b.hidden = false; } else b.hidden = true;
+  rideAlertHtml = alert ? html : null;
+  rideAlertTappable = alert && tappable;
+  syncRideAlert();
 }
 function startRide(route) {
   state.ride = { start: Date.now(), paused: false, pausedMs: 0, distKm: 0, track: [], lastPos: null, lastFixAt: null, gpsError: null, zoomedToRider: false, route, stats: createRideStats() };
@@ -1978,7 +2017,7 @@ function startRide(route) {
     const turns = turnByTurn(route.coords, loopNameAt);
     const crossings = (state.routeCrossings || routeCrossings(route.coords))
       .map((f) => ({ coord: f.geometry.coordinates, kind: f.properties.kind }));
-    state.ride.voice = createVoiceGuide(route.coords, turns, crossings);
+    state.ride.voice = createVoiceGuide(route.coords, turns, crossings, { suppressOffRouteWarning: true });
     // Automatic rerouting (v0.3.0): the tracker decides when a
     // sustained off-route excursion should re-plan the ride.
     state.ride.reroute = createRerouteTracker();
@@ -1992,7 +2031,15 @@ function startRide(route) {
     navigator.geolocation.getCurrentPosition((p) => {
       if (!state.ride) return;
       if (p.coords.heading != null && Number.isFinite(p.coords.heading)) state.gpsHeading = p.coords.heading;
-      noteRideFix([p.coords.longitude, p.coords.latitude], p.coords.accuracy);
+      const pos = [p.coords.longitude, p.coords.latitude];
+      noteRideFix(pos, p.coords.accuracy);
+      // The seed fix is a real fix (v0.13.8): run the voice guide +
+      // reroute tracker on it too, so an off-route start warns (and
+      // starts the sustain clock) at once instead of waiting for the
+      // watch's first delivery. lastPos seeds the timer-driven
+      // reroute check; distance/track stay with the watch fixes.
+      if (!state.ride.lastPos) state.ride.lastPos = pos;
+      if (state.ride.voice && !state.ride.paused) updateTurnBanner(maybeReroute(pos, state.ride.voice.update(pos)));
     }, (err) => { if (state.ride) handleGpsError(err, true); }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
     state.ride.watchId = navigator.geolocation.watchPosition((p) => {
       const pos = [p.coords.longitude, p.coords.latitude];
@@ -2047,18 +2094,83 @@ function maybeReroute(pos, v) {
   const ride = state.ride;
   if (!ride?.reroute || !v) return v;
   const distToDestM = state.destination ? haversineKm(pos, state.destination.coords) * 1000 : null;
-  const rr = ride.reroute.update({ offRoute: v.offRoute, distToDestM }, Date.now());
+  const rr = ride.reroute.update({ offRoute: v.offRoute, distToDestM, alongKm: v.alongKm, autoReroute: isAutoRerouteOn() }, Date.now());
   // Wrong-turn alert the moment the rider leaves the route (AllTrails
   // pattern): vibrate where the device supports it, plus the off-route
   // banner the HUD already shows. iPhone Safari has no Vibration API,
   // so the banner is the alert there.
-  if (rr.alert && typeof navigator.vibrate === 'function') {
-    try { navigator.vibrate(200); } catch { /* unsupported */ }
+  if (rr.alert) {
+    if (typeof navigator.vibrate === 'function') {
+      try { navigator.vibrate(200); } catch { /* unsupported */ }
+    }
+    // Spoken guidance back to the line (v0.13.8), once per excursion,
+    // through the same voice path as turn prompts (Piper first,
+    // mute respected by speak()): direction + distance to the
+    // nearest route point — the dotted connector's spoken companion.
+    // The guide's plain "You're off route" is suppressed in favour
+    // of this (suppressOffRouteWarning).
+    speakRejoinGuidance(pos);
   }
   if (rr.reroute && isAutoRerouteOn()) {
-    if (doReroute(pos) && ride.voice) return ride.voice.update(pos);
+    if (doReroute(pos)) {
+      if (ride.voice) return ride.voice.update(pos);
+    } else {
+      // No new route found: the rider is still off the old line —
+      // repeat the way back once (the only repeat; the excursion
+      // alert itself never re-fires).
+      speakRejoinGuidance(pos);
+    }
   }
   return v;
+}
+function speakRejoinGuidance(pos) {
+  const coords = state.ride?.route?.coords;
+  if (!pos || !coords?.length) return;
+  const text = rejoinGuidanceText(pos, nearestPointOnRoute(pos, coords));
+  if (text) speak(text, 'offroute:once');
+}
+// Timer-driven reroute check (v0.13.8), called every second from
+// tickRide: if the last fix verdict was off-route and the 4 s sustain
+// has elapsed, re-plan from the last known position even if no new
+// GPS fix has arrived (sparse iOS fix cadence when stationary/slow
+// meant the reroute never fired — Juz, 2026-12-08). Cooldown,
+// near-destination and toggle-off rules are the tracker's/app's,
+// unchanged. Also refreshes the banner so transient Rerouting… /
+// failed states expire on time and the mini-detent overlay tracks.
+function tickReroute() {
+  const ride = state.ride;
+  if (!ride?.reroute || !ride.voice || ride.paused || !ride.lastPos) return;
+  const distToDestM = state.destination ? haversineKm(ride.lastPos, state.destination.coords) * 1000 : null;
+  const rr = ride.reroute.tick({ distToDestM, autoReroute: isAutoRerouteOn() }, Date.now());
+  if (rr.reroute) {
+    if (doReroute(ride.lastPos)) {
+      updateTurnBanner(ride.voice.update(ride.lastPos));
+      return;
+    }
+    speakRejoinGuidance(ride.lastPos);
+  }
+  if (ride.lastVoiceStatus) updateTurnBanner(ride.lastVoiceStatus);
+}
+// Manual re-route (v0.9.5 button in the drawer; v0.13.8 also the
+// mini-detent alert overlay, which is tappable — the button itself
+// is unreachable with the drawer minimised, audit 2026-12-08). A
+// user gesture, so it bypasses the 4 s sustain; the automatic
+// tracker/cooldown are untouched. 5 s debounce against double-taps.
+function requestManualReroute() {
+  const ride = state.ride;
+  if (!ride || !ride.lastPos || !ride.route) return;
+  const now = Date.now();
+  if (ride._lastManualAt && now - ride._lastManualAt < 5000) {
+    toast('Re-route already requested — wait a moment');
+    return;
+  }
+  ride._lastManualAt = now;
+  if (doReroute(ride.lastPos)) {
+    if (ride.voice) updateTurnBanner(ride.voice.update(ride.lastPos));
+  } else {
+    toast('No new route found from here — rejoin the highlighted line');
+    speakRejoinGuidance(ride.lastPos);
+  }
 }
 // Re-plan the ride from the rider's live GPS position to the original
 // destination, using the SAME profile they selected (Safest/Balanced/
@@ -2082,9 +2194,10 @@ function doReroute(pos) {
   const turns = turnByTurn(r.coords, loopNameAt);
   const crossings = routeCrossings(r.coords)
     .map((f) => ({ coord: f.geometry.coordinates, kind: f.properties.kind }));
-  state.ride.voice = createVoiceGuide(r.coords, turns, crossings);
+  state.ride.voice = createVoiceGuide(r.coords, turns, crossings, { suppressOffRouteWarning: true });
   state.ride.reroutedAt = Date.now();
   drawRoutes();
+  updateOffRouteLine(pos); // rider is on the new line now — clear the dotted connector at once (a timer reroute may have no next fix to clear it, v0.13.8)
   // No fitRoute() here (v0.6.2): it yanked the map to the whole-route
   // view and, with the old one-shot zoom flag, never re-zoomed — the
   // rider stayed wide for the rest of the ride. Follow + zoomToRider
@@ -2127,23 +2240,12 @@ function renderRecordView() {
     syncVoiceNote();
   };
   // Manual Re-route (v0.9.5): the rider is never stuck waiting for
-  // the automatic logic. A user gesture, so it bypasses the 4 s
-  // sustain — but the tracker is NOT reset, so the automatic 30 s
-  // cooldown still governs automatic decisions. A 5 s debounce keeps
-  // a double-tap from firing two re-plans.
+  // the automatic logic. Shared with the mini-detent alert overlay
+  // tap (v0.13.8) via requestManualReroute.
   const rerouteNowBtn = $('#reroute-now');
   if (rerouteNowBtn) {
     rerouteNowBtn.hidden = !state.ride.route;
-    rerouteNowBtn.onclick = () => {
-      if (!state.ride || !state.ride.lastPos) return;
-      const now = Date.now();
-      if (rerouteNowBtn._lastManual && now - rerouteNowBtn._lastManual < 5000) {
-        toast('Re-route already requested — wait a moment');
-        return;
-      }
-      rerouteNowBtn._lastManual = now;
-      if (!doReroute(state.ride.lastPos)) toast('No new route found from here — rejoin the highlighted line');
-    };
+    rerouteNowBtn.onclick = requestManualReroute;
   }
   $('#pause-ride').onclick = () => {
     if (!state.ride) return;
@@ -2233,6 +2335,7 @@ function syncVoiceNote() {
 function tickRide() {
   if (!state.ride) return;
   updateGpsState(); // live fix age / GPS-lost line, every second (v0.6.0)
+  tickReroute(); // timer-driven reroute sustain check (v0.13.8)
   syncVoiceNote(); // live voice-availability line (v0.6.3)
   const elapsed = Date.now() - state.ride.start - state.ride.pausedMs;
   const s = Math.floor(elapsed / 1000);
@@ -2273,6 +2376,7 @@ function finishRide() {
   };
   saveRide(ride); // bounded history in localStorage (v0.6.5)
   state.ride = null;
+  rideAlertHtml = null; rideAlertTappable = false; syncRideAlert(); // no alert overlay past the ride (v0.13.8)
   renderPendingUpdate(); // v0.9.1: an update that arrived mid-ride may show its pill now
   updateRideMarker(); // back to the small blue dot off-ride
   updateOffRouteLine(null); // no route, no connector

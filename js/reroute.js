@@ -12,15 +12,26 @@
 // Rules:
 //   * Wrong-turn alert fires the MOMENT the rider leaves the route
 //     (AllTrails pattern): vibrate + banner, before any reroute.
-//   * A reroute only fires after SUSTAINED off-route (default 4 s of
-//     off-route fixes) — a single noisy GPS reading, or a brief blip
-//     off the line, must never reroute.
-//   * Sustain is robust to single-fix flicker (v0.7.1): ONE on-route
-//     fix inside an excursion does not reset the sustain clock —
-//     noisy GPS flickers on-route for a fix and the old rule reset
-//     the 4 s timer every time, so a real wrong turn could sit
-//     off-route forever without a reroute (Juz's ride, 2026-12-03).
-//     Only TWO consecutive on-route fixes end the excursion.
+//   * A reroute only fires after SUSTAINED off-route (default 4 s) —
+//     a single noisy GPS reading, or a brief blip off the line, must
+//     never reroute.
+//   * The sustain check is TIMER-driven as well as fix-driven
+//     (v0.13.8): tick() re-evaluates the last off-route verdict every
+//     second, so a stationary/slow rider whose phone stops delivering
+//     GPS fixes still gets the reroute. Before this, ">4 s off-route"
+//     really meant "another off-route fix arriving >4 s later" —
+//     which may never come on iOS when stopped (Juz, 2026-12-08:
+//     >25 m and >4 s off-route at Branksome/Broadrick, auto-reroute
+//     on, no recalculation).
+//   * Sustain is robust to GPS flicker (v0.7.1, hardened v0.13.8):
+//     on-route fixes inside an excursion do not reset the sustain
+//     clock unless the rider is actually back on the line — two
+//     consecutive on-route fixes AND along-track progress of at
+//     least REROUTE_REJOIN_PROGRESS_M since the excursion began, or
+//     on-route verdicts sustained for the full sustain window (a
+//     rider stopped back on the line). Pairs of on-route fixes with
+//     no progress (GPS straddling the line, ±20–30 m accuracy) used
+//     to reset the clock forever (simulation case C2, 2026-12-08).
 //   * Cooldown (default 30 s) between reroutes, so a bad reroute
 //     cannot loop: each reroute decision is recorded at decision time,
 //     whether or not the A* then finds a route.
@@ -32,6 +43,7 @@ export const REROUTE_OFF_M = 25;          // same 25 m threshold as voice.js OFF
 export const REROUTE_SUSTAIN_MS = 4000;   // continuous off-route before a reroute fires
 export const REROUTE_COOLDOWN_MS = 30000; // minimum gap between reroute decisions
 export const REROUTE_NEAR_DEST_M = 100;   // don't reroute this close to the destination
+export const REROUTE_REJOIN_PROGRESS_M = 10; // along-track gain that proves a real rejoin (v0.13.8)
 
 const PREF_KEY = 'juzcycle-reroute'; // 'on' | 'off'
 
@@ -45,46 +57,114 @@ export function setAutoRerouteOn(on) {
   try { localStorage.setItem(PREF_KEY, on ? 'on' : 'off'); } catch { /* private mode */ }
 }
 
+// Spoken guidance back to the line (v0.13.8): direction + distance to
+// the nearest point on the route, e.g. "You're off route. Head south
+// to rejoin, 50 metres". Pure: pos is [lng, lat], near is
+// nearestPointOnRoute()'s { point, distM } (or null). Returns null
+// when there is nothing sensible to say. The dotted connector shows
+// the same nearest point; this is its spoken companion. Note the
+// direction is straight-line (as the dotted line is) — it points at
+// the line, it is not a routed path along roads.
+const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+export function rejoinGuidanceText(pos, near) {
+  if (!pos || !near?.point || !Number.isFinite(near.distM)) return null;
+  const kx = 111320 * Math.cos((pos[1] * Math.PI) / 180), ky = 110540;
+  const dx = (near.point[0] - pos[0]) * kx, dy = (near.point[1] - pos[1]) * ky;
+  const distM = Math.max(10, Math.round(near.distM / 10) * 10);
+  if (Math.hypot(dx, dy) < 1) return `You're off route. Rejoin the highlighted line, ${distM} metres away`;
+  const bearing = ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360;
+  const dir = COMPASS[Math.round(bearing / 45) % 8];
+  return `You're off route. Head ${dir} to rejoin, ${distM} metres`;
+}
+
 export function createRerouteTracker(opts = {}) {
   const sustainMs = opts.sustainMs ?? REROUTE_SUSTAIN_MS;
   const cooldownMs = opts.cooldownMs ?? REROUTE_COOLDOWN_MS;
   const nearDestM = opts.nearDestM ?? REROUTE_NEAR_DEST_M;
-  let offSince = null;      // ms timestamp the rider first went off-route
-  let onStreak = 0;         // consecutive on-route fixes inside the excursion (v0.7.1: 1 is flicker, 2 ends it)
+  let offSince = null;      // ms timestamp the rider first went off-route (this excursion)
+  let onStreak = 0;         // consecutive on-route fixes inside the excursion
+  let onSince = null;       // ms timestamp of the first on-route fix in the current on-streak
   let alerted = false;      // wrong-turn alert already fired for this excursion
   let lastRerouteAt = null; // ms timestamp of the last reroute decision
   let reroutes = 0;
+  let lastOffRoute = null;  // verdict of the most recent fix (null: no fix yet) — tick() acts on it
+  let excursionAlongKm = null; // along-track position when the excursion began (rejoin progress is measured from here)
+
+  function endExcursion() {
+    offSince = null; onStreak = 0; onSince = null; alerted = false; excursionAlongKm = null;
+  }
+  // The reroute decision itself, shared by fix-driven update() and
+  // timer-driven tick(). Caller guarantees an excursion is open.
+  function decide(distToDestM, nowMs) {
+    if (distToDestM != null && distToDestM <= nearDestM) return { reroute: false, reason: 'near-destination' };
+    if (nowMs - offSince < sustainMs) return { reroute: false, reason: null };
+    if (lastRerouteAt !== null && nowMs - lastRerouteAt < cooldownMs) return { reroute: false, reason: 'cooldown' };
+    // Record the decision now, not on success: a failed A* must also
+    // wait out the cooldown instead of retrying on every GPS fix/tick.
+    lastRerouteAt = nowMs;
+    offSince = null;
+    onStreak = 0; onSince = null;
+    excursionAlongKm = null; // along-track now refers to the (possibly new) route
+    reroutes++;
+    return { reroute: true, reason: null };
+  }
 
   // Call on every GPS fix while riding a planned route.
   //   offRoute: whether this fix is beyond REROUTE_OFF_M of the route line
   //   distToDestM: metres from this fix to the destination (null if unknown)
+  //   alongKm: distance along the route of this fix's projection
+  //     (voice guide; optional — without it, two on-route fixes end
+  //     the excursion as before v0.13.8)
+  //   autoReroute: the rider's toggle (default true). When off, the
+  //     excursion/alert still track (warn-only) but NO reroute
+  //     decision is recorded — the 30 s cooldown must not start for
+  //     a reroute that was never attempted (audit 2026-12-08).
   //   nowMs: current time in ms (Date.now() in the app; injected in tests)
-  // Returns { alert, reroute, reason } — reason is 'near-destination' or
-  // 'cooldown' when a reroute was held back, null otherwise.
-  function update({ offRoute, distToDestM }, nowMs) {
+  // Returns { alert, reroute, reason } — reason is 'near-destination',
+  // 'cooldown' or 'auto-reroute-off' when a reroute was held back,
+  // null otherwise.
+  function update({ offRoute, distToDestM, alongKm, autoReroute = true }, nowMs) {
+    lastOffRoute = !!offRoute;
     if (!offRoute) {
-      // One on-route fix is GPS flicker, not a rejoin: the sustain
-      // clock keeps running. Only two in a row end the excursion —
-      // a rider who really rejoined the line stays on it.
-      onStreak++;
-      if (onStreak >= 2) { offSince = null; alerted = false; onStreak = 0; }
+      if (offSince !== null) {
+        onStreak++;
+        if (onSince === null) onSince = nowMs;
+        // A real rejoin: back on the line AND moving along it again
+        // (or simply back on it for the whole sustain window — a
+        // rider stopped on the line). On-route flicker with no
+        // progress is GPS noise straddling the line: the sustain
+        // clock keeps running (v0.13.8).
+        const progressing = alongKm == null || excursionAlongKm == null
+          || (alongKm - excursionAlongKm) * 1000 >= REROUTE_REJOIN_PROGRESS_M;
+        if ((onStreak >= 2 && progressing) || nowMs - onSince >= sustainMs) endExcursion();
+      }
       return { alert: false, reroute: false, reason: null };
     }
-    onStreak = 0;
-    if (offSince === null) offSince = nowMs;
+    onStreak = 0; onSince = null;
+    if (offSince === null) { offSince = nowMs; excursionAlongKm = alongKm ?? null; }
     // Wrong-turn alert: once per excursion, on the first off-route fix.
     let alert = false;
     if (!alerted) { alerted = true; alert = true; }
-    if (distToDestM != null && distToDestM <= nearDestM) return { alert, reroute: false, reason: 'near-destination' };
-    if (nowMs - offSince < sustainMs) return { alert, reroute: false, reason: null };
-    if (lastRerouteAt !== null && nowMs - lastRerouteAt < cooldownMs) return { alert, reroute: false, reason: 'cooldown' };
-    // Record the decision now, not on success: a failed A* must also
-    // wait out the cooldown instead of retrying on every GPS fix.
-    lastRerouteAt = nowMs;
-    offSince = null;
-    reroutes++;
-    return { alert, reroute: true, reason: null };
+    if (!autoReroute) return { alert, reroute: false, reason: 'auto-reroute-off' };
+    return { alert, ...decide(distToDestM, nowMs) };
   }
-  function reset() { offSince = null; onStreak = 0; alerted = false; lastRerouteAt = null; reroutes = 0; }
-  return { update, reset, get rerouteCount() { return reroutes; } };
+
+  // Timer-driven sustain check (v0.13.8): call every second while
+  // riding. If the last fix verdict was off-route and the sustain
+  // window has elapsed, fire the reroute decision even if no new GPS
+  // fix has arrived — iOS watchPosition cadence goes sparse when the
+  // rider is stationary/slow, which is exactly when they are stopped
+  // wondering where the route went. Never fires on an on-route last
+  // verdict (a brief blip followed by silence must not reroute).
+  function tick({ distToDestM, autoReroute = true }, nowMs) {
+    if (offSince === null || lastOffRoute !== true) return { alert: false, reroute: false, reason: null };
+    if (!autoReroute) return { alert: false, reroute: false, reason: 'auto-reroute-off' };
+    return { alert: false, ...decide(distToDestM, nowMs) };
+  }
+
+  function reset() {
+    endExcursion();
+    lastRerouteAt = null; reroutes = 0; lastOffRoute = null;
+  }
+  return { update, tick, reset, get rerouteCount() { return reroutes; } };
 }

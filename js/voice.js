@@ -1071,9 +1071,16 @@ function projectOntoRoute(pos, coords, cumKm) {
 //   turns: turnByTurn() steps ({km, text, coord, index}) — the first
 //     ("Start") and last ("Arrive") steps are handled separately.
 //   crossings: [{coord: [lng, lat], kind: 'bridge'|'underpass'}] near the route.
+//   opts.suppressOffRouteWarning: the app speaks its own off-route
+//     guidance (direction + distance back to the line, v0.13.8) on
+//     the reroute tracker's first-fix alert, so the guide's plain
+//     "You're off route" would double up — suppress it there. The
+//     guide still reports offRoute in every status.
 // update(pos) is called on every GPS fix; it returns a status object the
-// ride HUD uses for its visual next-turn banner.
-export function createVoiceGuide(coords, turns, crossings = []) {
+// ride HUD uses for its visual next-turn banner. alongKm (projection
+// distance along the route) rides along for the reroute tracker's
+// rejoin-progress check (v0.13.8).
+export function createVoiceGuide(coords, turns, crossings = [], opts = {}) {
   const cumKm = [0];
   for (let i = 1; i < coords.length; i++) cumKm.push(cumKm[i - 1] + haversineKm(coords[i - 1], coords[i]));
   const totalKm = cumKm[cumKm.length - 1];
@@ -1099,7 +1106,7 @@ export function createVoiceGuide(coords, turns, crossings = []) {
   let warnedOffRoute = false;
 
   function update(pos) {
-    if (!pos || coords.length < 2) return { next: null, arrived, offRoute: false };
+    if (!pos || coords.length < 2) return { next: null, arrived, offRoute: false, alongKm: null };
     const proj = projectOntoRoute(pos, coords, cumKm);
     // --- direction-aware verdict (runs before the distance check) ---
     if (lastPos) {
@@ -1125,10 +1132,11 @@ export function createVoiceGuide(coords, turns, crossings = []) {
         // be silent on Juz's phone — no voice prompt, no iPhone
         // vibration. Through the real voice path, so it holds while
         // Piper loads and is dropped + counted (never silent
-        // built-in) on iOS when Piper failed.
-        speak("You're off route", 'offroute:once');
+        // built-in) on iOS when Piper failed. Suppressed when the
+        // app speaks richer rejoin guidance itself (v0.13.8).
+        if (!opts.suppressOffRouteWarning) speak("You're off route", 'offroute:once');
       }
-      return { next: nextInfo(proj.alongKm), arrived, offRoute: true };
+      return { next: nextInfo(proj.alongKm), arrived, offRoute: true, alongKm: proj.alongKm };
     }
     offStreak = 0;
     warnedOffRoute = false;
@@ -1137,7 +1145,7 @@ export function createVoiceGuide(coords, turns, crossings = []) {
     if (!arrived && (totalKm - alongKm) * 1000 <= ARRIVE_M) {
       arrived = true;
       speak('You have arrived', 'arrive:once');
-      return { next: null, arrived: true, offRoute: false };
+      return { next: null, arrived: true, offRoute: false, alongKm };
     }
     // Advance past turns the rider has already passed (e.g. after a GPS
     // gap) without speaking stale prompts for them.
@@ -1162,7 +1170,7 @@ export function createVoiceGuide(coords, turns, crossings = []) {
       else if (remM <= VOICE_NEAR_M && !s.near) { s.near = true; speak(`In 50 metres, ${lowerFirst(short)}`, `turn:${idx}:near`); }
       else if (remM <= VOICE_FAR_M && !s.far) { s.far = true; speak(`In 200 metres, ${lowerFirst(short)}`, `turn:${idx}:far`); }
     }
-    return { next: nextInfo(alongKm), arrived, offRoute: false };
+    return { next: nextInfo(alongKm), arrived, offRoute: false, alongKm };
   }
   function nextInfo(alongKm) {
     if (idx >= guideTurns.length) return null;
