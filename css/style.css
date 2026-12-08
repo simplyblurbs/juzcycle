@@ -249,6 +249,12 @@ body[data-detent="full"] .fabs{opacity:0;pointer-events:none}
 /* Toast */
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--dockh) + 76px + env(safe-area-inset-bottom));z-index:40;max-width:calc(100vw - 32px);background:var(--ink);color:var(--bg);border-radius:999px;padding:10px 16px;font-size:14px;font-weight:600;box-shadow:var(--shadow)}
 .toast[hidden]{display:none}
+/* Ride alert overlay (v0.13.8): off-route / rerouting / reroute-failed
+   banner above the minimised drawer (72px mini bar), always in the
+   viewport. Shown only at mini detent; peek/half/full keep the
+   in-sheet banner. */
+.ride-alert{position:fixed;left:12px;right:12px;bottom:calc(72px + 12px + env(safe-area-inset-bottom));z-index:39;max-width:616px;margin:0 auto;background:var(--chip);color:var(--ink);border:1px solid var(--card-border);border-left:4px solid var(--accent);border-radius:12px;padding:10px 12px;font-size:15px;font-family:inherit;text-align:left;cursor:pointer;box-shadow:var(--shadow)}
+.ride-alert[hidden]{display:none}
 /* Update pill (v0.9.1): a new version is waiting — blue banner at the
    top, tap to switch. Hidden by default; .show fades it in. */
 .update-pill{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 12px);transform:translate(-50%,-8px);z-index:50;display:flex;align-items:center;gap:8px;background:#2563eb;color:#fff;border:0;border-radius:999px;padding:10px 16px;font-size:14px;font-weight:700;box-shadow:var(--shadow);opacity:0;pointer-events:none;transition:opacity .25s ease,transform .25s ease;cursor:pointer;font-family:inherit}
