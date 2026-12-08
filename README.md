@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.13.6)
+# Cycling App — Singapore (v0.13.8)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.13.6-blue)
+![Version](https://img.shields.io/badge/version-v0.13.8-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -139,6 +139,33 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # and basemap-fallback runs; screenshots in tests/shots-v02/
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
+
+## v0.13.8 release notes
+
+- **Reroute fixes** (Juz's ride 2026-12-08: >25 m and >4 s off-route
+  at Branksome/Broadrick, auto-reroute on, yet no dotted guide, no
+  voice back, no recalculated route — reproduced in simulation
+  first). Four fixes: (1) the 4 s sustain check is now timer-driven
+  (checked every second from the last GPS verdict), so a
+  stationary/slow rider whose phone stops delivering fixes still
+  gets the reroute; the Start Ride seed fix also runs the tracker.
+  (2) Off-route / rerouting alerts show in an overlay above the
+  minimised drawer — the in-sheet banner rendered below the screen
+  at mini detent; the overlay is tappable to re-route now (the
+  in-drawer manual button is unreachable minimised). (3) Flicker hardening: pairs of on-route GPS fixes
+  with no along-track progress no longer reset the sustain clock
+  (a real rejoin — on the line and moving along it, or stopped back
+  on it — still does; a brief blip still never reroutes).
+  (4) Spoken guidance back to the line on the FIRST off-route fix
+  (the old warning needed two fixes — a stationary rider with one
+  sparse fix heard nothing), once per
+  excursion: "You're off route. Head south to rejoin, 50 metres"
+  (direction + distance to the nearest route point, the dotted
+  connector's spoken companion; repeated once only if a reroute
+  finds no new route). Cooldown (30 s), near-destination (100 m)
+  and toggle-off warn-only rules unchanged; the cooldown no longer
+  starts while auto-reroute is off (no decision is recorded for a
+  reroute never attempted).
 
 ## v0.13.6 release notes
 
