@@ -446,6 +446,32 @@ async function crossRoutePoints(page) {
   });
 }
 
+// v0.13.8: on/off-route points in the route's local frame at 40%
+// along it, for the timer/flicker/overlay reroute regression tests.
+// shift(alongM, perpM) is computed in-page and returned as concrete
+// points: onPt, off60, and along-track variants.
+async function routeFramePoints(page) {
+  return page.evaluate(() => {
+    const st = window.__cyclingApp.state;
+    const route = st.routes[st.selectedRoute];
+    const i = Math.floor(route.coords.length * 0.4);
+    const mid = route.coords[i];
+    const prev = route.coords[Math.max(0, i - 1)], next = route.coords[Math.min(route.coords.length - 1, i + 1)];
+    const kx = 111320 * Math.cos((mid[1] * Math.PI) / 180), ky = 110540;
+    let dx = (next[0] - prev[0]) * kx, dy = (next[1] - prev[1]) * ky;
+    const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
+    const shift = (alongM, perpM) => [
+      mid[0] + (dx * alongM - dy * perpM) / kx,
+      mid[1] + (dy * alongM + dx * perpM) / ky,
+    ];
+    return {
+      onPt: mid, off60: shift(0, 60),
+      off60a3: shift(3, 60), onA3: shift(3, 0), onA45: shift(4.5, 0),
+      onA15: shift(15, 0), onA30: shift(30, 0),
+    };
+  });
+}
+
 try {
   for (const [label, w, h] of [['mobile', 390, 844], ['desktop', 1280, 800]]) {
     const { ctx, page, errors } = await newPage(label, w, h);
@@ -2017,6 +2043,117 @@ try {
     for (const p of [...pts].reverse()) await moveTo(p);
     const count = await page.evaluate(() => window.__cyclingApp.state.ride?.reroute?.rerouteCount);
     ok(label, 'crossing the route sideways reroutes after 4 s sustained', count === 1, `reroutes=${count}`);
+    const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
+    ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+    await ctx.close();
+  }
+
+  // v0.13.8 (Juz 2026-12-08, simulation case A): stationary off-route
+  // with NO new GPS fixes must still reroute — the sustain check is
+  // timer-driven from tickRide, not fix-driven. Guidance back to the
+  // line (direction + distance) is spoken on the first off-route fix.
+  {
+    const label = 'reroute-timer';
+    const { ctx, page, errors } = await newPage(label, 390, 844);
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await planRideAndStart(page);
+    const pts = await routeFramePoints(page);
+    await ctx.setGeolocation({ latitude: pts.off60[1], longitude: pts.off60[0] });
+    await page.waitForTimeout(900);
+    const first = await page.evaluate(() => ({
+      banner: document.querySelector('#turn-banner')?.textContent || '',
+      calls: window.__speechCalls.slice(),
+      count: window.__cyclingApp.state.ride?.reroute?.rerouteCount,
+    }));
+    ok(label, 'first off-route fix speaks rejoin guidance (direction + distance)', first.calls.some((t) => /You're off route\. Head (north|south|east|west)/.test(t) && /to rejoin, \d+ metres/.test(t)), JSON.stringify(first.calls.slice(-3)));
+    ok(label, 'off-route banner shows the rejoin direction', /Off route/.test(first.banner) && /head .* to rejoin/.test(first.banner), first.banner);
+    await page.waitForTimeout(6500); // no new fixes at all
+    const after = await page.evaluate(() => ({
+      count: window.__cyclingApp.state.ride?.reroute?.rerouteCount,
+      calls: window.__speechCalls.slice(),
+    }));
+    ok(label, 'timer-driven reroute fires with no new GPS fixes', after.count === 1, `reroutes=${after.count}`);
+    ok(label, '"Rerouting" spoken by the timer reroute', after.calls.some((t) => t.includes('Rerouting')), JSON.stringify(after.calls.slice(-3)));
+    ok(label, 'stationary one-fix spoken warning fired exactly once (not two-fix gated, not repeated)', after.calls.filter((t) => /to rejoin, \d+ metres/.test(t)).length === 1, JSON.stringify(after.calls));
+    const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
+    ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+    await ctx.close();
+  }
+
+  // v0.13.8 (simulation case C2): flicker PAIRS of on-route fixes with
+  // no along-track progress must not reset the sustain clock.
+  {
+    const label = 'reroute-flicker-pairs';
+    const { ctx, page, errors } = await newPage(label, 390, 844);
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await planRideAndStart(page);
+    const pts = await routeFramePoints(page);
+    const moveTo = async (coord) => { await ctx.setGeolocation({ latitude: coord[1], longitude: coord[0] }); await page.waitForTimeout(900); };
+    for (const p of [pts.off60, pts.off60, pts.onPt, pts.onPt, pts.off60a3, pts.off60a3, pts.onA3, pts.onA45]) await moveTo(p);
+    await page.waitForTimeout(1500);
+    const count = await page.evaluate(() => window.__cyclingApp.state.ride?.reroute?.rerouteCount);
+    ok(label, 'flicker pairs with no progress still reroute', count === 1, `reroutes=${count}`);
+    const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
+    ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
+    await ctx.close();
+  }
+
+  // v0.13.8 (simulation case D): drawer minimised while off-route —
+  // the alert must show in the overlay above the mini bar, inside the
+  // viewport (the in-sheet banner renders below it at mini detent).
+  {
+    const label = 'reroute-mini-overlay';
+    const { ctx, page, errors } = await newPage(label, 390, 844);
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    await planRideAndStart(page);
+    const pts = await routeFramePoints(page);
+    // Auto-reroute OFF: the overlay tap is then the only re-route
+    // path, so the tap assertion cannot race the 4 s automatic fire.
+    await page.click('#reroute-toggle-ride');
+    await page.waitForTimeout(300);
+    await page.click('#sheet-min');
+    await page.waitForTimeout(600);
+    await ctx.setGeolocation({ latitude: pts.off60[1], longitude: pts.off60[0] });
+    await page.waitForTimeout(900);
+    const ov = await page.evaluate(() => {
+      const o = document.querySelector('#ride-alert');
+      const r = o?.getBoundingClientRect();
+      return {
+        detent: document.querySelector('#sheet')?.dataset.detent,
+        hidden: o?.hidden, text: o?.textContent?.trim() || '',
+        inViewport: !!r && r.bottom > 0 && r.top < window.innerHeight && r.height > 0,
+        bottom: r ? Math.round(window.innerHeight - r.bottom) : null,
+      };
+    });
+    ok(label, 'drawer is at mini detent', ov.detent === 'mini', JSON.stringify(ov));
+    ok(label, 'off-route overlay visible in viewport above mini bar', ov.hidden === false && ov.inViewport && /Off route/.test(ov.text), JSON.stringify(ov));
+    await page.screenshot({ path: path.join(shotsDir, 'mobile-reroute-mini-overlay.png') });
+    ok(label, 'overlay offers tap-to-re-route', /Tap to re-route/.test(ov.text), ov.text);
+    await page.click('#sheet-min'); // back to peek: in-sheet banner takes over
+    await page.waitForTimeout(600);
+    const ov2 = await page.evaluate(() => ({
+      overlayHidden: document.querySelector('#ride-alert')?.hidden,
+      banner: document.querySelector('#turn-banner')?.textContent || '',
+      bannerHidden: document.querySelector('#turn-banner')?.hidden,
+    }));
+    ok(label, 'overlay hides again at peek, in-sheet banner shows', ov2.overlayHidden === true && ov2.bannerHidden === false && /Off route/.test(ov2.banner), JSON.stringify(ov2));
+    // Audit 2026-12-08: the manual Re-route button is inside the
+    // drawer, unreachable minimised — tapping the overlay re-routes
+    // now, before the 4 s automatic sustain could fire.
+    await page.click('#sheet-min'); // mini again
+    await page.waitForTimeout(600);
+    await page.click('#ride-alert');
+    await page.waitForTimeout(600);
+    const tapped = await page.evaluate(() => ({
+      reroutedAt: window.__cyclingApp.state.ride?.reroutedAt || null,
+      autoCount: window.__cyclingApp.state.ride?.reroute?.rerouteCount,
+      calls: window.__speechCalls.slice(),
+      overlay: document.querySelector('#ride-alert')?.textContent?.trim() || '',
+    }));
+    ok(label, 'overlay tap re-routes now (manual, tracker untouched)', !!tapped.reroutedAt && tapped.autoCount === 0 && tapped.calls.some((t) => t.includes('Rerouting')), JSON.stringify(tapped));
     const appErrors = errors.filter((e) => !/openfreemap|cartocdn|unpkg|net::ERR|Failed to load resource|Failed to fetch|photon\.komoot\.io|onemap\.test/i.test(e));
     ok(label, 'zero app console errors', appErrors.length === 0, `appErrors=${JSON.stringify(appErrors.slice(0, 3))}`);
     await ctx.close();

@@ -270,7 +270,7 @@ check('Plan screen shows the app version (stale service worker is diagnosable wi
 check('off-route connector uses the same 25 m threshold as the guide and the tracker', app.includes('near.distM <= OFF_ROUTE_M'));
 check('direction-aware off-route detection tracks along-track stall (parallel street within 25 m still counts)', voice.includes('stallMovedM') && voice.includes('dirOffRoute') && voice.includes('STALL_MOVE_M = 30'));
 check('voice guide speaks an off-route warning on the second consecutive off-route fix', voice.includes('speak("You\'re off route"'));
-check('manual Re-route button in the ride HUD forces a re-plan from live GPS', app.includes('id="reroute-now"') && app.includes('doReroute(state.ride.lastPos)'));
+check('manual Re-route button in the ride HUD forces a re-plan from live GPS', app.includes('id="reroute-now"') && app.includes('rerouteNowBtn.onclick = requestManualReroute') && app.includes('doReroute(ride.lastPos)'));
 // Automatic rerouting (v0.3.0, Juz 2026-11-30): when the rider goes
 // off-route, warn at once (vibrate + banner), then after a sustained
 // excursion re-run the offline A* from live GPS to the same
@@ -284,7 +284,16 @@ check('reroute choice is persisted, default on', reroute.includes("PREF_KEY = 'j
 check('reroute toggle in Plan view + ride HUD', app.includes('id="reroute-toggle"') && app.includes('id="reroute-toggle-ride"'));
 check('wrong-turn alert vibrates where supported', app.includes('navigator.vibrate(200)'));
 check('reroute re-plans from live GPS on the same selected profile', app.includes('routeAllProfiles(state.graph, pos, state.destination.coords') && app.includes('routes[state.selectedRoute]'));
-check('reroute speaks "Rerouting" and rebuilds the voice guide', app.includes("speak('Rerouting', 'reroute:once')") && app.includes('createVoiceGuide(r.coords, turns, crossings)'));
+check('reroute speaks "Rerouting" and rebuilds the voice guide', app.includes("speak('Rerouting', 'reroute:once')") && app.includes('createVoiceGuide(r.coords, turns, crossings, { suppressOffRouteWarning: true })'));
+// v0.13.8 reroute fixes (Juz 2026-12-08): timer-driven sustain check,
+// mini-detent alert overlay, flicker hardening, spoken rejoin guidance.
+check('reroute sustain check is timer-driven from tickRide (sparse GPS fixes still reroute)', app.includes('tickReroute(); // timer-driven reroute sustain check') && app.includes('ride.reroute.tick({ distToDestM, autoReroute: isAutoRerouteOn() }, Date.now())'));
+check('seed GPS fix runs the reroute tracker (off-route start warns at once)', app.includes('updateTurnBanner(maybeReroute(pos, state.ride.voice.update(pos)))'));
+check('off-route alert overlay exists above the minimised drawer', read('index.html').includes('id="ride-alert"') && read('css/style.css').includes('.ride-alert{') && app.includes("$('#sheet')?.dataset.detent === 'mini'"));
+check('spoken rejoin guidance on the wrong-turn alert, guide warning suppressed to avoid doubling', app.includes('speakRejoinGuidance(pos)') && app.includes('rejoinGuidanceText(pos, nearestPointOnRoute(pos, coords))') && voice.includes('suppressOffRouteWarning'));
+check('reroute tracker exposes tick + rejoin-progress rule', reroute.includes('function tick(') && reroute.includes('REROUTE_REJOIN_PROGRESS_M = 10'));
+check('alert overlay is tappable to re-route now (manual button unreachable minimised)', read('index.html').includes('<button type="button" id="ride-alert"') && app.includes('Tap to re-route') && app.includes('if (rideAlertTappable) requestManualReroute()'));
+check('tracker takes the auto-reroute toggle (no cooldown recorded when off)', reroute.includes('autoReroute = true') && reroute.includes("reason: 'auto-reroute-off'") && app.includes('autoReroute: isAutoRerouteOn()'));
 check('rerouted route is redrawn + fitted in the visible map', app.includes('drawRoutes();\n  fitRoute();') || (app.includes('doReroute') && app.includes('fitRoute()')));
 check('reroute module cached offline by the service worker', read('sw.js').includes('./js/reroute.js'));
 // Address search (v0.4.0, Juz 2026-12-01): Photon, keyless, OPTIONAL
@@ -417,7 +426,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.13.7', appVersion === '0.13.7', `appVersion=${appVersion}`);
+  check('displayed version is 0.13.8', appVersion === '0.13.8', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
@@ -1243,6 +1252,71 @@ const { createRerouteTracker } = await import('../js/reroute.js');
   t6.update({ offRoute: false, distToDestM: 5000 }, 2000);
   const again = t6.update({ offRoute: true, distToDestM: 5000 }, 3000);
   check('two consecutive on-route fixes end the excursion (alert fires again)', again.alert === true && again.reroute === false, JSON.stringify(again));
+  // v0.13.8 timer-driven sustain (simulation case A): one off-route
+  // fix, then NO fixes — tick() must fire the reroute at 4 s, and
+  // must not fire before, near the destination, or after a blip back
+  // on-route followed by silence.
+  const t7 = createRerouteTracker();
+  t7.update({ offRoute: true, distToDestM: 5000, alongKm: 1 }, 0);
+  check('tick does not reroute before 4 s sustained', t7.tick({ distToDestM: 5000 }, 3999).reroute === false);
+  check('tick reroutes at 4 s with no new GPS fix (stationary rider)', t7.tick({ distToDestM: 5000 }, 4000).reroute === true && t7.rerouteCount === 1);
+  check('tick does not re-fire after the decision (cooldown/excursion closed)', t7.tick({ distToDestM: 5000 }, 5000).reroute === false && t7.rerouteCount === 1);
+  const t8 = createRerouteTracker();
+  t8.update({ offRoute: true, distToDestM: 5000, alongKm: 1 }, 0);
+  t8.update({ offRoute: false, distToDestM: 5000, alongKm: 1.02 }, 1000); // brief blip, back on + progressing
+  check('tick never reroutes after a brief blip back on-route', t8.tick({ distToDestM: 5000 }, 10000).reroute === false && t8.rerouteCount === 0);
+  const t9 = createRerouteTracker();
+  t9.update({ offRoute: true, distToDestM: 50, alongKm: 1 }, 0);
+  const nearTick = t9.tick({ distToDestM: 50 }, 10000);
+  check('tick never reroutes within 100 m of the destination', nearTick.reroute === false && nearTick.reason === 'near-destination', JSON.stringify(nearTick));
+  // v0.13.8 flicker pairs (simulation case C2): off,off,on,on with no
+  // along-track progress must NOT reset the sustain clock — the
+  // reroute fires once 4 s of mostly-off-route have elapsed.
+  const t10 = createRerouteTracker();
+  const seqC2 = [
+    [true, 0, 1.000], [true, 1000, 1.0015], [false, 2000, 1.000], [false, 3000, 1.0015],
+    [true, 4000, 1.003],
+  ];
+  let c2 = null;
+  for (const [offRoute, ms, alongKm] of seqC2) c2 = t10.update({ offRoute, distToDestM: 5000, alongKm }, ms);
+  check('flicker pairs with no progress do not reset the clock (C2 reroutes)', c2.reroute === true && t10.rerouteCount === 1, JSON.stringify(c2));
+  // Brief blip with real progress: off, then two on-route fixes
+  // 20 m further along — excursion ends, alert can fire again, and
+  // no reroute however long the silence after.
+  const t11 = createRerouteTracker();
+  t11.update({ offRoute: true, distToDestM: 5000, alongKm: 1 }, 0);
+  t11.update({ offRoute: false, distToDestM: 5000, alongKm: 1.01 }, 1000);
+  t11.update({ offRoute: false, distToDestM: 5000, alongKm: 1.02 }, 2000);
+  const blipAgain = t11.update({ offRoute: true, distToDestM: 5000, alongKm: 1.02 }, 3000);
+  check('brief blip with along-track progress ends the excursion (alert again, no reroute)', blipAgain.alert === true && blipAgain.reroute === false && t11.rerouteCount === 0, JSON.stringify(blipAgain));
+  // Stopped back on the line: on-route verdicts sustained for the
+  // full window end the excursion even without progress.
+  const t12 = createRerouteTracker();
+  t12.update({ offRoute: true, distToDestM: 5000, alongKm: 1 }, 0);
+  t12.update({ offRoute: false, distToDestM: 5000, alongKm: 1 }, 1000);
+  t12.update({ offRoute: false, distToDestM: 5000, alongKm: 1 }, 3000);
+  t12.update({ offRoute: false, distToDestM: 5000, alongKm: 1 }, 5000);
+  const stoppedAgain = t12.update({ offRoute: true, distToDestM: 5000, alongKm: 1 }, 6000);
+  check('on-route sustained 4 s ends the excursion even without progress (stopped on the line)', stoppedAgain.alert === true && t12.rerouteCount === 0, JSON.stringify(stoppedAgain));
+  // Audit 2026-12-08: toggle OFF records no decision/cooldown — a
+  // sustained excursion while off, then toggle on, reroutes on the
+  // normal sustain, not after a 30 s cooldown that never attempted.
+  const t13 = createRerouteTracker();
+  const offAlert = t13.update({ offRoute: true, distToDestM: 5000, alongKm: 1, autoReroute: false }, 0);
+  const offSustained = t13.update({ offRoute: true, distToDestM: 5000, alongKm: 1, autoReroute: false }, 10000);
+  const offTick = t13.tick({ distToDestM: 5000, autoReroute: false }, 20000);
+  check('toggle off: alert fires, no reroute decision recorded', offAlert.alert === true && offSustained.reroute === false && offSustained.reason === 'auto-reroute-off' && offTick.reroute === false && t13.rerouteCount === 0, JSON.stringify({ offSustained, offTick }));
+  const onAgain = t13.update({ offRoute: true, distToDestM: 5000, alongKm: 1, autoReroute: true }, 21000);
+  check('toggle back on: reroutes at once, no cooldown consumed while off', onAgain.reroute === true && t13.rerouteCount === 1, JSON.stringify(onAgain));
+  // Spoken rejoin guidance text (v0.13.8): 8-point compass + rounded
+  // distance to the nearest route point.
+  const { rejoinGuidanceText } = await import('../js/reroute.js');
+  const pos = [103.888, 1.308];
+  const south50 = [pos[0], pos[1] - 50 / 110540];
+  check('rejoin guidance: head south, 50 metres', rejoinGuidanceText(pos, { point: south50, distM: 50 }) === "You're off route. Head south to rejoin, 50 metres", rejoinGuidanceText(pos, { point: south50, distM: 50 }));
+  const ne = [pos[0] + 40 / (111320 * Math.cos(pos[1] * Math.PI / 180)), pos[1] + 40 / 110540];
+  check('rejoin guidance: head north-east, distance rounded to 10 m', rejoinGuidanceText(pos, { point: ne, distM: 57 }) === "You're off route. Head north-east to rejoin, 60 metres", rejoinGuidanceText(pos, { point: ne, distM: 57 }));
+  check('rejoin guidance: null without a nearest point', rejoinGuidanceText(pos, null) === null && rejoinGuidanceText(null, { point: south50, distM: 50 }) === null);
 }
 // Ride distance + instantaneous speed (v0.7.1, js/ride-stats.js):
 // standstill GPS jitter must not accumulate distance or read as
@@ -1451,7 +1525,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.13.7', sw.includes('cycling-app-v0.13.7'));
+check('sw cache v0.13.8', sw.includes('cycling-app-v0.13.8'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
