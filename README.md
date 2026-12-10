@@ -140,6 +140,38 @@ node tests/verify-browser.mjs  # 390x844 mobile + 1280x800 desktop, + NEA-offlin
                                # (run scripts/fetch-test-glyphs.sh once for real map labels)
 ```
 
+## Closure audit update (2026-12-10)
+
+Follow-up sweep approved by Juz: all 89 NParks individual Park
+Connector pages checked (the 2026-12-07 audit used only the central
+notices page, which missed one closure). Only Bedok, Loyang and
+Tampines PC pages carry closure notices; North Eastern Riverine,
+Northern Explorer and Western Adventure loops have no closures.
+Measurements below are JuzCycle's own computation.
+
+- **Tampines PC, Pasir Ris Town Park / Pasir Ris Drive 1**: section
+  closed for LTA works per NParks' Tampines PC page (updated
+  2026-12-04; no dates given; alternatives via Blk 424 / Blk 534
+  Pasir Ris Drive 1). The built Eastern Coastal Loop line does not
+  ride it (0 m), so no loop-row note. A planned route from Pasir Ris
+  Town Park toward Tampines may still be routed through the closed
+  section (measured 339 m on Safest/Balanced) — follow on-site
+  diversion signs. The planner graph is not guess-blocked without an
+  NParks map or dates.
+- **Bedok PC closures** (Laguna88–Upper East Coast and 772 Bedok
+  Reservoir / Blk 965D bridge, both to 31 Dec 2026): left to expire
+  under the existing disclaimer (Juz's 2026-12-07 decision). Exact
+  Eastern Coastal overlap at Laguna88 is not proven from NParks'
+  schematic notice map.
+- **Loyang PC date conflict**: NParks' Loyang PC page says a section
+  is closed Feb 2023–2028, differing from the central notices
+  page's Selarang entry (to Q3 2029); the linked diversion map is
+  dead. Whether this is the same or a second closure is unproven;
+  no line change. The built Eastern Coastal line crosses the
+  Selarang closure by ~11 m at the bridge.
+- Closure checks going forward sweep the individual PC pages, not
+  the central notices page alone.
+
 ## v0.13.8 release notes
 
 - **Reroute fixes** (Juz's ride 2026-12-08: >25 m and >4 s off-route
