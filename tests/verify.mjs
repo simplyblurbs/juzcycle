@@ -296,6 +296,15 @@ check('alert overlay is tappable to re-route now (manual button unreachable mini
 check('tracker takes the auto-reroute toggle (no cooldown recorded when off)', reroute.includes('autoReroute = true') && reroute.includes("reason: 'auto-reroute-off'") && app.includes('autoReroute: isAutoRerouteOn()'));
 check('rerouted route is redrawn + fitted in the visible map', app.includes('drawRoutes();\n  fitRoute();') || (app.includes('doReroute') && app.includes('fitRoute()')));
 check('reroute module cached offline by the service worker', read('sw.js').includes('./js/reroute.js'));
+// v0.13.9 location-permission recovery (Juz 2026-12-11): no dead-end
+// toast — actions ask in the tap, denial shows a persistent card.
+check('no dead-end Start-point toast remains', !app.includes('Start point not set'));
+check('central requestLocation helper asks + continues on success', app.includes('function requestLocation(onSuccess, dest = null)') && app.includes('onSuccess?.(pos)'));
+check('all ride/plan actions request location with continuation', app.includes('requestLocation(() => planRoute(dest), dest)') && app.includes('requestLocation(() => planLoopRide(loopName))') && app.includes('requestLocation(() => planThemeRide(ride))') && app.includes('requestLocation(() => rideThemeRide(rideId))') && app.includes('requestLocation(() => doPlan()'));
+check('recovery card in HTML with Try again + Pick a start', read('index.html').includes('id="loc-recovery"') && read('index.html').includes('id="loc-try-again"') && read('index.html').includes('id="loc-pick-start"') && read('css/style.css').includes('.loc-recovery{'));
+check('boot denial shows banner affordance, not a modal/toast', read('index.html').includes('id="loc-banner"') && app.includes('syncLocBanner()') && app.includes("fab.classList.toggle('loc-denied'"));
+check('locate FAB uses the same recovery path', !app.includes('Location permission was denied — turn on location access, then try again'));
+check('Nearby distances hidden without a GPS fix (no invented km)', app.includes('Allow location to see what is near you') && app.includes('item.coords && state.gpsFixed'));
 // Address search (v0.4.0, Juz 2026-12-01): Photon, keyless, OPTIONAL
 // second source behind the local index. Local hits render instantly
 // and first; Photon results append below in their own Addresses group
@@ -426,7 +435,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.13.8', appVersion === '0.13.8', `appVersion=${appVersion}`);
+  check('displayed version is 0.13.9', appVersion === '0.13.9', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
@@ -968,7 +977,7 @@ const { parseExpiry, tokenIsFresh, refreshToken, searchWithToken, mapOneMapResul
 // never proven, no follow, Start Ride with no route. Each fix is
 // checked here (static + unit) or in the browser harness.
 check('ride watch has a real error callback + timeout/maximumAge', app.includes('}, (err) => handleGpsError(err, true), { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 })'));
-check('boot GPS failure surfaces instead of being swallowed', app.includes("}, (err) => { toast(gpsErrorText(err)); }, { timeout: 10000, maximumAge: 5000 })"));
+check('boot GPS failure surfaces instead of being swallowed (v0.13.9: denial = banner affordance, other errors toast)', app.includes('state.gpsDenied = true; syncLocBanner(); updatePlanOriginState(); updatePeek();') && app.includes('else toast(gpsErrorText(err));'));
 check('GPS fix is tracked and the centre is never an origin', app.includes('gpsFixed: false') && app.includes('const from = fromCoords || (state.gpsFixed ? state.userPos : null)'));
 check('Plan view shows the origin state', app.includes('id="plan-origin-state"') && app.includes('GPS not fixed yet'));
 check('Plan view offers My location only after a real fix', app.includes("q === '' && state.gpsFixed"));
@@ -1525,7 +1534,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.13.8', sw.includes('cycling-app-v0.13.8'));
+check('sw cache v0.13.9', sw.includes('cycling-app-v0.13.9'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);

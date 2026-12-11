@@ -1357,6 +1357,88 @@ try {
     await ctx.close();
   }
 
+  // v0.13.9 (Juz 2026-12-11): missed/denied location must not dead-end.
+  // Boot denial shows a banner affordance (no modal), Nearby hides
+  // invented distances, tapping an action asks again and denial shows
+  // the persistent recovery card; Try again re-requests; Pick a start
+  // opens Plan. Prompt-state (stubbed success) issues the request on
+  // the tap and continues the original action.
+  {
+    const { ctx, page } = await newPage('loc-recovery', 390, 844, { geoPermission: false, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1' });
+    await page.goto(appUrl(true), { waitUntil: 'networkidle', timeout: 60000 });
+    await page.waitForTimeout(4000);
+    const boot = await page.evaluate(() => ({
+      bannerHidden: document.querySelector('#loc-banner')?.hidden,
+      cardHidden: document.querySelector('#loc-recovery')?.hidden,
+      fabDenied: document.querySelector('#fab-locate')?.classList.contains('loc-denied'),
+      pcn: document.querySelector('#peek-pcn')?.textContent || '',
+      rack: document.querySelector('#peek-rack')?.textContent || '',
+      gpsDenied: window.__cyclingApp.state.gpsDenied,
+      gpsFixed: window.__cyclingApp.state.gpsFixed,
+    }));
+    console.log('\n[loc-recovery boot]', JSON.stringify(boot));
+    ok('loc-recovery', 'boot denial shows banner affordance, no modal card', boot.bannerHidden === false && boot.cardHidden === true && boot.fabDenied && boot.gpsDenied && !boot.gpsFixed, JSON.stringify(boot));
+    ok('loc-recovery', 'Nearby hides invented distances without a fix', !/km away/.test(boot.pcn + boot.rack) && /Allow location/.test(boot.pcn), JSON.stringify(boot));
+    // Tap Nearby card -> asks again -> denied -> recovery card with steps.
+    await page.evaluate(() => { document.querySelector('#sheet').dataset.detent = 'half'; });
+    await page.click('#peek-pcn');
+    await page.waitForTimeout(1200);
+    const card = await page.evaluate(() => ({
+      hidden: document.querySelector('#loc-recovery')?.hidden,
+      text: document.querySelector('#loc-recovery-text')?.textContent || '',
+      tryAgain: !!document.querySelector('#loc-try-again'),
+      pickStart: !!document.querySelector('#loc-pick-start'),
+    }));
+    console.log('[loc-recovery card]', JSON.stringify(card));
+    ok('loc-recovery', 'denied tap shows persistent card with iOS Safari steps', card.hidden === false && card.text.includes('Settings → Safari → Location → Ask') && card.tryAgain && card.pickStart, JSON.stringify(card));
+    await page.screenshot({ path: path.join(shotsDir, 'loc-recovery-day.png') });
+    // Night theme screenshot proof.
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'night'; });
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: path.join(shotsDir, 'loc-recovery-night.png') });
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'daylight'; });
+    // Try again re-requests (count via stub that still denies).
+    await page.evaluate(() => {
+      window.__locRequests = 0;
+      navigator.geolocation.getCurrentPosition = (okCb, errCb) => { window.__locRequests++; errCb({ code: 1, message: 'denied' }); };
+    });
+    await page.click('#loc-try-again');
+    await page.waitForTimeout(600);
+    const retry = await page.evaluate(() => ({ n: window.__locRequests, cardHidden: document.querySelector('#loc-recovery')?.hidden }));
+    ok('loc-recovery', 'Try again re-requests and card returns on denial', retry.n === 1 && retry.cardHidden === false, JSON.stringify(retry));
+    // Pick a start instead opens Plan with an empty, focused start.
+    await page.click('#loc-pick-start');
+    await page.waitForTimeout(600);
+    const pick = await page.evaluate(() => ({
+      cardHidden: document.querySelector('#loc-recovery')?.hidden,
+      fromValue: document.querySelector('#plan-from')?.value,
+      focused: document.activeElement?.id,
+    }));
+    ok('loc-recovery', 'Pick a start opens Plan, start empty + focused', pick.cardHidden === true && pick.fromValue === '' && pick.focused === 'plan-from', JSON.stringify(pick));
+    // Prompt-state: stub success, tap a loop row -> request issued on
+    // the tap and the loop ride plans from the real fix.
+    await page.evaluate(() => {
+      window.__locRequests = 0;
+      navigator.geolocation.getCurrentPosition = (okCb) => { window.__locRequests++; okCb({ coords: { longitude: 103.8198, latitude: 1.3521, accuracy: 10 } }); };
+      document.querySelector('#plan-close')?.click();
+    });
+    await page.waitForTimeout(600);
+    await page.click('#layers-head');
+    await page.waitForTimeout(600);
+    await page.click('.layer-row[data-row="loop:Central Urban Loop"] .layer-main');
+    await page.waitForTimeout(3000);
+    const cont = await page.evaluate(() => ({
+      n: window.__locRequests,
+      gpsFixed: window.__cyclingApp.state.gpsFixed,
+      bannerHidden: document.querySelector('#loc-banner')?.hidden,
+      cards: [...document.querySelectorAll('.route-card h3')].map((h) => h.textContent),
+      dest: window.__cyclingApp.state.destination?.name || '',
+    }));
+    console.log('[loc-recovery continuation]', JSON.stringify(cont));
+    ok('loc-recovery', 'prompt-state tap requests location and continues the loop ride', cont.n >= 1 && cont.gpsFixed && cont.bannerHidden === true && cont.cards.includes('Loop ride') && /Central Urban Loop/.test(cont.dest), JSON.stringify(cont));
+    await ctx.close();
+  }
+
   // v0.6.1: a free ride (Record a ride, no destination) still confirms
   // audibly at Start Ride — just "Voice guidance on.", no destination.
   {
