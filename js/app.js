@@ -22,7 +22,7 @@ const region = getRegion('sg');
 // version string in the UI again (v0.9.0 shipped displaying v0.8.0
 // while the code was v0.9.0; Juz caught it). A static check pins this
 // to the service-worker cache version.
-const APP_VERSION = '0.13.8';
+const APP_VERSION = '0.13.9';
 const $ = (s) => document.querySelector(s);
 const state = {
   data: null, graph: null, index: [], stats: null, funRides: [],
@@ -851,6 +851,7 @@ function setDetent(d) {
   const h = d === 'mini' ? 72 : d === 'peek' ? 256 : d === 'half' ? Math.round(window.innerHeight * 0.5) : Math.round(window.innerHeight * 0.88);
   document.documentElement.style.setProperty('--dockh', `${h}px`);
   syncRideAlert(); // off-route overlay follows the detent (v0.13.8)
+  syncLocBanner(); // location banner follows the detent too (v0.13.9)
 }
 function initSheet() {
   const grab = $('#grab');
@@ -893,6 +894,21 @@ function nearestFeature(features, filter) {
 function updatePeek() {
   const pcnEl = $('#peek-pcn'), rackEl = $('#peek-rack');
   if (!pcnEl || !rackEl || !state.data) return;
+  // No GPS fix: state.userPos is still the Singapore-centre map
+  // fallback, so "nearest" and "x km away" would be invented
+  // (v0.13.9 — Juz's screenshot showed 1.4 km from a position the
+  // phone never reported). Say so, and make the cards the way back:
+  // tap asks for location (prompt if still prompt-state, recovery
+  // card if denied), then the real nearest cards render.
+  if (!state.gpsFixed) {
+    pcnEl.innerHTML = '<b>Nearest PCN entry point</b><br>Allow location to see what is near you · <span class="ride-hint">Tap to allow location →</span>';
+    rackEl.innerHTML = '<b>Nearest sheltered bike rack</b><br>Allow location to see what is near you · <span class="ride-hint">Tap to allow location →</span>';
+    for (const el of [pcnEl, rackEl]) {
+      el.classList.add('rideable');
+      el.onclick = () => requestLocation(() => updatePeek());
+    }
+    return;
+  }
   const pcn = nearestFeature([...(state.data.pcn?.features || []), ...(state.data.rail?.features || [])]);
   const rack = nearestFeature(state.data.racks?.features, (f) => f.properties.sheltered);
   pcnEl.innerHTML = pcn ? `<b>${esc(pcn.f.properties.name)}</b> <span class="dist">· ${pcn.d.toFixed(1)} km away</span><br>Nearest PCN entry point · <span class="ride-hint">Tap to ride →</span>` : 'No PCN nearby';
@@ -935,7 +951,7 @@ function showInspector(item) {
   // Never mid-ride (v0.6.2): a map tap on a path/park/MRT would replace
   // the ride HUD with the inspector — same hole as dropPin above.
   if (state.ride) return;
-  const d = item.coords ? haversineKm(state.userPos, item.coords) : null;
+  const d = item.coords && state.gpsFixed ? haversineKm(state.userPos, item.coords) : null; // no fix = no "from you" distance (v0.13.9)
   const badge = item.sheltered === true ? '<span class="badge sheltered">Sheltered</span>' : item.sheltered === false ? '<span class="badge">Open-air</span>' : '';
   let fact = '';
   if (item.kind === 'pcn' || item.kind === 'rail') {
@@ -1051,6 +1067,15 @@ function renderPlanView(dest, opts = {}) {
     const c = fromCoords; fromCoords = toCoords; toCoords = c;
   };
   const doPlan = async () => {
+    // Start is "My location" but there is no fix (v0.13.9): ask for
+    // location NOW, synchronously in the tap, so a permission still
+    // in prompt state shows the browser prompt; on success re-run
+    // doPlan and the route plans from the real position. Denied
+    // shows the recovery card instead of the old dead-end toast.
+    if (!fromCoords && !state.gpsFixed && /^(my location)?$/i.test(fromInput.value.trim())) {
+      requestLocation(() => doPlan(), toCoords ? { name: state.destination?.name || toInput.value || 'Destination', coords: toCoords, kind: state.destination?.kind } : null);
+      return;
+    }
     if (!toCoords) {
       const match = await resolveTyped(toInput, 'to');
       if (match) { toCoords = match.coords; state.destination = { name: match.name, coords: match.coords, kind: match.kind }; }
@@ -1063,7 +1088,7 @@ function renderPlanView(dest, opts = {}) {
       const start = await resolveTyped(fromInput, 'from');
       if (start) fromCoords = start.coords;
       else if (state.gpsFixed) fromCoords = state.userPos;
-      else { toast('Start point not set — allow location access, or pick a start from the suggestions'); return; }
+      else { requestLocation(() => doPlan()); return; } // typed start unresolved + no fix: ask, don't dead-end (v0.13.9)
     }
     planRoute({ name: state.destination?.name || toInput.value || 'Destination', coords: toCoords, kind: state.destination?.kind }, fromCoords);
   };
@@ -1085,7 +1110,7 @@ function planRoute(dest, fromCoords) {
   // real GPS fix or an explicitly picked start (v0.6.0). Refuse clearly
   // instead of silently routing from the middle of the island.
   const from = fromCoords || (state.gpsFixed ? state.userPos : null);
-  if (!from) { toast('Start point not set — allow location access, or pick a start in Plan a ride'); return; }
+  if (!from) { requestLocation(() => planRoute(dest), dest); return; } // ask in the tap; continue on success (v0.13.9)
   state.destination = dest;
   const routes = routeAllProfiles(state.graph, from, dest.coords, region.routing.profiles, region.routing.cyclingSpeedKmh);
   showPlannedRoutes(dest, routes, state.selectedRoute);
@@ -1312,7 +1337,7 @@ function buildLoopRoute(loopName, from) {
 // never route from the Singapore-centre default).
 function planLoopRide(loopName) {
   const from = state.gpsFixed ? state.userPos : null;
-  if (!from) { toast('Start point not set — allow location access, or pick a start in Plan a ride'); return; }
+  if (!from) { requestLocation(() => planLoopRide(loopName)); return; } // ask in the tap; ride the loop on success (v0.13.9)
   // v0.9.7: one-at-a-time loop display — riding a loop selects it, so
   // only that loop's segments stay drawn.
   showOnlyLoop(loopName);
@@ -1411,7 +1436,7 @@ function buildThemeRoute(ride, from) {
 // rule as planLoopRide: never route from the Singapore-centre default).
 function planThemeRide(ride) {
   const from = state.gpsFixed ? state.userPos : null;
-  if (!from) { toast('Start point not set — allow location access, or pick a start in Plan a ride'); return; }
+  if (!from) { requestLocation(() => planThemeRide(ride)); return; } // ask in the tap; ride the theme on success (v0.13.9)
   const built = buildThemeRoute(ride, from);
   if (!built) { toast(`Could not build the ${ride.name} ride — try again`); return; }
   const dest = { name: `${ride.name} — theme ride`, coords: built.destination.coords, kind: 'theme ride' };
@@ -1430,7 +1455,7 @@ function rideThemeRide(rideId) {
   if (!ride) return;
   if (ride.routeDef) { planThemeRide(ride); return; }
   const from = state.gpsFixed ? state.userPos : null;
-  if (!from) { toast('Start point not set — allow location access, or pick a start in Plan a ride'); return; }
+  if (!from) { requestLocation(() => rideThemeRide(rideId)); return; } // ask in the tap; continue on success (v0.13.9)
   // The corridor's other end is the feature endpoint farthest from the
   // ride's start (the features are not chained in file order).
   const ends = [ride.start];
@@ -1785,8 +1810,10 @@ function bindRerouteToggle(btn) {
 // swallowed, so a ride could tick along at 0.00 km with no explanation.
 function noteGpsFix(pos) {
   state.userPos = pos;
+  const wasDenied = state.gpsDenied;
   state.gpsFixed = true;
-  if (state.gpsDenied) state.gpsDenied = false;
+  state.gpsDenied = false;
+  if (wasDenied) { hideLocRecovery(); syncLocBanner(); updatePeek(); }
   updatePlanOriginState();
 }
 // Which browser's location setting the rider must fix (v0.6.0): iOS
@@ -1801,16 +1828,96 @@ function locationRecoveryText() {
   const ios = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   if (ios) {
     if (/CriOS/i.test(ua)) {
-      return 'Location is off for Chrome. In Chrome, tap the lock icon in the address bar → Site settings → Location → Allow. Also check iOS Settings → Chrome → Location → While Using the App. Then tap Start Ride again.';
+      return 'Location is off for Chrome. In Chrome, tap the lock icon in the address bar → Site settings → Location → Allow. Also check iOS Settings → Chrome → Location → While Using the App. Then tap Try again.';
     }
     const browser = /FxiOS/i.test(ua) ? 'Firefox' : /EdgiOS/i.test(ua) ? 'Edge' : 'Safari';
-    if (browser === 'Safari') return 'Location is off for Safari. On your iPhone: Settings → Safari → Location → Ask, then tap Start Ride again.';
-    return `Location is off for ${browser}. On your iPhone: Settings → ${browser} → Location → While Using the App, then tap Start Ride again.`;
+    if (browser === 'Safari') return 'Location is off for Safari. On your iPhone: Settings → Safari → Location → Ask, then tap Try again.';
+    return `Location is off for ${browser}. On your iPhone: Settings → ${browser} → Location → While Using the App, then tap Try again.`;
   }
   if (/Android/i.test(ua)) {
-    return 'Location is off for Chrome. Open Settings → Apps → Chrome → Permissions → Location → Allow only while using the app, then tap Start Ride again.';
+    return 'Location is off for Chrome. Open Settings → Apps → Chrome → Permissions → Location → Allow only while using the app, then tap Try again.';
   }
   return 'Location permission denied — turn on location access for this site in your browser’s site settings, then try again.';
+}
+// Location-permission recovery (v0.13.9, Juz 2026-12-11): a rider who
+// missed/denied the first location prompt hit a fading toast —
+// "allow location access" — with no prompt and no way back. Now every
+// action that needs a position asks through requestLocation() in the
+// tap itself: a permission still in prompt state shows the browser
+// prompt; success continues the original action; denial (iOS never
+// re-prompts) shows a persistent recovery card with the exact
+// browser steps, Try again (re-requests — works once the setting is
+// fixed) and Pick a start instead. Never routes from the
+// Singapore-centre default.
+let locContinuation = null; // action to resume once a fix arrives
+let locDest = null; // destination for the Pick-a-start Plan view
+function requestLocation(onSuccess, dest = null) {
+  if (state.gpsFixed) { onSuccess?.(state.userPos); return; }
+  if (!navigator.geolocation) { showLocRecovery(onSuccess, dest, null); return; }
+  navigator.geolocation.getCurrentPosition((p) => {
+    const pos = [p.coords.longitude, p.coords.latitude];
+    noteGpsFix(pos);
+    setUserDot(pos, p.coords.accuracy);
+    hideLocRecovery();
+    syncLocBanner();
+    updatePeek();
+    onSuccess?.(pos);
+  }, (err) => {
+    if (err?.code === 1) state.gpsDenied = true;
+    updatePlanOriginState();
+    showLocRecovery(onSuccess, dest, err);
+  }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
+}
+function showLocRecovery(onSuccess, dest, err) {
+  locContinuation = onSuccess || null;
+  if (dest) locDest = dest;
+  const card = $('#loc-recovery');
+  if (!card) return;
+  $('#loc-recovery-text').textContent = !navigator.geolocation
+    ? 'Geolocation is not available in this browser. Pick a start in Plan a ride instead.'
+    : err && err.code !== 1 ? gpsErrorText(err) : locationRecoveryText();
+  card.hidden = false;
+  syncLocBanner(); // banner never peeks out behind the card
+  $('#loc-try-again')?.focus();
+}
+function hideLocRecovery() {
+  const card = $('#loc-recovery');
+  if (card) card.hidden = true;
+  syncLocBanner();
+}
+// Boot denial must not nag with a modal on every load, but the rider
+// needs a visible way back (v0.13.9): a slim banner above the drawer
+// plus a marked locate FAB, both opening the recovery card / request.
+function syncLocBanner() {
+  const banner = $('#loc-banner');
+  const cardOpen = !$('#loc-recovery')?.hidden;
+  if (banner) banner.hidden = !(state.gpsDenied && !state.gpsFixed) || cardOpen || $('#sheet')?.dataset.detent === 'full';
+  const fab = $('#fab-locate');
+  if (fab) {
+    fab.classList.toggle('loc-denied', state.gpsDenied && !state.gpsFixed);
+    if (state.gpsDenied && !state.gpsFixed && !state.follow) fab.setAttribute('aria-label', 'Location is off — tap to fix');
+  }
+}
+function initLocRecovery() {
+  $('#loc-try-again')?.addEventListener('click', () => {
+    const cont = locContinuation;
+    hideLocRecovery();
+    requestLocation(cont, locDest);
+  });
+  $('#loc-pick-start')?.addEventListener('click', () => {
+    hideLocRecovery();
+    const fromInput = $('#plan-from');
+    if (fromInput) { // already in Plan: keep the typed destination
+      fromInput.value = '';
+      fromInput.focus();
+    } else {
+      renderPlanView(locDest);
+      const input = $('#plan-from');
+      if (input) { input.value = ''; input.focus(); }
+    }
+  });
+  $('#loc-recovery-close')?.addEventListener('click', hideLocRecovery);
+  $('#loc-banner')?.addEventListener('click', () => requestLocation(null, locDest));
 }
 function gpsErrorText(err) {
   if (err?.code === 1) return locationRecoveryText();
@@ -1827,7 +1934,7 @@ function handleGpsError(err, inRide) {
   // back in. The ride HUD line (and the Plan origin line) keep it
   // visible persistently after the toast fades.
   toast(msg, err?.code === 1 ? 9000 : 6000);
-  if (err?.code === 1) { state.gpsDenied = true; updatePlanOriginState(); }
+  if (err?.code === 1) { state.gpsDenied = true; updatePlanOriginState(); if (!inRide) syncLocBanner(); }
   if (inRide && state.ride) { state.ride.gpsError = msg; updateGpsState(); }
 }
 // A fix arrived during a ride: record it, clear any GPS error, refresh
@@ -2491,13 +2598,13 @@ function initFabs() {
       return;
     }
     if (state.follow) { stopFollow(); return; }
-    if (!navigator.geolocation) { toast('Geolocation is not available'); return; }
-    navigator.geolocation.getCurrentPosition((p) => {
-      noteGpsFix([p.coords.longitude, p.coords.latitude]);
+    // Same recovery path as every other location ask (v0.13.9):
+    // prompt if prompt-state, recovery card if denied — never the
+    // old generic dead-end toast.
+    requestLocation(() => {
       startFollow();
       if (map) map.flyTo({ center: state.userPos, zoom: Math.max(map.getZoom(), 14) });
-      updatePeek();
-    }, () => toast('Location permission was denied — turn on location access, then try again'), { enableHighAccuracy: true, timeout: 8000 });
+    });
   });
   $('#fab-compass').addEventListener('click', () => {
     if (!map) return;
@@ -2526,7 +2633,7 @@ function startFollow() {
       noteGpsFix(pos);
       setUserDot(pos, p.coords.accuracy);
       if (map) map.panTo(pos, { animate: false });
-    }, (err) => { toast(gpsErrorText(err), 6000); stopFollow(); }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 });
+    }, (err) => { if (err?.code === 1) { state.gpsDenied = true; syncLocBanner(); } toast(gpsErrorText(err), 6000); stopFollow(); }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 });
   }
   toast('Following your location');
 }
@@ -2903,6 +3010,7 @@ async function boot() {
   initSheet();
   initLayersPanel();
   initFabs();
+  initLocRecovery();
   initTopBar();
   renderPeek();
   initWeather();
@@ -2941,7 +3049,13 @@ async function boot() {
       noteGpsFix([p.coords.longitude, p.coords.latitude]);
       setUserDot(state.userPos, p.coords.accuracy);
       updatePeek();
-    }, (err) => { toast(gpsErrorText(err)); }, { timeout: 10000, maximumAge: 5000 });
+    }, (err) => {
+      // Denied at boot (v0.13.9): no fading toast, no modal — set the
+      // denied state and show the banner/FAB affordance; the rider
+      // opens the recovery card when ready. Other errors still toast.
+      if (err?.code === 1) { state.gpsDenied = true; syncLocBanner(); updatePlanOriginState(); updatePeek(); }
+      else toast(gpsErrorText(err));
+    }, { timeout: 10000, maximumAge: 5000 });
   }
   window.addEventListener('resize', () => { if (window.innerWidth > 560) setLayersOpen(true); });
   // v0.7.0: warm up the Piper voice in the background once the app is
