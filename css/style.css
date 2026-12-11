@@ -255,6 +255,18 @@ body[data-detent="full"] .fabs{opacity:0;pointer-events:none}
    in-sheet banner. */
 .ride-alert{position:fixed;left:12px;right:12px;bottom:calc(72px + 12px + env(safe-area-inset-bottom));z-index:39;max-width:616px;margin:0 auto;background:var(--chip);color:var(--ink);border:1px solid var(--card-border);border-left:4px solid var(--accent);border-radius:12px;padding:10px 12px;font-size:15px;font-family:inherit;text-align:left;cursor:pointer;box-shadow:var(--shadow)}
 .ride-alert[hidden]{display:none}
+/* Location recovery (v0.13.9): card above the drawer, theme-aware via
+   the same variables as the sheet; banner is the boot-denial way back. */
+.loc-banner{position:fixed;left:12px;right:12px;bottom:calc(var(--dockh) + 12px + env(safe-area-inset-bottom));z-index:38;max-width:616px;margin:0 auto;background:var(--chip);color:var(--ink);border:1px solid var(--amber);border-left:4px solid var(--amber);border-radius:12px;padding:10px 12px;font-size:15px;font-weight:600;font-family:inherit;text-align:left;cursor:pointer;box-shadow:var(--shadow)}
+.loc-banner[hidden]{display:none}
+.loc-recovery{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:45;max-width:616px;margin:0 auto;background:var(--card);color:var(--ink);border:1px solid var(--card-border);border-left:4px solid var(--amber);border-radius:16px;padding:14px 16px 16px;box-shadow:var(--shadow)}
+.loc-recovery[hidden]{display:none}
+.loc-recovery-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.loc-recovery h2{font-size:18px;margin:0}
+.loc-recovery .close-x{flex:0 0 auto;width:36px;height:36px;border-radius:50%;border:1px solid var(--card-border);background:var(--chip);color:var(--ink);font-size:18px;line-height:1}
+.loc-recovery p{font-size:15px;line-height:1.45;color:var(--ink-2);margin:8px 0 2px}
+.fab.loc-denied{position:relative;border-color:var(--amber)}
+.fab.loc-denied::after{content:"";position:absolute;top:6px;right:6px;width:10px;height:10px;border-radius:50%;background:var(--amber)}
 /* Update pill (v0.9.1): a new version is waiting — blue banner at the
    top, tap to switch. Hidden by default; .show fades it in. */
 .update-pill{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 12px);transform:translate(-50%,-8px);z-index:50;display:flex;align-items:center;gap:8px;background:#2563eb;color:#fff;border:0;border-radius:999px;padding:10px 16px;font-size:14px;font-weight:700;box-shadow:var(--shadow);opacity:0;pointer-events:none;transition:opacity .25s ease,transform .25s ease;cursor:pointer;font-family:inherit}
