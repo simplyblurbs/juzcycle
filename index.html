@@ -118,6 +118,21 @@
      banner renders below the viewport. Tappable to re-route now
      (the in-drawer manual button is unreachable minimised). -->
 <button type="button" id="ride-alert" class="ride-alert" hidden></button>
+<!-- Location-permission recovery (v0.13.9): persistent card when
+     location is denied — browser-specific steps, Try again
+     (re-requests; prompts if still prompt-state), Pick a start
+     instead. The slim banner is the boot-denial affordance: visible
+     way back without a nagging modal on every load. -->
+<button type="button" id="loc-banner" class="loc-banner" hidden>Location is off — tap to fix</button>
+<section id="loc-recovery" class="loc-recovery" role="alertdialog" aria-labelledby="loc-recovery-title" aria-describedby="loc-recovery-text" hidden>
+  <div class="loc-recovery-head">
+    <h2 id="loc-recovery-title">Location is off</h2>
+    <button type="button" class="close-x" id="loc-recovery-close" aria-label="Dismiss location help">×</button>
+  </div>
+  <p id="loc-recovery-text"></p>
+  <button type="button" class="cta" id="loc-try-again">Try again</button>
+  <button type="button" class="cta secondary" id="loc-pick-start">Pick a start instead</button>
+</section>
 
 <button class="update-pill" id="updatePill" hidden aria-live="polite">
   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v5h-5"/></svg>

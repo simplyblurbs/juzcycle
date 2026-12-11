@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.13.8)
+# Cycling App — Singapore (v0.13.9)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.13.8-blue)
+![Version](https://img.shields.io/badge/version-v0.13.9-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -182,6 +182,26 @@ Measurements below are JuzCycle's own computation.
   readable text.
 - Closure checks going forward sweep the individual PC pages, not
   the central notices page alone.
+
+## v0.13.9 release notes
+
+- **Location-permission recovery** (Juz 2026-12-11: a rider who
+  missed allowing location got a fading "allow location access"
+  toast and no prompt — stuck). Every action that needs a position
+  (loop/theme/Nearby taps, Plan "Show routes" from My location,
+  locate button) now asks for location in the tap itself: if the
+  permission is still in prompt state the browser prompt appears and
+  the original action continues on success; if denied (iOS never
+  re-prompts) a persistent recovery card shows the exact
+  browser-specific steps (iOS Safari/Chrome/Firefox/Edge, Android)
+  with **Try again** (re-requests once the setting is fixed) and
+  **Pick a start instead** (opens Plan a ride). Boot denial shows a
+  slim "Location is off — tap to fix" banner and a marked locate
+  button instead of a nagging modal. Nearby cards no longer show
+  distances computed from the Singapore-centre map fallback when
+  there is no GPS fix — they say "Allow location to see what is near
+  you" and tap to ask. Routes still never plan from the default
+  centre.
 
 ## v0.13.8 release notes
 
