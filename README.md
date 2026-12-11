@@ -169,6 +169,17 @@ Measurements below are JuzCycle's own computation.
   dead. Whether this is the same or a second closure is unproven;
   no line change. The built Eastern Coastal line crosses the
   Selarang closure by ~11 m at the bridge.
+- **Changi Boardwalk** (checked 2026-12-10): NParks' notice dated
+  1 Oct 2026 says the boardwalk section between Cliff Walk and
+  Sailing Point Walk remains closed for repairs, with no through
+  route and no reopening date given. The built Eastern Coastal Loop
+  reaches Changi Point Ferry Terminal from the east and leaves south
+  inland, never traversing the closed stretch; planned routes
+  Pasir Ris ↔ Changi Point Ferry Terminal (all profiles, both
+  directions) also put 0 m inside it (our computation; NParks' notice
+  map is schematic). East Coast Park Connector remains unchecked:
+  NParks' East Coast Park page does not expose its park notices in
+  readable text.
 - Closure checks going forward sweep the individual PC pages, not
   the central notices page alone.
 
