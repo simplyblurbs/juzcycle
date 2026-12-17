@@ -435,7 +435,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.13.9', appVersion === '0.13.9', `appVersion=${appVersion}`);
+  check('displayed version is 0.13.10', appVersion === '0.13.10', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
@@ -610,7 +610,15 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   check('v0.13.1 (Juz 2026-12-06): About carries the approved disclaimer (cycling reference; diversions/closures; own judgement; not responsible)', app.includes('JuzCycle is a cycling reference. Routes, distances and navigation guidance are for general information and may not reflect new road works, diversions, closures or changes on the ground.') && app.includes('The app and its makers are not responsible for any loss, injury or damage arising from use of the app or reliance on its routes or guidance.') && app.includes("Park Connector loops follow the loop order published by NParks, but the exact line is drawn by JuzCycle and optimised for cycling, so it may differ from NParks' maps."));
   check('v0.13.0 (SR): Kent Ridge MRT dead-end spur is NOT ridden (clean ring 20.45 km; variant B out-and-back measured 13.51 km one-way — not needed)', !JSON.stringify(LOOP_RIDES['Southern Ridges Loop'].waypoints).includes('Kent Ridge MRT') && !LOOP_RIDES['Southern Ridges Loop'].waypoints.some((w) => Array.isArray(w) && Math.abs(w[0] - 103.78458) < 0.001 && Math.abs(w[1] - 1.29349) < 0.001));
   check('v0.10.0 (NERL): no exact-duplicate geometries remain in the NERL dataset (hygiene checked — none to remove)', (() => { const seen = new Set(); for (const f of geo['pcn.loops']?.features || []) { if (f.properties.loop !== 'North Eastern Riverine Loop') continue; const c = f.geometry.coordinates; const k = JSON.stringify(c) < JSON.stringify([...c].reverse()) ? JSON.stringify(c) : JSON.stringify([...c].reverse()); if (seen.has(k)) return false; seen.add(k); } return true; })());
-  check('v0.10.0 (graph fix): routing graph has the joint bridges + dataset edge (301,975 edges, 209,868 nodes)', graphJson && graphJson.nodes.length === 209868 && graphJson.edges.length === 301975, `nodes=${graphJson?.nodes?.length} edges=${graphJson?.edges?.length}`);
+  check('v0.13.10 (Clementi Nature Trail block): routing graph counts (301,973 edges, 209,866 nodes)', graphJson && graphJson.nodes.length === 209866 && graphJson.edges.length === 301973, `nodes=${graphJson?.nodes?.length} edges=${graphJson?.edges?.length}`);
+  // v0.13.10: NParks bans bicycles on the Clementi Nature Trail
+  // (completed 5 Dec 2026); the builder excludes the trail ways by
+  // name + verified way IDs so a rebuild cannot re-admit them, and
+  // the shipped graph has no node at the trail's southern terminus
+  // [103.77858, 1.32294] or its Ulu Pandan Road stub junction
+  // [103.77396, 1.32032].
+  check('v0.13.10: graph builder excludes Clementi Nature Trail ways (name + IDs)', read('scripts/build-osm-graph.mjs').includes("tags.name === 'Clementi Nature Trail'") && read('scripts/build-osm-graph.mjs').includes('1532311298'));
+  check('v0.13.10: routing graph has no Clementi Nature Trail terminus nodes', graphJson && !graphJson.nodes.some((n) => (n[0] === 103.77858 && n[1] === 1.32294) || (n[0] === 103.77396 && n[1] === 1.32032)));
   check('v0.9.8 fix (b, ECL) + v0.9.9 (CUL): framing a verified loop no longer highlights the raw dataset segments', app.includes("if (VERIFIED_RIDE_LOOPS.includes(loop.name)) setHighlight([]); else setHighlight(loop.features);"));
   check('v0.9.9 (CUL): the four removed Kallang PC duplicates are gone (pcn-78327, pcn-78327-1, pcn-78327-2, pcn-77862)', ['pcn-78327', 'pcn-78327-1', 'pcn-78327-2', 'pcn-77862'].every((id) => !(geo['pcn.loops']?.features || []).some((x) => x.properties.id === id)));
   check('v0.9.9 (CUL): the kept Kallang PC chain is intact (pcn-78344, pcn-78344-1, pcn-78344-2, pcn-78263-2)', ['pcn-78344', 'pcn-78344-1', 'pcn-78344-2', 'pcn-78263-2'].every((id) => (geo['pcn.loops']?.features || []).some((x) => x.properties.id === id)));
@@ -1534,7 +1542,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.13.9', sw.includes('cycling-app-v0.13.9'));
+check('sw cache v0.13.10', sw.includes('cycling-app-v0.13.10'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
