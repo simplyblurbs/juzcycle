@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.13.9)
+# Cycling App — Singapore (v0.13.10)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.13.9-blue)
+![Version](https://img.shields.io/badge/version-v0.13.10-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -77,7 +77,7 @@ search (see v0.5.0 notes); everything else is static.
   Export GPX. Recording lives in the sheet (big timer, stats,
   pause, finish & download GPX) with a saved-ride summary.
 - **Offline A\* routing** — `js/router.js` runs A\* over a contracted
-  OpenStreetMap routing graph (209,868 nodes, 301,082 edges) with a
+  OpenStreetMap routing graph (209,866 nodes, 301,973 edges) with a
   binary-heap open set, entirely on-device; all 3 profiles plan in
   ~0.5 s. A display-layer graph remains as the fallback for regions
   without a contracted graph.
@@ -182,6 +182,25 @@ Measurements below are JuzCycle's own computation.
   readable text.
 - Closure checks going forward sweep the individual PC pages, not
   the central notices page alone.
+
+## v0.13.10 release notes
+
+- **Clementi Nature Trail blocked in the planner** (Juz 2026-12-17).
+  NParks completed the 2 km Clementi Nature Trail (Clementi Road to
+  Ulu Pandan Park Connector via the Rail Corridor) on 5 Dec 2026,
+  and NParks' trail page bans bicycles: "Do not bring in any
+  unauthorised vehicles (including bicycles...)". The trail ways
+  carry no `bicycle=no` tag in OpenStreetMap, and the southern
+  section was already a routable footway in our graph, so the
+  planner could send cyclists onto a walking-only trail. Our
+  routing decision: the graph builder
+  (`scripts/build-osm-graph.mjs`) now excludes the trail ways by
+  name plus the way IDs verified against OSM route relation
+  22764986, so rebuilds reproduce the block; the shared Rail
+  Corridor section (bicycle designated) stays routable. Graph:
+  209,866 nodes / 301,973 edges (was 209,868 / 301,975 — the trail
+  spur and its junction removed, nothing else changed; Rail
+  Corridor and crossings data byte-identical).
 
 ## v0.13.9 release notes
 
