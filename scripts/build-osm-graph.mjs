@@ -32,6 +32,25 @@ import { PbfReader as Pbf } from 'pbf'; // pbf v5 exports PbfReader / PbfWriter
 const BBOX = [103.59, 1.21, 104.06, 1.49];
 const CYCLEABLE = { cycleway: 0, path: 1, footway: 2, pedestrian: 3, living_street: 4, residential: 5, tertiary: 6, secondary: 7, primary: 8, track: 9, service: 10, unclassified: 11 };
 const EXCLUDE = new Set(['motorway', 'motorway_link', 'trunk', 'trunk_link', 'construction', 'proposed', 'raceway', 'bus_guideway', 'steps']);
+// Clementi Nature Trail (NParks, completed 5 Dec 2026): bicycles are
+// banned — NParks' trail page says "Do not bring in any unauthorised
+// vehicles (including bicycles...)". The trail ways carry no
+// bicycle=no tag in OSM (checked in the 2026-11-29 extract and in
+// current OSM 2026-12-17), and the southern section was already
+// highway=footway in the extract, so without this exclusion the
+// planner routes cyclists onto a walking-only trail; the northern
+// sections were highway=construction/proposed in the extract and
+// would enter the graph on the next rebuild now that they are open
+// footways. Excluded by name (catches way splits/renumbering) plus
+// the explicit way IDs verified 2026-12-17 against OSM route
+// relation 22764986 (the 23 m southern stub was still named
+// "Holland Green Linear Park" in the extract). The shared Rail
+// Corridor section (bicycle=designated) is NOT excluded — the name
+// match therefore never applies to a bicycle=designated way, so a
+// future rename of the shared section cannot block the Rail
+// Corridor. Revisit only if NParks lifts the bicycle ban.
+const EXCLUDE_WAY_IDS = new Set([889257409, 1532311298, 1532311299, 1537439702, 1573648869]);
+const isExcludedWay = (id, tags) => EXCLUDE_WAY_IDS.has(id) || (tags.name === 'Clementi Nature Trail' && tags.bicycle !== 'designated');
 
 const args = Object.fromEntries(process.argv.slice(2).map((a, i, arr) => a.startsWith('--') ? [a.slice(2), arr[i + 1]] : []).filter(([k, v]) => k && v));
 const pbfPath = args.pbf, pcnPath = args.pcn, outDir = args.out;
@@ -161,7 +180,7 @@ function readGroupFields(t, ctx, pb) {
     if (rail === 'abandoned' || rail === 'disused') {
       return;
     }
-    if (!(hw in CYCLEABLE) || EXCLUDE.has(hw) || tags.bicycle === 'no') return;
+    if (!(hw in CYCLEABLE) || EXCLUDE.has(hw) || tags.bicycle === 'no' || isExcludedWay(wy.id, tags)) return;
     if (pts.length < 2) return;
     const cls = CYCLEABLE[hw];
     for (let i = 0; i + 1 < ids.length; i++) {
