@@ -40,7 +40,12 @@ check('parks = 291 (7 dataset reserve flags; 4 gazetted)', (geo.parks?.features.
   && (geo.parks?.features.filter((x) => x.properties.kind === 'nature reserve').length || 0) === 7);
 check('racks = 396, sheltered 178', (geo.racks?.features.length || 0) === 396
   && (geo.racks?.features.filter((x) => x.properties.sheltered).length || 0) === 178);
-check('mrt stations = 185', (geo.mrt?.features.length || 0) === 185);
+check('mrt stations = 188', (geo.mrt?.features.length || 0) === 188);
+// v0.13.11: Bedok South TE30 / Sungei Bedok TE31-DT37 / Xilin DT36 opened
+// 2026-12-26 12:00 (LTA). Coordinates OneMap (SLA), re-queried 2026-12-26;
+// exits from LTA MRT Station Exit dataset refreshed 2026-12-16
+// (TE30 5 exits, DT37/TE31 3, DT36 3).
+check('v0.13.11 new MRT stations pinned (OneMap coords, LTA exits)', (() => { const byId = Object.fromEntries((geo.mrt?.features || []).map((f) => [f.properties.id, f])); const pin = (id, lng, lat, exits) => byId[id]?.geometry.coordinates[0] === lng && byId[id]?.geometry.coordinates[1] === lat && byId[id]?.properties.exits === exits; return pin('mrt-bedok-south', 103.94931, 1.31668, 5) && pin('mrt-sungei-bedok', 103.95718, 1.3204, 3) && pin('mrt-xilin', 103.9649, 1.32891, 3); })());
 check('nea rain zones = 47', (geo['wx.zones']?.features.length || 0) === 47);
 // Rail Corridor rebuilt 2026-12-06 from the OSM route relation (official
 // NParks corridor 24 km, Woodlands–Tanjong Pagar): 92 chained features,
@@ -435,7 +440,7 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.13.10', appVersion === '0.13.10', `appVersion=${appVersion}`);
+  check('displayed version is 0.13.11', appVersion === '0.13.11', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
@@ -1542,7 +1547,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.13.10', sw.includes('cycling-app-v0.13.10'));
+check('sw cache v0.13.11', sw.includes('cycling-app-v0.13.11'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);

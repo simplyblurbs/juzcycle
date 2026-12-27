@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.13.10)
+# Cycling App — Singapore (v0.13.11)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.13.10-blue)
+![Version](https://img.shields.io/badge/version-v0.13.11-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -33,7 +33,7 @@ search (see v0.5.0 notes); everything else is static.
   so a first-time user sees one search-and-ride cluster instead of
   controls scattered across top, bottom and sheet. Search covers
   Singapore addresses and postcodes as well as parks / PCN / racks /
-  MRT (185 MRT stations): local places show instantly, and address
+  MRT (188 MRT stations): local places show instantly, and address
   results from Photon (keyless, OpenStreetMap data) append below in
   their own group. When OneMap is configured, its results — official
   SLA data, exact — come first among address results and Photon is
@@ -84,7 +84,7 @@ search (see v0.5.0 notes); everything else is static.
 - **Full official dataset (v0.1.1)** — NParks Park Connector loops
   (1,177 segments, 336 km, 7 loops), LTA Cycling Path Network
   (8,527 segments, 434 km), 291 parks & nature reserves, 396 bike
-  racks (19,329 spaces, 178 sheltered), 185 MRT stations, Rail
+  racks (19,329 spaces, 178 sheltered), 188 MRT stations, Rail
   Corridor (109 ways), 3,807 bridge/underpass markers, and 47 NEA
   rain zones for the per-area rain overlay. All converted from
   official data.gov.sg / OpenStreetMap sources by the original
@@ -182,6 +182,24 @@ Measurements below are JuzCycle's own computation.
   readable text.
 - Closure checks going forward sweep the individual PC pages, not
   the central notices page alone.
+
+## v0.13.11 release notes
+
+- **Three new MRT stations** (opened 2026-12-26 at 12.00pm, LTA):
+  Bedok South (TE30), Sungei Bedok interchange (TE31/DT37) and
+  Xilin (DT36) — TEL Stage 5 + Downtown Line 3 Extension. Shown
+  MRT count 185 → 188 (panel caption and About count are computed
+  from the data). Coordinates are OneMap (Singapore Land Authority)
+  station points, re-queried 2026-12-26 and unchanged from the
+  2026-12-15 verified values (620 Upper East Coast Road 468324;
+  3 Bedok Road 469731; 301 Xilin Avenue 486800); exit counts
+  (5 / 3 / 3) are from the LTA MRT Station Exit dataset via
+  data.gov.sg, refreshed 2026-12-16 (stations listed by code
+  TE30, DT37/TE31, DT36). The LTA Bicycle Rack dataset was checked
+  2026-12-26 and is unchanged (396 locations, none within 500 m
+  of the new stations — our computation), so no rack data was
+  added. The "Includes Marina South, opening soon" panel wording
+  is unchanged.
 
 ## v0.13.10 release notes
 

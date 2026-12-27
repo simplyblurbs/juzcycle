@@ -529,7 +529,7 @@ try {
     ok(label, 'map canvas present', !!state?.mapLoaded);
     ok(label, 'contracted graph built (>100k nodes)', (state?.graphNodes || 0) > 100000, `nodes=${state?.graphNodes}`);
     ok(label, 'search index present (>=1000)', (state?.indexItems || 0) >= 1000, `items=${state?.indexItems}`);
-    ok(label, 'MRT stations in search index (185)', state?.mrtItems === 185, `mrt=${state?.mrtItems}`);
+    ok(label, 'MRT stations in search index (188)', state?.mrtItems === 188, `mrt=${state?.mrtItems}`);
     ok(label, 'weather live (mocked)', state?.weather === 'live', `weather=${state?.weather}`);
     ok(label, 'weather temp 31°C (mocked avg)', state?.weatherTemp === 31, `temp=${state?.weatherTemp}`);
     ok(label, 'rain forecast detected (mocked)', (state?.rainAreas || []).length === 2, `rainAreas=${JSON.stringify(state?.rainAreas)}`);

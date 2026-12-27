@@ -40,7 +40,9 @@ export function searchIndex(data) {
       sheltered: f.properties.sheltered, capacity: f.properties.capacity,
     });
   // MRT stations (v0.1.1: from the LTA MRT Station Exit dataset, grouped
-  // by station — 185 stations). Previously MRT was only searchable via the
+  // by station — 188 stations since v0.13.11 added Bedok South, Sungei
+  // Bedok and Xilin on their 2026-12-26 opening; SLA coordinates,
+  // exit counts from the LTA exit dataset refreshed 2026-12-16). Previously MRT was only searchable via the
   // racks that sit at stations, which duplicated entries.
   for (const f of data.mrt?.features || [])
     push(`${f.properties.name} MRT`, 'MRT', f.geometry.coordinates, { exits: f.properties.exits });
