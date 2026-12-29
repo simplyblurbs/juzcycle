@@ -180,8 +180,19 @@ Measurements below are JuzCycle's own computation.
   map is schematic). East Coast Park Connector remains unchecked:
   NParks' East Coast Park page does not expose its park notices in
   readable text.
+- **Punggol Point Park** (checked 2026-12-28): NParks' park page
+  notice says the park and its adjacent carpark are closed from
+  11 Aug 2026 to 31 Dec 2027 for upgrading works, toilets remaining
+  open. The notice does not close or divert the Punggol Promenade
+  connectors or the North Eastern Riverine Loop, and the parks layer
+  carries no Punggol Point Park feature, so no line or data change —
+  recorded here because a rider heading for the park, its carpark or
+  the in-park bicycle rentals NParks lists will find them shut until
+  end-2027. README-only note, Juz's decision 2026-12-28.
 - Closure checks going forward sweep the individual PC pages, not
-  the central notices page alone.
+  the central notices page alone — and park pages where the planner
+  or a loop passes through a park (Coney Island and Punggol Point
+  Park closures sat on park pages the PC sweep could not catch).
 
 ## v0.13.11 release notes
 
