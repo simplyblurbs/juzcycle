@@ -440,10 +440,11 @@ check('About sheet credits OneMap + proxy', app.includes('OneMap (Singapore Land
   const swJs = read('sw.js');
   const swVersion = swJs.match(/const CACHE = 'cycling-app-v([0-9.]+)';/)?.[1];
   check('APP_VERSION constant exists', !!appVersion, `appVersion=${appVersion}`);
-  check('displayed version is 0.13.11', appVersion === '0.13.11', `appVersion=${appVersion}`);
+  check('displayed version is 0.13.12', appVersion === '0.13.12', `appVersion=${appVersion}`);
   check('SW cache version equals displayed version', !!swVersion && swVersion === appVersion, `sw=${swVersion} app=${appVersion}`);
   check('About sheet uses APP_VERSION', app.includes('Cycling App v${APP_VERSION}'));
   check('__cyclingApp exposes APP_VERSION', app.includes('version: APP_VERSION'));
+  check('search description carries no version number', !/name="description" content="[^"]*\bv\d+\.\d+/.test(html));
   check('no hardcoded stale version in the UI', !app.includes("version: '0.8.0'") && !app.includes('Cycling App v0.8.0'));
   // v0.9.8 — the About "Data (live counts)" line counted the raw
   // dataset labels (s.loops.length = 7, totalPcn = 333 km) while the
@@ -1547,7 +1548,7 @@ for (const f of ['README.md','ATTRIBUTION.md','LICENSE','manifest.webmanifest','
   check(`file ${f}`, fs.existsSync(path.join(root, f)));
 // Service worker cache is v0.5.0 and covers the vendored library.
 const sw = read('sw.js');
-check('sw cache v0.13.11', sw.includes('cycling-app-v0.13.11'));
+check('sw cache v0.13.12', sw.includes('cycling-app-v0.13.12'));
 check('sw caches vendored MapLibre', sw.includes('vendor/maplibre/maplibre-gl.js'));
 
 console.log(`\n${pass} passed, ${fail} failed`);

@@ -1,4 +1,4 @@
-# Cycling App — Singapore (v0.13.11)
+# Cycling App — Singapore (v0.13.12)
 
 Free, open-source, mobile-first cycling for Singapore. Offline-capable
 PWA, MapLibre GL JS (vendored locally) + vanilla JS. The only backend
@@ -6,7 +6,7 @@ is an optional, tiny Cloudflare Worker proxy for OneMap address
 search (see v0.5.0 notes); everything else is static.
 
 ![Singapore](https://img.shields.io/badge/region-Singapore%20%28sg%29-0b6e4f)
-![Version](https://img.shields.io/badge/version-v0.13.11-blue)
+![Version](https://img.shields.io/badge/version-v0.13.12-blue)
 ![Licence](https://img.shields.io/badge/licence-MIT-green)
 
 ## What it does
@@ -193,6 +193,15 @@ Measurements below are JuzCycle's own computation.
   the central notices page alone — and park pages where the planner
   or a loop passes through a park (Coney Island and Punggol Point
   Park closures sat on park pages the PC sweep could not catch).
+
+## v0.13.12 release notes
+
+- **Search-engine description fixed**: `index.html` still offered
+  search engines "Cycling App v0.3 …" while the app was at v0.13.11.
+  The version is dropped from the description entirely so it cannot
+  go stale again, and a static check now fails if a version number
+  reappears in it. The Open Graph share description was already
+  version-free and is unchanged. No data or behaviour change.
 
 ## v0.13.11 release notes
 
